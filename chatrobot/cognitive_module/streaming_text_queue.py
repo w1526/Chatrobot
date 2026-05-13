@@ -11,7 +11,8 @@ from typing import Deque, Iterable, List, Optional
 
 logger = logging.getLogger(__name__)
 
-STRONG_PUNCTUATION = "。！？!?；;\n"
+STRONG_PUNCTUATION = "。！？!?\n"
+MEDIUM_PUNCTUATION = "；;"
 WEAK_PUNCTUATION = "，,"
 TINY_PUNCTUATION = "、"
 SPLIT_PUNCTUATION_RE = re.compile(r"([。！？!?；;，,、\n])")
@@ -48,6 +49,13 @@ def _env_int(name: str, default: int, low: int = 1) -> int:
         return default
 
 
+def _env_bool(name: str, default: bool = False) -> bool:
+    raw = os.getenv(name, "").strip().lower()
+    if not raw:
+        return default
+    return raw in {"1", "true", "yes", "on"}
+
+
 @dataclass
 class TextSegmentQueue:
     min_chars: Optional[int] = None
@@ -58,23 +66,37 @@ class TextSegmentQueue:
     first_max_chars: Optional[int] = None
     _buffer: str = ""
     _segments: Deque[str] = field(default_factory=deque)
+    _segment_reasons: Deque[str] = field(default_factory=deque)
     _finished: bool = False
     _emitted_count: int = 0
+    allow_comma_split: Optional[bool] = None
+    force_split_max_chars: Optional[int] = None
+    last_popped_reason: str = ""
 
     def __post_init__(self) -> None:
         provided_max_chars = self.max_chars is not None
         provided_target_chars = self.target_chars is not None
         provided_first_max_chars = self.first_max_chars is not None
         provided_first_target_chars = self.first_target_chars is not None
-        min_chars = _env_int("TTS_SEGMENT_MIN_CHARS", 8)
+        min_chars = _env_int("TTS_SEGMENT_MIN_CHARS", 20)
         max_chars = _env_int("TTS_SEGMENT_MAX_CHARS", 80)
         target_chars = _env_int("TTS_SEGMENT_TARGET_CHARS", 45)
-        first_min = _env_int("TTS_FIRST_SEGMENT_MIN_CHARS", 4)
-        first_target = _env_int("TTS_FIRST_SEGMENT_TARGET_CHARS", 24)
-        first_max = _env_int("TTS_FIRST_SEGMENT_MAX_CHARS", 50)
+        first_min = _env_int("TTS_FIRST_SEGMENT_MIN_CHARS", 6)
+        first_target = _env_int("TTS_FIRST_SEGMENT_TARGET_CHARS", 18)
+        first_max = _env_int("TTS_FIRST_SEGMENT_MAX_CHARS", 35)
+        force_max = _env_int("TTS_FORCE_SPLIT_MAX_CHARS", 100)
+        self.allow_comma_split = _env_bool("TTS_ALLOW_COMMA_SPLIT", False) if self.allow_comma_split is None else bool(self.allow_comma_split)
+        force_value = int(self.force_split_max_chars if self.force_split_max_chars is not None else force_max)
 
-        self.min_chars = max(1, int(self.min_chars if self.min_chars is not None else min_chars))
+        if self.min_chars is not None:
+            min_value = int(self.min_chars)
+        elif provided_max_chars:
+            min_value = min(min_chars, int(self.max_chars or max_chars))
+        else:
+            min_value = min_chars
+        self.min_chars = max(1, int(min_value))
         self.max_chars = max(self.min_chars, int(self.max_chars if self.max_chars is not None else max_chars))
+        self.force_split_max_chars = max(self.max_chars, force_value)
         self.target_chars = int(self.target_chars if self.target_chars is not None else target_chars)
         self.target_chars = max(self.min_chars, min(self.target_chars, self.max_chars))
 
@@ -107,10 +129,12 @@ class TextSegmentQueue:
 
     def pop(self) -> Optional[str]:
         if self._segments:
+            self.last_popped_reason = self._segment_reasons.popleft() if self._segment_reasons else ""
             return self._segments.popleft()
         if self._finished and self._buffer.strip():
             segment = self._buffer.strip()
             self._buffer = ""
+            self.last_popped_reason = "final_buffer"
             return segment
         return None
 
@@ -142,6 +166,7 @@ class TextSegmentQueue:
             if not ready:
                 break
             self._segments.append(segment)
+            self._segment_reasons.append(reason)
             self._log_split(segment, reason)
             self._emitted_count += 1
             self._buffer = rest
@@ -163,17 +188,32 @@ class TextSegmentQueue:
             segment = text[:end].strip()
             seg_len = len(segment)
             if punct in STRONG_PUNCTUATION:
-                if seg_len >= min_len or self._is_short_reply(segment):
+                if (
+                    seg_len >= min_len
+                    or self._is_short_reply(segment)
+                    or (self._emitted_count > 0 and end == len(text) and seg_len >= int(self.first_min_chars or 1))
+                ):
                     return segment, text[end:], True, "strong_punctuation"
                 continue
+            if punct in MEDIUM_PUNCTUATION:
+                if seg_len >= min_len:
+                    return segment, text[end:], True, "medium_punctuation"
+                continue
             if punct in WEAK_PUNCTUATION:
-                if seg_len >= target_len:
+                if self.allow_comma_split and seg_len >= target_len:
                     return segment, text[end:], True, "weak_punctuation"
                 continue
             if punct in TINY_PUNCTUATION:
-                if seg_len >= self._tiny_punctuation_threshold(target_len):
+                if self.allow_comma_split and seg_len >= self._tiny_punctuation_threshold(target_len):
                     return segment, text[end:], True, "tiny_punctuation"
                 continue
+
+        force_max = int(self.force_split_max_chars or max_len)
+        if len(text) >= force_max:
+            cut = self._soft_cut(text, force_max, min_len=min_len, include_soft=True)
+            if cut is None:
+                cut = force_max
+            return text[:cut].strip(), text[cut:], True, "force_split_max_chars"
 
         if len(text) >= max_len:
             cut = self._soft_cut(text, max_len, min_len=min_len)
@@ -182,9 +222,15 @@ class TextSegmentQueue:
             return text[:cut].strip(), text[cut:], True, "max_chars"
 
         if len(text) >= target_len:
-            cut = self._soft_cut(text, target_len, min_len=min_len)
+            cut = self._soft_cut(text, target_len, min_len=min_len, include_soft=self.allow_comma_split or self._emitted_count == 0)
             if cut is not None:
                 return text[:cut].strip(), text[cut:], True, "target_chars"
+        if (
+            self._emitted_count == 0
+            and text[-1:] in (WEAK_PUNCTUATION + TINY_PUNCTUATION)
+            and len(text.strip()) >= self._tiny_punctuation_threshold(target_len)
+        ):
+            return text.strip(), "", True, "first_segment_soft_tail"
 
         if final:
             return text.strip(), "", True, "final_flush"
@@ -214,8 +260,11 @@ class TextSegmentQueue:
         return max(1, int(target_len * 0.9))
 
     @staticmethod
-    def _soft_cut(text: str, limit: int, *, min_len: int = 1) -> Optional[int]:
-        for sep in ("。", "！", "？", "!", "?", "；", ";", "\n", "，", ",", "、", " "):
+    def _soft_cut(text: str, limit: int, *, min_len: int = 1, include_soft: bool = False) -> Optional[int]:
+        separators = ("。", "！", "？", "!", "?", "；", ";", "\n")
+        if include_soft:
+            separators = separators + ("，", ",", "、", " ")
+        for sep in separators:
             idx = text.rfind(sep, 0, limit)
             if idx + 1 >= min_len:
                 return idx + 1

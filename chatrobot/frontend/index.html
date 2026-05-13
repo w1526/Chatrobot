@@ -1573,6 +1573,8 @@
     let ttsWorkletReady = null;
     let ttsTargetSampleRate = 0;
     let ttsFallbackQueue = Promise.resolve();
+    let streamClientStartedAt = 0;
+    let frontendPlaybackMetrics = {};
     let digitalHumanSpeakingTimer = null;
     // VAD参数 (ms单位)
     const VAD_SILENCE_THRESHOLD_MS = 900;  // 静音超过此时间视为句子结束
@@ -1605,6 +1607,15 @@
         );
       } else {
         lines.push('（无 node_timings）');
+      }
+      const metrics = Object.assign({}, evt.stream_metrics || {}, {
+        frontend_first_audio_chunk_received_ms: frontendPlaybackMetrics.first_audio_chunk_received_ms,
+        frontend_first_play_ms: frontendPlaybackMetrics.first_play_ms,
+        frontend_audio_buffer_underrun_count: frontendPlaybackMetrics.audio_buffer_underrun_count || 0,
+      });
+      if (Object.keys(metrics).length) {
+        lines.push('\nstream_metrics:');
+        lines.push(JSON.stringify(metrics, null, 2));
       }
       timingBody.textContent = lines.join('\n');
       if (timingPanel) timingPanel.open = true;
@@ -1716,6 +1727,13 @@
         ttsPlayerNode = new AudioWorkletNode(ttsAudioContext, 'pcm-player-processor', {
           outputChannelCount: [1],
         });
+        ttsPlayerNode.port.onmessage = (event) => {
+          const data = event.data || {};
+          if (data.type === 'stats') {
+            frontendPlaybackMetrics.audio_buffer_underrun_count = data.underrun_count || 0;
+            frontendPlaybackMetrics.queued_audio_buffers = data.queued_buffers || 0;
+          }
+        };
         ttsPlayerNode.connect(ttsAudioContext.destination);
       }
       if (ttsAudioContext.state === 'suspended') await ttsAudioContext.resume();
@@ -1727,6 +1745,7 @@
         try { ttsPlayerNode.port.postMessage({ type: 'reset' }); } catch (e) {}
       }
       ttsFallbackQueue = Promise.resolve();
+      frontendPlaybackMetrics = {};
       setDigitalHumanSpeaking(false);
     }
 
@@ -1775,10 +1794,16 @@
         await ensureTtsPlayer(o.sample_rate || 24000);
       }
       if (o.type === 'audio_chunk' && o.pcm_b64) {
+        if (frontendPlaybackMetrics.first_audio_chunk_received_ms == null && streamClientStartedAt) {
+          frontendPlaybackMetrics.first_audio_chunk_received_ms = Math.round(performance.now() - streamClientStartedAt);
+        }
         const ok = await ensureTtsPlayer(o.sample_rate || 24000);
         if (ok && ttsPlayerNode) {
           const buffer = base64ToArrayBuffer(o.pcm_b64);
           ttsPlayerNode.port.postMessage({ type: 'pcm', buffer }, [buffer]);
+          if (frontendPlaybackMetrics.first_play_ms == null && streamClientStartedAt) {
+            frontendPlaybackMetrics.first_play_ms = Math.round(performance.now() - streamClientStartedAt);
+          }
           setStatusCard('playback', 'processing', '播放中', `audio chunk #${o.chunk_index != null ? o.chunk_index : ''}`);
           const ms = Math.max(180, ((o.byte_length || 4096) / 2 / (o.sample_rate || 24000)) * 1000);
           pulseDigitalHumanSpeaking(ms + 90);
@@ -1940,6 +1965,7 @@
       append('user', text);
       setBusy(true);
       await resetTtsPlayback();
+      streamClientStartedAt = performance.now();
       try {
         const resp = await fetch('/api/chat/text/stream', {
           method: 'POST',
@@ -1976,6 +2002,7 @@
       form.append('session_id', sessionId);
       setBusy(true);
       await resetTtsPlayback();
+      streamClientStartedAt = performance.now();
       try {
         const resp = await fetch('/api/chat/audio/stream', { method: 'POST', body: form });
         if (!resp.ok) {

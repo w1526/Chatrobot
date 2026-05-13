@@ -41,12 +41,13 @@
         "ok": true,
         "mock": false,
         "lazy_loaded": true,
-        "custom_voice_loaded": false,
+        "custom_voice_loaded": true,
         "base_clone_loaded": false,
         "custom_voice_model_dir": "/app/models/Qwen3-TTS-12Hz-0.6B-CustomVoice",
         "base_model_dir": "/app/models/Qwen3-TTS-12Hz-0.6B-Base",
         "code_dir": "/app/models/Qwen3-TTS-src",
         "output_dir": "/app/tts_audio",
+        "device": "auto",
         "custom_error": null,
         "base_error": null,
         "warmup": {
@@ -90,12 +91,13 @@
         "ok": true,
         "mock": false,
         "lazy_loaded": true,
-        "custom_voice_loaded": false,
+        "custom_voice_loaded": true,
         "base_clone_loaded": false,
         "custom_voice_model_dir": "/app/models/Qwen3-TTS-12Hz-0.6B-CustomVoice",
         "base_model_dir": "/app/models/Qwen3-TTS-12Hz-0.6B-Base",
         "code_dir": "/app/models/Qwen3-TTS-src",
         "output_dir": "/app/tts_audio",
+        "device": "auto",
         "custom_error": null,
         "base_error": null,
         "warmup": {
@@ -137,7 +139,7 @@
       "connected": true,
       "index_exists": true,
       "index_name": "chatrobot_memories",
-      "memory_count": 4,
+      "memory_count": 5,
       "distance_metric": "COSINE",
       "redis_url": "redis://redis:6379"
     },
@@ -154,18 +156,18 @@
   },
   "search": {
     "provider": "tavily",
-    "configured": false
+    "configured": true
   },
   "mcp_content": {
     "provider": "tavily",
     "enabled": true,
-    "configured": false,
+    "configured": true,
     "search_depth": "basic",
     "max_results": 3
   },
   "clock": {
     "tz": "Asia/Shanghai",
-    "now": "本地 2026-05-12 23:31:43 (Asia/Shanghai)，UTC 2026-05-12 15:31:43"
+    "now": "本地 2026-05-13 17:29:53 (Asia/Shanghai)，UTC 2026-05-13 09:29:53"
   },
   "log_files": {
     "chat": "/app/logs/chat_api.log",
@@ -177,5 +179,5 @@
     "sensevoice_emotion": "/app/logs/sensevoice_emotion.log",
     "status": "/app/runtime/service_status.json"
   },
-  "timestamp": "2026-05-12T15:31:43.905320Z"
+  "timestamp": "2026-05-13T09:29:53.770520Z"
 }

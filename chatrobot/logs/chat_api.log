@@ -1,3 +1,2 @@
-  File "/app/memory/mem0_memory.py", line 115, in __init__
-    raise RuntimeError(self.last_error)
-RuntimeError: Error -3 connecting to redis:6379. Temporary failure in name resolution.
+2026-05-13 09:26:51,091 [INFO] intent+slots backend: dashscope model=qwen3-30b-a3b
+2026-05-13 09:26:55,840 [INFO] memory backend: mem0 degraded=False reason=ok mem0_write_async=False

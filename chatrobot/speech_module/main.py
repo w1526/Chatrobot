@@ -77,6 +77,8 @@ QWEN_TTS_USE_FLASH_ATTN = os.getenv('QWEN_TTS_USE_FLASH_ATTN', '0').strip().lowe
 QWEN_TTS_PRELOAD = os.getenv('QWEN_TTS_PRELOAD', '0').strip().lower() in ('1', 'true', 'yes', 'on')
 QWEN_TTS_WARMUP = os.getenv('QWEN_TTS_WARMUP', '1').strip().lower() in ('1', 'true', 'yes', 'on')
 QWEN_TTS_WARMUP_TEXT = os.getenv('QWEN_TTS_WARMUP_TEXT', '你好。').strip() or '你好。'
+ENABLE_VOICE_PROFILE_CACHE = os.getenv('ENABLE_VOICE_PROFILE_CACHE', '1').strip().lower() in ('1', 'true', 'yes', 'on')
+VOICE_PROFILE_CACHE_MAX_ITEMS = max(1, int(os.getenv('VOICE_PROFILE_CACHE_MAX_ITEMS', '32')))
 
 ASR_MAX_UPLOAD_BYTES = 25 * 1024 * 1024
 ASR_MAX_DURATION_SEC = 120.0
@@ -390,6 +392,10 @@ TTS_CUSTOM_ERROR = None
 TTS_BASE_ERROR = None
 TTS_LOCK = threading.Lock()
 TTS_WARMUP_STATUS: dict[str, Any] = {'enabled': QWEN_TTS_WARMUP, 'done': False, 'error': '', 'elapsed_ms': None}
+VOICE_PROFILE_CACHE: dict[str, dict[str, Any]] = {}
+VOICE_PROFILE_CACHE_ORDER: list[str] = []
+VOICE_PROFILE_CACHE_EVICTIONS = 0
+VOICE_PROFILE_CACHE_LOCK = threading.Lock()
 
 # ================= FastAPI 实例 =================
 app = FastAPI(title='Speech & Emotion Unified Service')
@@ -625,6 +631,12 @@ class TTSRequest(BaseModel):
     emotion: str = "neutral"
     language: str = QWEN_TTS_DEFAULT_LANGUAGE
     instruct: str = ""
+
+
+class VoiceProfileSynthesisRequest(BaseModel):
+    text: str
+    voice_profile_id: str
+    language: str = QWEN_TTS_DEFAULT_LANGUAGE
 
 
 def _ensure_qwen_tts_importable() -> None:
@@ -940,6 +952,204 @@ def _clone_voice_from_request(
         )
     logger.info('tts.clone.done ref_path=%s out_path=%s url=%s sample_rate=%s clone_ms=%.2f bytes=%d include_pcm=%s', audio_path, out_path, audio_url, sr, clone_ms, out_path.stat().st_size if out_path.exists() else 0, include_pcm)
     return payload
+
+
+def _voice_profile_get(voice_profile_id: str) -> Optional[dict[str, Any]]:
+    if not ENABLE_VOICE_PROFILE_CACHE:
+        return None
+    key = (voice_profile_id or '').strip()
+    if not key:
+        return None
+    with VOICE_PROFILE_CACHE_LOCK:
+        item = VOICE_PROFILE_CACHE.get(key)
+        if item is not None:
+            item['last_used_at'] = time.time()
+            if key in VOICE_PROFILE_CACHE_ORDER:
+                VOICE_PROFILE_CACHE_ORDER.remove(key)
+            VOICE_PROFILE_CACHE_ORDER.append(key)
+        return item
+
+
+def _voice_profile_put(voice_profile_id: str, item: dict[str, Any]) -> None:
+    global VOICE_PROFILE_CACHE_EVICTIONS
+    if not ENABLE_VOICE_PROFILE_CACHE:
+        return
+    key = (voice_profile_id or '').strip()
+    if not key:
+        return
+    with VOICE_PROFILE_CACHE_LOCK:
+        if key in VOICE_PROFILE_CACHE_ORDER:
+            VOICE_PROFILE_CACHE_ORDER.remove(key)
+        VOICE_PROFILE_CACHE[key] = item
+        VOICE_PROFILE_CACHE_ORDER.append(key)
+        while len(VOICE_PROFILE_CACHE_ORDER) > VOICE_PROFILE_CACHE_MAX_ITEMS:
+            old = VOICE_PROFILE_CACHE_ORDER.pop(0)
+            if old in VOICE_PROFILE_CACHE:
+                VOICE_PROFILE_CACHE.pop(old, None)
+                VOICE_PROFILE_CACHE_EVICTIONS += 1
+
+
+def _prepare_voice_profile(
+    audio_path: Path,
+    voice_profile_id: str,
+    ref_text: str,
+    language: str,
+    x_vector_only_mode: bool,
+) -> dict[str, Any]:
+    if not ENABLE_VOICE_PROFILE_CACHE:
+        return {'ok': False, 'error': 'voice_profile_cache_disabled'}
+    clean_id = (voice_profile_id or '').strip()
+    if not clean_id:
+        return {'ok': False, 'error': 'voice_profile_id_empty'}
+    cached = _voice_profile_get(clean_id)
+    if cached is not None:
+        return {
+            'ok': True,
+            'voice_profile_id': clean_id,
+            'cache_hit': True,
+            'prepare_ms': 0.0,
+            'items': len(VOICE_PROFILE_CACHE),
+            'evictions': VOICE_PROFILE_CACHE_EVICTIONS,
+        }
+    if not x_vector_only_mode and not (ref_text or '').strip():
+        return {'ok': False, 'error': 'ref_text_required_when_x_vector_only_mode_false'}
+    model = _load_tts_model('base')
+
+    def _run():
+        with TTS_LOCK:
+            return model.create_voice_clone_prompt(
+                ref_audio=str(audio_path),
+                ref_text=(ref_text or '').strip() or None,
+                x_vector_only_mode=bool(x_vector_only_mode),
+            )
+
+    logger.info('tts.voice_profile.prepare.start id=%s ref_path=%s bytes=%d language=%s', clean_id, audio_path, audio_path.stat().st_size, language)
+    t_prepare = time.perf_counter()
+    prompt_items = _run()
+    prepare_ms = (time.perf_counter() - t_prepare) * 1000
+    _voice_profile_put(
+        clean_id,
+        {
+            'voice_profile_id': clean_id,
+            'prompt_items': prompt_items,
+            'ref_text': (ref_text or '').strip(),
+            'language': (language or QWEN_TTS_DEFAULT_LANGUAGE).strip() or QWEN_TTS_DEFAULT_LANGUAGE,
+            'x_vector_only_mode': bool(x_vector_only_mode),
+            'created_at': time.time(),
+            'last_used_at': time.time(),
+        },
+    )
+    logger.info('tts.voice_profile.prepare.done id=%s prepare_ms=%.2f items=%d', clean_id, prepare_ms, len(VOICE_PROFILE_CACHE))
+    return {
+        'ok': True,
+        'voice_profile_id': clean_id,
+        'cache_hit': False,
+        'prepare_ms': round(prepare_ms, 2),
+        'items': len(VOICE_PROFILE_CACHE),
+        'evictions': VOICE_PROFILE_CACHE_EVICTIONS,
+    }
+
+
+def _clone_voice_from_profile(
+    voice_profile_id: str,
+    target_text: str,
+    language: str,
+    include_pcm: bool = False,
+) -> dict[str, Any]:
+    clean_id = (voice_profile_id or '').strip()
+    text = (target_text or '').strip()
+    if not text:
+        return {'ok': False, 'error': 'text_empty'}
+    item = _voice_profile_get(clean_id)
+    if item is None:
+        return {'ok': False, 'error': 'voice_profile_not_found', 'voice_profile_id': clean_id}
+    model = _load_tts_model('base')
+    lang = (language or item.get('language') or QWEN_TTS_DEFAULT_LANGUAGE).strip() or QWEN_TTS_DEFAULT_LANGUAGE
+
+    def _run():
+        with TTS_LOCK:
+            return model.generate_voice_clone(
+                text=text,
+                language=lang,
+                voice_clone_prompt=item.get('prompt_items'),
+                max_new_tokens=QWEN_TTS_MAX_NEW_TOKENS,
+            )
+
+    logger.info('tts.clone_profile.start id=%s text_len=%d language=%s include_pcm=%s', clean_id, len(text), lang, include_pcm)
+    t_clone = time.perf_counter()
+    wavs, sr = _run()
+    clone_ms = (time.perf_counter() - t_clone) * 1000
+    audio_url, out_path = _write_tts_wav(wavs[0], sr, 'qwen3_tts_clone_profile')
+    payload: dict[str, Any] = {
+        'ok': True,
+        'status': 'success',
+        'audio_url': audio_url,
+        'sample_rate': sr,
+        'language': lang,
+        'voice_profile_id': clean_id,
+        'voice_profile_cache_hit': True,
+        'model': str(QWEN_TTS_BASE_MODEL_DIR),
+        'path': str(out_path),
+        'text': text,
+        'clone_ms': round(clone_ms, 2),
+    }
+    if include_pcm:
+        pcm_bytes, pcm_samples = _audio_to_pcm16_bytes(wavs[0])
+        payload.update(
+            {
+                'channels': 1,
+                'format': 'pcm_s16le',
+                'pcm_b64': base64.b64encode(pcm_bytes).decode('ascii'),
+                'pcm_bytes': len(pcm_bytes),
+                'pcm_samples': pcm_samples,
+            }
+        )
+    logger.info('tts.clone_profile.done id=%s out_path=%s clone_ms=%.2f bytes=%d include_pcm=%s', clean_id, out_path, clone_ms, out_path.stat().st_size if out_path.exists() else 0, include_pcm)
+    return payload
+
+
+@app.post("/tts/voice_profile/prepare")
+async def prepare_voice_profile_endpoint(
+    file: UploadFile = File(...),
+    voice_profile_id: str = Form(''),
+    ref_text: str = Form(''),
+    language: str = Form(QWEN_TTS_DEFAULT_LANGUAGE),
+    x_vector_only_mode: bool = Form(False),
+):
+    clean_id = (voice_profile_id or '').strip()
+    if not clean_id:
+        clean_id = hashlib.sha256(f'{file.filename or ""}:{time.time():.6f}'.encode('utf-8')).hexdigest()[:16]
+    cached = _voice_profile_get(clean_id)
+    if cached is not None:
+        return {
+            'ok': True,
+            'voice_profile_id': clean_id,
+            'cache_hit': True,
+            'prepare_ms': 0.0,
+            'items': len(VOICE_PROFILE_CACHE),
+            'evictions': VOICE_PROFILE_CACHE_EVICTIONS,
+        }
+    audio_bytes = await file.read()
+    audio_path, err = _prepare_audio_file(audio_bytes, 'tts_voice_profile_', file.filename, file.content_type)
+    if err or audio_path is None:
+        return {'ok': False, 'error': err or 'invalid_ref_audio'}
+    try:
+        return await asyncio.to_thread(_prepare_voice_profile, audio_path, clean_id, ref_text, language, x_vector_only_mode)
+    except Exception as e:
+        logger.exception('tts voice profile prepare failed: %s', e)
+        raise HTTPException(status_code=500, detail=str(e))
+    finally:
+        _cleanup_audio_workdir(audio_path)
+
+
+@app.post("/tts/clone_pcm_profile")
+async def clone_speech_pcm_profile(req: VoiceProfileSynthesisRequest):
+    """Voice-clone one segment from a prepared voice profile and return raw PCM."""
+    try:
+        return await asyncio.to_thread(_clone_voice_from_profile, req.voice_profile_id, req.text, req.language, True)
+    except Exception as e:
+        logger.exception('tts clone pcm profile failed: %s', e)
+        raise HTTPException(status_code=500, detail=str(e))
 
 
 @app.post("/tts/clone")

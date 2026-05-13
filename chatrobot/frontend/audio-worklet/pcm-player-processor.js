@@ -3,11 +3,17 @@ class PCMPlayerProcessor extends AudioWorkletProcessor {
     super();
     this.queue = [];
     this.offset = 0;
+    this.underrunCount = 0;
+    this.hadAudio = false;
+    this.framesSinceStats = 0;
     this.port.onmessage = (event) => {
       const data = event.data || {};
       if (data.type === 'reset') {
         this.queue = [];
         this.offset = 0;
+        this.underrunCount = 0;
+        this.hadAudio = false;
+        this.framesSinceStats = 0;
         return;
       }
       if (data.type !== 'pcm' || !data.buffer) {
@@ -19,6 +25,7 @@ class PCMPlayerProcessor extends AudioWorkletProcessor {
         samples[i] = Math.max(-1, Math.min(1, input[i] / 32768));
       }
       this.queue.push(samples);
+      this.hadAudio = true;
     };
   }
 
@@ -26,6 +33,7 @@ class PCMPlayerProcessor extends AudioWorkletProcessor {
     const output = outputs[0];
     const left = output[0];
     const right = output[1] || left;
+    const emptyAtStart = this.queue.length === 0;
 
     for (let i = 0; i < left.length; i += 1) {
       let sample = 0;
@@ -44,9 +52,20 @@ class PCMPlayerProcessor extends AudioWorkletProcessor {
         right[i] = sample;
       }
     }
+    if (this.hadAudio && emptyAtStart && this.queue.length === 0) {
+      this.underrunCount += 1;
+    }
+    this.framesSinceStats += left.length;
+    if (this.framesSinceStats >= sampleRate) {
+      this.framesSinceStats = 0;
+      this.port.postMessage({
+        type: 'stats',
+        underrun_count: this.underrunCount,
+        queued_buffers: this.queue.length,
+      });
+    }
     return true;
   }
 }
 
 registerProcessor('pcm-player-processor', PCMPlayerProcessor);
-
