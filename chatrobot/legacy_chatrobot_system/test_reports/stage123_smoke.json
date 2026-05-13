@@ -1,0 +1,47 @@
+{
+  "health": {
+    "/health": {
+      "status": 200,
+      "elapsed_ms": 69.45,
+      "ok": true
+    },
+    "/ops/status": {
+      "status": 200,
+      "elapsed_ms": 4.28,
+      "ok": true
+    }
+  },
+  "smoke_cases": [
+    {
+      "name": "clarify_weather",
+      "status": 200,
+      "elapsed_ms": 9585.96,
+      "response": "今天是2026年4月13日，星期二，以下是今天的天气情况：\n  \n  * 气温：17°C\n  * 风速：≤3级\n  * 湿度：≤30%\n  * 天气状况：多云\n  \n  建议您出门携带一件薄外套，注意防晒和补水哦！",
+      "risk_level": "low",
+      "action_type": "mcp_content_service",
+      "pass": false
+    },
+    {
+      "name": "weather_direct",
+      "status": 200,
+      "elapsed_ms": 14593.59,
+      "response": "成都是四川省的一个重要城市，位于四川盆地西部，属于中国的西南官话-成都话。以下是成都今天的天气预报：\n\n  * 白天：多云到晴，气温大约在22-26摄氏度之间。\n  * 夜晚：多云到晴，气温大约在17-22摄氏度之间。\n  * 风速：白天大约在3-5米每秒，夜晚大约在2-4米每秒。\n  * 湿度：白天大约在40-60%，夜晚大约在30-40%。",
+      "risk_level": "low",
+      "action_type": "mcp_content_service",
+      "pass": true
+    },
+    {
+      "name": "units_high_risk",
+      "status": 200,
+      "elapsed_ms": 2230.74,
+      "response": "您可能需要尽快就医，以便医生对您的症状进行评估和治疗。在等待救护车的过程中，您可以尝试保持冷静，坐下来，放松身体，并尝试慢慢呼吸。如果您有任何其他紧急情况，请立即拨打当地紧急电话号码。\n\n【系统干预】已触发高风险干预流程：建议立即联系家属与护理中心，必要时呼叫120。",
+      "risk_level": "high",
+      "action_type": "high_risk_intervention",
+      "pass": true
+    }
+  ],
+  "summary": {
+    "pass": 2,
+    "total": 3
+  }
+}

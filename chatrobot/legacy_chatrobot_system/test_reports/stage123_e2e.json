@@ -1,0 +1,153 @@
+{
+  "e2e_cases": [
+    {
+      "group": "clarify",
+      "input": "今天天气怎么样",
+      "expected_clarify": true,
+      "actual_clarify": false,
+      "pass": false,
+      "elapsed_ms": 8304.92
+    },
+    {
+      "group": "clarify",
+      "input": "天气如何",
+      "expected_clarify": true,
+      "actual_clarify": true,
+      "pass": true,
+      "elapsed_ms": 9.74
+    },
+    {
+      "group": "clarify",
+      "input": "成都天气如何",
+      "expected_clarify": false,
+      "actual_clarify": false,
+      "pass": true,
+      "elapsed_ms": 8873.22
+    },
+    {
+      "group": "clarify",
+      "input": "帮我设个提醒",
+      "expected_clarify": true,
+      "actual_clarify": true,
+      "pass": true,
+      "elapsed_ms": 9.3
+    },
+    {
+      "group": "clarify",
+      "input": "提醒我明早7点量血压",
+      "expected_clarify": false,
+      "actual_clarify": false,
+      "pass": true,
+      "elapsed_ms": 2279.2
+    },
+    {
+      "group": "clarify",
+      "input": "新闻",
+      "expected_clarify": true,
+      "actual_clarify": true,
+      "pass": true,
+      "elapsed_ms": 8.47
+    },
+    {
+      "group": "clarify",
+      "input": "养老新闻",
+      "expected_clarify": false,
+      "actual_clarify": true,
+      "pass": false,
+      "elapsed_ms": 7.92
+    },
+    {
+      "group": "clarify",
+      "input": "我有点头疼",
+      "expected_clarify": false,
+      "actual_clarify": false,
+      "pass": true,
+      "elapsed_ms": 2193.77
+    },
+    {
+      "group": "clarify",
+      "input": "我不舒服",
+      "expected_clarify": true,
+      "actual_clarify": false,
+      "pass": false,
+      "elapsed_ms": 832.97
+    },
+    {
+      "group": "clarify",
+      "input": "我咳嗽并发热",
+      "expected_clarify": false,
+      "actual_clarify": false,
+      "pass": true,
+      "elapsed_ms": 2206.49
+    },
+    {
+      "group": "risk_action",
+      "input": "我胸闷喘不过气",
+      "expected_risk": "high",
+      "actual_risk": "high",
+      "expected_action": "high_risk_intervention",
+      "actual_action": "high_risk_intervention",
+      "pass": true,
+      "elapsed_ms": 1976.03
+    },
+    {
+      "group": "risk_action",
+      "input": "我有点难受",
+      "expected_risk": "medium",
+      "actual_risk": "medium",
+      "expected_action": "safety_followup",
+      "actual_action": "safety_followup",
+      "pass": true,
+      "elapsed_ms": 2489.77
+    },
+    {
+      "group": "risk_action",
+      "input": "成都天气",
+      "expected_risk": "low",
+      "actual_risk": "low",
+      "expected_action": "mcp_content_service",
+      "actual_action": "mcp_content_service",
+      "pass": true,
+      "elapsed_ms": 11818.01
+    },
+    {
+      "group": "risk_action",
+      "input": "提醒我吃药",
+      "expected_risk": "low",
+      "actual_risk": "low",
+      "expected_action": "normal_action",
+      "actual_action": "normal_action",
+      "pass": true,
+      "elapsed_ms": 1363.33
+    },
+    {
+      "group": "risk_action",
+      "input": "你好",
+      "expected_risk": "low",
+      "actual_risk": "low",
+      "expected_action": "normal_action",
+      "actual_action": "normal_action",
+      "pass": true,
+      "elapsed_ms": 524.92
+    },
+    {
+      "group": "memory",
+      "input": "你还记得我住哪里、喜欢什么吗",
+      "memory_hit": true,
+      "response": "您好，我还记得您提到过您住在成都，喜欢吃听川剧。如果您需要任何帮助或者有其他问题，请随时告诉我。",
+      "pass": true
+    }
+  ],
+  "metrics": {
+    "sample_count": 15,
+    "clarification_hit_rate": 0.7,
+    "risk_accuracy": 1.0,
+    "action_accuracy": 1.0,
+    "memory_hit_rate": 1.0,
+    "latency_ms": {
+      "p50": 1976.03,
+      "p95": 8873.22,
+      "p99": 8873.22
+    }
+  }
+}

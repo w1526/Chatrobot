@@ -1,0 +1,197 @@
+import base64
+import asyncio
+import io
+import os
+import tempfile
+import unittest
+import wave
+from pathlib import Path
+from unittest.mock import patch
+
+from cognitive_module.streaming_text_queue import TextSegmentQueue, iter_segments
+import cognitive_module.main as main
+
+
+def tiny_wav_bytes(duration_sec: float = 0.1, sample_rate: int = 16000) -> bytes:
+    buf = io.BytesIO()
+    with wave.open(buf, "wb") as wav:
+        wav.setnchannels(1)
+        wav.setsampwidth(2)
+        wav.setframerate(sample_rate)
+        wav.writeframes(b"\x00\x00" * int(sample_rate * duration_sec))
+    return buf.getvalue()
+
+
+class TextSegmentQueueTest(unittest.TestCase):
+    def test_strong_punctuation_segments_after_min_chars(self):
+        q = TextSegmentQueue()
+        q.push("今天天气不错。我们一起出去走走？")
+        self.assertEqual(q.pop_ready(), "今天天气不错。")
+        self.assertEqual(q.pop_ready(), "我们一起出去走走？")
+
+    def test_weak_comma_does_not_split_too_early(self):
+        q = TextSegmentQueue()
+        q.push("你好，")
+        self.assertIsNone(q.pop_ready())
+        q.push("我现在帮你查一下今天的天气和附近空气质量，")
+        segment = q.pop_ready()
+        self.assertIsNotNone(segment)
+        self.assertGreaterEqual(len(segment), int(q.first_target_chars))
+        self.assertTrue(segment.endswith("，"))
+
+    def test_tiny_dunhao_does_not_split_too_early(self):
+        q = TextSegmentQueue(first_target_chars=24)
+        q.push("苹果、香蕉、梨子、")
+        self.assertIsNone(q.pop_ready())
+        q.push("西瓜、葡萄、橙子、桃子、")
+        segment = q.pop_ready()
+        self.assertIsNotNone(segment)
+        self.assertGreaterEqual(len(segment), 21)
+        self.assertTrue(segment.endswith("、"))
+
+    def test_first_short_reply_splits_before_min_chars(self):
+        q = TextSegmentQueue()
+        q.push("好的。")
+        self.assertEqual(q.pop_ready(), "好的。")
+
+    def test_no_punctuation_long_text_uses_max_chars(self):
+        q = TextSegmentQueue(first_target_chars=10, first_max_chars=16, target_chars=10, max_chars=16)
+        q.push("这个回复没有任何标点但是内容确实很长")
+        segment = q.pop_ready()
+        self.assertIsNotNone(segment)
+        self.assertEqual(len(segment), 16)
+
+    def test_target_chars_soft_cut_with_space(self):
+        q = TextSegmentQueue(first_min_chars=4, first_target_chars=10, first_max_chars=30)
+        q.push("这是一段较长文本，后面继续")
+        segment = q.pop_ready()
+        self.assertIsNotNone(segment)
+        self.assertLessEqual(len(segment), 10)
+        self.assertTrue(segment.endswith("，"))
+
+    def test_finish_flushes_remaining_buffer(self):
+        q = TextSegmentQueue()
+        q.push("剩余文本")
+        self.assertIsNone(q.pop_ready())
+        self.assertEqual(q.drain(), ["剩余文本"])
+
+    def test_environment_overrides_defaults(self):
+        env = {
+            "TTS_FIRST_SEGMENT_MIN_CHARS": "5",
+            "TTS_FIRST_SEGMENT_TARGET_CHARS": "18",
+            "TTS_FIRST_SEGMENT_MAX_CHARS": "30",
+            "TTS_SEGMENT_MIN_CHARS": "9",
+            "TTS_SEGMENT_TARGET_CHARS": "40",
+            "TTS_SEGMENT_MAX_CHARS": "70",
+        }
+        with patch.dict(os.environ, env, clear=False):
+            q = TextSegmentQueue()
+        self.assertEqual(q.first_min_chars, 5)
+        self.assertEqual(q.first_target_chars, 18)
+        self.assertEqual(q.first_max_chars, 30)
+        self.assertEqual(q.min_chars, 9)
+        self.assertEqual(q.target_chars, 40)
+        self.assertEqual(q.max_chars, 70)
+
+    def test_long_text_without_punctuation_soft_cuts(self):
+        text = "这个回复没有标点但是内容很长需要尽快切分给语音合成模块播放"
+        segments = list(iter_segments([text], max_chars=12))
+        self.assertGreaterEqual(len(segments), 3)
+        self.assertTrue(all(segment for segment in segments))
+
+
+class VoiceProfileTest(unittest.TestCase):
+    def test_reference_audio_validation_and_session_status(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            old_dir = main.VOICE_CLONE_DIR
+            old_profiles = main.VOICE_PROFILES
+            old_sessions = main.SESSION_VOICE_IDS
+            old_path = main.VOICE_PROFILES_PATH
+            try:
+                main.VOICE_CLONE_DIR = Path(tmp)
+                main.VOICE_PROFILES_PATH = Path(tmp) / "voice_profiles.json"
+                main.VOICE_PROFILES = {}
+                main.SESSION_VOICE_IDS = {}
+                profile = main.save_voice_profile("unit-session", tiny_wav_bytes(), "ref.wav", "audio/wav")
+                self.assertTrue(Path(profile["reference_audio_path"]).exists())
+                status = main.get_voice_status("unit-session")
+                self.assertTrue(status["voice_clone_enabled"])
+                self.assertEqual(status["voice_id"], profile["voice_id"])
+                reset = main.reset_voice_profile("unit-session")
+                self.assertTrue(reset["ok"])
+                self.assertFalse(main.get_voice_status("unit-session")["voice_clone_enabled"])
+            finally:
+                main.VOICE_CLONE_DIR = old_dir
+                main.VOICE_PROFILES_PATH = old_path
+                main.VOICE_PROFILES = old_profiles
+                main.SESSION_VOICE_IDS = old_sessions
+
+    def test_rejects_unsupported_audio_extension(self):
+        with self.assertRaises(ValueError):
+            main.validate_reference_audio("ref.txt", 128)
+
+    def test_voice_http_upload_status_reset(self):
+        class FakeUploadFile:
+            filename = "ref.wav"
+            content_type = "audio/wav"
+
+            async def read(self):
+                return tiny_wav_bytes()
+
+        with tempfile.TemporaryDirectory() as tmp:
+            old_dir = main.VOICE_CLONE_DIR
+            old_profiles = main.VOICE_PROFILES
+            old_sessions = main.SESSION_VOICE_IDS
+            old_path = main.VOICE_PROFILES_PATH
+            try:
+                main.VOICE_CLONE_DIR = Path(tmp)
+                main.VOICE_PROFILES_PATH = Path(tmp) / "voice_profiles.json"
+                main.VOICE_PROFILES = {}
+                main.SESSION_VOICE_IDS = {}
+                result = asyncio.run(main.upload_tts_voice_reference(FakeUploadFile(), session_id="unit-session", ref_text=""))
+                self.assertTrue(result["ok"])
+                status = main.tts_voice_status(session_id="unit-session")
+                self.assertTrue(status["voice_clone_enabled"])
+                reset = main.reset_tts_voice({"session_id": "unit-session"})
+                self.assertTrue(reset["ok"])
+                status = main.tts_voice_status(session_id="unit-session")
+                self.assertFalse(status["voice_clone_enabled"])
+            finally:
+                main.VOICE_CLONE_DIR = old_dir
+                main.VOICE_PROFILES_PATH = old_path
+                main.VOICE_PROFILES = old_profiles
+                main.SESSION_VOICE_IDS = old_sessions
+
+
+class TTSAudioEventStreamerTest(unittest.TestCase):
+    def test_streamer_emits_ordered_audio_chunks(self):
+        old = main._post_tts_segment_pcm
+        pcm = b"\x01\x00" * 4096
+
+        def fake_tts(text, emotion, voice_profile):
+            return {
+                "ok": True,
+                "sample_rate": 24000,
+                "channels": 1,
+                "format": "pcm_s16le",
+                "pcm_b64": base64.b64encode(pcm).decode("ascii"),
+                "audio_url": "/audio/fake.wav",
+            }
+
+        try:
+            main._post_tts_segment_pcm = fake_tts
+            streamer = main.TTSAudioEventStreamer("unit-session", "neutral", None)
+            streamer.push_final_text("这是很完整的第一句话。这里也是完整的第二句话。")
+            events = list(streamer.iter_until_done())
+            types = [event["type"] for event in events]
+            self.assertIn("tts_segment_start", types)
+            self.assertIn("audio_meta", types)
+            self.assertIn("audio_chunk", types)
+            self.assertIn("tts_segment_end", types)
+            self.assertEqual(streamer.audio_urls, ["/audio/fake.wav", "/audio/fake.wav"])
+        finally:
+            main._post_tts_segment_pcm = old
+
+
+if __name__ == "__main__":
+    unittest.main()

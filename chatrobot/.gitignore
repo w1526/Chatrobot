@@ -1,0 +1,8 @@
+# Ignore model files and downloaded model repositories
+models/
+*.pt
+*.pth
+*.bin
+*.safetensors
+*.onnx
+*.ckpt

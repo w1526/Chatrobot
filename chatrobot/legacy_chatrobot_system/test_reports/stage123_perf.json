@@ -1,0 +1,89 @@
+{
+  "ladder": [
+    {
+      "concurrency": 1,
+      "duration_s": 45,
+      "total_requests": 8,
+      "success_requests": 8,
+      "success_rate": 1.0,
+      "rps": 0.178,
+      "latency_ms": {
+        "p50": 6545.81,
+        "p95": 12169.18,
+        "p99": 12169.18
+      },
+      "error_samples": []
+    },
+    {
+      "concurrency": 5,
+      "duration_s": 45,
+      "total_requests": 18,
+      "success_requests": 18,
+      "success_rate": 1.0,
+      "rps": 0.4,
+      "latency_ms": {
+        "p50": 10061.99,
+        "p95": 35408.86,
+        "p99": 35408.86
+      },
+      "error_samples": []
+    },
+    {
+      "concurrency": 10,
+      "duration_s": 45,
+      "total_requests": 20,
+      "success_requests": 20,
+      "success_rate": 1.0,
+      "rps": 0.444,
+      "latency_ms": {
+        "p50": 38222.72,
+        "p95": 90492.65,
+        "p99": 90492.65
+      },
+      "error_samples": []
+    },
+    {
+      "concurrency": 20,
+      "duration_s": 45,
+      "total_requests": 48,
+      "success_requests": 48,
+      "success_rate": 1.0,
+      "rps": 1.067,
+      "latency_ms": {
+        "p50": 23777.44,
+        "p95": 100121.85,
+        "p99": 106278.88
+      },
+      "error_samples": []
+    },
+    {
+      "concurrency": 50,
+      "duration_s": 30,
+      "total_requests": 162,
+      "success_requests": 162,
+      "success_rate": 1.0,
+      "rps": 5.4,
+      "latency_ms": {
+        "p50": 10216.58,
+        "p95": 23281.15,
+        "p99": 23794.74
+      },
+      "error_samples": []
+    }
+  ],
+  "steady": {
+    "concurrency": 10,
+    "duration_s": 300,
+    "total_requests": 451,
+    "success_requests": 451,
+    "success_rate": 1.0,
+    "rps": 1.503,
+    "latency_ms": {
+      "p50": 6187.27,
+      "p95": 12877.55,
+      "p99": 15224.46
+    },
+    "error_samples": []
+  },
+  "note": "稳态压测按首轮基线执行5分钟。"
+}

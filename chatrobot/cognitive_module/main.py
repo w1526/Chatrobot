@@ -1,0 +1,5526 @@
+"""聊天机器人主 API：LangGraph 编排、Tavily 检索、情绪（仅内部）、对接 ASR/LLM。"""
+from __future__ import annotations
+
+import concurrent.futures
+import base64
+import json
+import logging
+import operator
+import os
+import queue
+import shutil
+import socket
+import re
+import subprocess
+import threading
+import time
+import wave
+from datetime import datetime, timezone
+from pathlib import Path
+from urllib.parse import urlparse, urlunparse
+from uuid import uuid4
+from zoneinfo import ZoneInfo
+from typing import Annotated, Any, Dict, Iterator, List, Mapping, NamedTuple, Optional, Protocol, Tuple, TypedDict
+
+import requests
+from fastapi import FastAPI, File, Form, HTTPException, UploadFile
+from fastapi.middleware.cors import CORSMiddleware
+from fastapi.responses import FileResponse, StreamingResponse
+from fastapi.staticfiles import StaticFiles
+from langgraph.graph import END, StateGraph
+try:
+    from mem0 import Memory  # type: ignore
+except Exception:
+    Memory = None
+try:
+    from memory.mem0_memory import Mem0MemoryService as RedisLocalMem0Service
+except Exception:
+    RedisLocalMem0Service = None  # type: ignore
+try:
+    from memory.memory_extractor import MemoryExtractor
+except Exception:
+    MemoryExtractor = None  # type: ignore
+try:
+    from cognitive_module.streaming_text_queue import TextSegmentQueue
+except Exception:
+    from streaming_text_queue import TextSegmentQueue
+try:
+    from tools.clean_memories import select_cleanup_candidates
+except Exception:
+    select_cleanup_candidates = None  # type: ignore
+
+def _runtime_path(primary: str, fallback: str) -> Path:
+    for raw in (primary, fallback):
+        path = Path(raw)
+        try:
+            path.parent.mkdir(parents=True, exist_ok=True)
+            return path
+        except Exception:
+            continue
+    path = Path(fallback)
+    path.parent.mkdir(parents=True, exist_ok=True)
+    return path
+
+
+LOG_PATH = _runtime_path('/app/logs/chat_api.log', '/tmp/chatrobot/logs/chat_api.log')
+SEARCH_LOG_PATH = _runtime_path('/app/logs/search_pipeline.log', '/tmp/chatrobot/logs/search_pipeline.log')
+NODE_TIMING_LOG_PATH = _runtime_path('/app/logs/node_timing.log', '/tmp/chatrobot/logs/node_timing.log')
+MEMORY_RETRIEVAL_LOG_PATH = _runtime_path('/app/logs/memory_retrieval.log', '/tmp/chatrobot/logs/memory_retrieval.log')
+STATUS_PATH = _runtime_path('/app/runtime/service_status.json', '/tmp/chatrobot/runtime/service_status.json')
+
+logger = logging.getLogger('chat_api')
+logger.setLevel(logging.INFO)
+
+
+class LastNFileHandler(logging.FileHandler):
+    """仅保留文件末尾最近 N 条日志记录。"""
+
+    def __init__(self, filename: Path, n: int = 3, **kwargs):
+        self._keep_n = max(1, n)
+        super().__init__(filename, **kwargs)
+
+    def emit(self, record):
+        super().emit(record)
+        try:
+            self.flush()
+            with open(self.baseFilename, 'r+', encoding='utf-8') as f:
+                lines = f.readlines()
+                if len(lines) > self._keep_n:
+                    f.seek(0)
+                    f.truncate()
+                    f.writelines(lines[-self._keep_n :])
+        except Exception:
+            pass
+
+
+if not logger.handlers:
+    fh = LastNFileHandler(LOG_PATH, n=3, mode='w', encoding='utf-8')
+    fh.setFormatter(logging.Formatter('%(asctime)s [%(levelname)s] %(message)s'))
+    logger.addHandler(fh)
+    sh = logging.StreamHandler()
+    sh.setFormatter(logging.Formatter('%(asctime)s [%(levelname)s] %(message)s'))
+    logger.addHandler(sh)
+
+LLM_URL = os.getenv('LLM_SERVICE_URL', 'http://llm_service:8000')
+LLM_RESPONSE_MAX_CHARS = max(40, int(os.getenv('LLM_RESPONSE_MAX_CHARS', '120')))
+LLM_RESPONSE_MAX_SENTENCES = max(1, min(8, int(os.getenv('LLM_RESPONSE_MAX_SENTENCES', '3'))))
+ASR_URL = os.getenv('ASR_SERVICE_URL', 'http://speech_service:8001')
+SPEECH_SERVICE_URL = os.getenv('SPEECH_SERVICE_URL', ASR_URL).strip().rstrip('/')
+VISION_SERVICE_URL = os.getenv('VISION_SERVICE_URL', 'http://vision_service:8003').strip().rstrip('/')
+TTS_SAMPLE_RATE = max(8000, int(os.getenv('TTS_SAMPLE_RATE', '24000')))
+TTS_STREAM_CHUNK_SIZE = max(1024, int(os.getenv('TTS_STREAM_CHUNK_SIZE', '8192')))
+TTS_SEGMENT_MIN_CHARS = max(1, int(os.getenv('TTS_SEGMENT_MIN_CHARS', '8')))
+TTS_SEGMENT_MAX_CHARS = max(12, int(os.getenv('TTS_SEGMENT_MAX_CHARS', '80')))
+TTS_STREAM_ENABLED = os.getenv('TTS_STREAM_ENABLED', '1').strip().lower() in ('1', 'true', 'yes', 'on')
+VOICE_CLONE_ENABLED = os.getenv('VOICE_CLONE_ENABLED', '1').strip().lower() in ('1', 'true', 'yes', 'on')
+VOICE_CLONE_DIR = Path(os.getenv('VOICE_CLONE_DIR', '/app/data/voice_clone'))
+MAX_REFERENCE_AUDIO_SIZE_MB = max(1, int(os.getenv('MAX_REFERENCE_AUDIO_SIZE_MB', '20')))
+MAX_REFERENCE_AUDIO_DURATION_SEC = max(3.0, float(os.getenv('MAX_REFERENCE_AUDIO_DURATION_SEC', '30')))
+VOICE_CLONE_EXTS = {'.wav', '.mp3', '.flac', '.m4a'}
+# 假设 SenseVoice 情绪识别也将部署在 speech_service 容器中
+SENSEVOICE_EMOTION_URL = os.getenv('SENSEVOICE_EMOTION_URL', 'http://speech_service:8001').strip().rstrip('/')
+try:
+    SENSEVOICE_EMOTION_TIMEOUT = max(5, int(os.getenv('SENSEVOICE_EMOTION_TIMEOUT', '120')))
+except ValueError:
+    SENSEVOICE_EMOTION_TIMEOUT = 120
+# true：ASR 与 SenseVoice 情绪并行 HTTP（流程图对齐）；false：先 ASR 后情绪，显存紧张时优先 ASR 线路
+CHAT_AUDIO_ASR_EMOTION_PARALLEL = os.getenv('CHAT_AUDIO_ASR_EMOTION_PARALLEL', '1').strip().lower() in (
+    '1',
+    'true',
+    'yes',
+    'on',
+)
+TAVILY_API_KEY = os.getenv('TAVILY_API_KEY', '').strip()
+_TAVILY_DEPTH_RAW = os.getenv('TAVILY_SEARCH_DEPTH', 'basic').strip().lower()
+TAVILY_SEARCH_DEPTH = _TAVILY_DEPTH_RAW if _TAVILY_DEPTH_RAW in ('basic', 'advanced') else 'basic'
+TAVILY_MAX_RESULTS = max(1, min(10, int(os.getenv('TAVILY_MAX_RESULTS', '3'))))
+TAVILY_HTTP_TIMEOUT = max(5, int(os.getenv('TAVILY_HTTP_TIMEOUT', '20')))
+MCP_CONTENT_SEARCH_ENABLED = os.getenv('MCP_CONTENT_SEARCH_ENABLED', '1').strip().lower() in ('1', 'true', 'yes', 'on')
+MEM0_WRITE_ASYNC = os.getenv('MEM0_WRITE_ASYNC', '').strip().lower() in ('1', 'true', 'yes', 'on')
+MEMORY_CLEANUP_ENABLED = os.getenv('MEMORY_CLEANUP_ENABLED', '1').strip().lower() in ('1', 'true', 'yes', 'on')
+MEMORY_CLEANUP_DELETE_CONFLICTS = os.getenv('MEMORY_CLEANUP_DELETE_CONFLICTS', '0').strip().lower() in ('1', 'true', 'yes', 'on')
+DIGITAL_HUMAN_CLIENT_ENABLED = os.getenv('DIGITAL_HUMAN_CLIENT_ENABLED', '0').strip().lower() in ('1', 'true', 'yes', 'on')
+DIGITAL_HUMAN_MODE = os.getenv('DIGITAL_HUMAN_MODE', 'flashhead_2d').strip() or 'flashhead_2d'
+try:
+    MEMORY_CLEANUP_MAX_SCAN = max(10, min(5000, int(os.getenv('MEMORY_CLEANUP_MAX_SCAN', '200'))))
+except ValueError:
+    MEMORY_CLEANUP_MAX_SCAN = 200
+try:
+    MEMORY_CLEANUP_MAX_DELETE = max(1, min(200, int(os.getenv('MEMORY_CLEANUP_MAX_DELETE', '20'))))
+except ValueError:
+    MEMORY_CLEANUP_MAX_DELETE = 20
+try:
+    DIGITAL_HUMAN_CLIENT_TIMEOUT = max(3, min(7200, int(os.getenv('DIGITAL_HUMAN_CLIENT_TIMEOUT', '60'))))
+except ValueError:
+    DIGITAL_HUMAN_CLIENT_TIMEOUT = 60
+# 本地 Mem0 + Redis Stack 向量库（需 REDIS_URL 可连；embedding 维度须与 embedder 模型一致）
+REDIS_URL = os.getenv('REDIS_URL', 'redis://redis_service:6379').strip()
+MEM0_REDIS_COLLECTION = os.getenv('MEM0_REDIS_COLLECTION', 'chatrobot_memories').strip() or 'chatrobot_memories'
+try:
+    MEM0_EMBEDDING_DIMS = max(32, min(4096, int(os.getenv('MEM0_EMBEDDING_DIMS', '384'))))
+except ValueError:
+    MEM0_EMBEDDING_DIMS = 384
+# Mem0 OSS 仍用 SQLite 存运行期 history 元数据；默认 :memory: 不落盘，长期语义记忆以向量形式存 Redis
+MEM0_HISTORY_DB_PATH = os.getenv('MEM0_HISTORY_DB_PATH', ':memory:').strip() or ':memory:'
+
+_ACTION_REQUEST_MARKERS = (
+    '播放',
+    '放一首',
+    '放点',
+    '来一首',
+    '来点',
+    '推荐',
+    '找一首',
+    '听一首',
+    '给我放',
+    '给我推荐',
+    '讲个',
+    '查一下',
+    '提醒我',
+    '帮我',
+    '我想听',
+    '我想看',
+    '我想知道',
+)
+_GREETING_MARKERS = ('你好', '您好', '早上好', '中午好', '下午好', '晚上好', '嗨')
+_MEMORY_STATEMENT_MARKERS = (
+    '我喜欢',
+    '我比较喜欢',
+    '我平时喜欢',
+    '我不喜欢',
+    '我爱听',
+    '我常听',
+    '我习惯',
+    '我住在',
+    '我现在住在',
+    '我叫',
+    '我有',
+    '我每天',
+    '我一般',
+    '平时喜欢',
+    '平时常',
+    '平时',
+)
+
+
+def _pick_redis_docker_host() -> str:
+    """（已废弃）微服务架构下不再需要穿透寻找宿主机 IP。"""
+    return 'redis_service'
+
+def _rewrite_redis_url_for_docker_to_host(url: str) -> str:
+    """（已简化）微服务架构下，直接使用传入的 Docker 内部服务名 URL。"""
+    return url
+
+
+TZ_NAME = os.getenv('TZ', 'Asia/Shanghai')
+SINGLE_USER_MODE = os.getenv('SINGLE_USER_MODE', 'true').strip().lower() in ('1', 'true', 'yes', 'on')
+PRIMARY_USER_ID = os.getenv('PRIMARY_USER_ID', 'wangca').strip() or 'wangca'
+
+# ASR流式VAD支持：session级累积transcript状态（用于前端VAD分片上传）
+audio_sessions: Dict[str, Dict[str, Any]] = {}
+AUDIO_SESSION_LOCK = threading.Lock()
+
+DASHSCOPE_API_KEY = os.getenv('DASHSCOPE_API_KEY', '').strip()
+DASHSCOPE_BASE_URL = os.getenv(
+    'DASHSCOPE_BASE_URL',
+    'https://dashscope.aliyuncs.com/compatible-mode/v1',
+).strip().rstrip('/')
+INTENT_LLM_MODEL = os.getenv('INTENT_LLM_MODEL', 'qwen3-30b-a3b').strip()
+INTENT_LLM_TIMEOUT = max(3, int(os.getenv('INTENT_LLM_TIMEOUT', '12')))
+# 结构化 JSON（intent+slots）需要比单 intent 更多 token；默认放宽。
+_INTENT_MAX_TOK_RAW = os.getenv('INTENT_LLM_MAX_TOKENS', '192')
+try:
+    INTENT_LLM_MAX_TOKENS = max(32, min(512, int(_INTENT_MAX_TOK_RAW)))
+except ValueError:
+    INTENT_LLM_MAX_TOKENS = 192
+try:
+    INTENT_LLM_TEMPERATURE = float(os.getenv('INTENT_LLM_TEMPERATURE', '0'))
+except ValueError:
+    INTENT_LLM_TEMPERATURE = 0.0
+
+INTENT_SCHEMAS: Dict[str, Dict[str, Any]] = {
+    'weather_query': {
+        'required_slots': ('city',),
+        'optional_slots': ('date',),
+        'slot_prompts': {
+            'city': '你想查询哪个城市的天气？',
+            'date': '你想查询哪一天的天气？',
+        },
+        'aliases': ('query_weather', 'weather', 'weather_lookup'),
+    },
+    'reminder_create': {
+        'required_slots': ('reminder_content', 'time'),
+        'optional_slots': ('date',),
+        'slot_prompts': {
+            'reminder_content': '你希望我提醒你做什么事情？',
+            'time': '你希望我什么时候提醒你？',
+            'date': '你希望我哪一天提醒你？',
+        },
+        'aliases': ('reminder', 'set_reminder', 'remind'),
+    },
+    'news_query': {
+        'required_slots': ('topic',),
+        'optional_slots': ('date',),
+        'slot_prompts': {
+            'topic': '你想了解哪一类新闻？比如养老、健康、时政。',
+            'date': '你想看哪一天的新闻？',
+        },
+        'aliases': ('news', 'news_lookup', 'news_request'),
+    },
+    'health_consult': {
+        'required_slots': ('symptom',),
+        'optional_slots': ('duration', 'severity'),
+        'slot_prompts': {
+            'symptom': '你现在主要哪里不舒服？',
+            'duration': '这个情况持续多久了？',
+            'severity': '症状严重到什么程度？',
+        },
+        'aliases': ('health_status', 'health_query', 'health_advice'),
+    },
+    'content_request': {
+        'required_slots': ('content_type',),
+        'optional_slots': ('topic', 'mood', 'scene'),
+        'slot_prompts': {
+            'content_type': '你想听故事、新闻、音乐，还是其他内容？',
+            'topic': '你想听哪一个主题？',
+            'mood': '你想要什么感觉的内容，比如舒缓、轻松、热闹？',
+        },
+        'aliases': ('story_request', 'relaxing_content', 'content', 'content_service'),
+    },
+    'memory_update': {
+        'required_slots': (),
+        'optional_slots': ('memory_type', 'content', 'preference_type'),
+        'slot_prompts': {},
+        'aliases': ('preference_statement', 'memory_statement'),
+    },
+    'music_request': {
+        'required_slots': (),
+        'optional_slots': ('mood', 'style', 'scene'),
+        'slot_prompts': {
+            'mood': '你想听什么感觉的音乐？比如舒缓、欢快、安静。',
+            'style': '你想要什么风格的音乐？',
+        },
+        'aliases': ('music_query', 'music', 'song_request'),
+    },
+    'emergency': {
+        'required_slots': (),
+        'optional_slots': (),
+        'slot_prompts': {},
+        'aliases': ('urgent', 'emergency_detection'),
+    },
+    'general_chat': {
+        'required_slots': (),
+        'optional_slots': (),
+        'slot_prompts': {},
+        'aliases': ('chat', 'general'),
+    },
+}
+
+INTENT_ALIAS_TO_CANONICAL: Dict[str, str] = {
+    alias: canonical
+    for canonical, schema in INTENT_SCHEMAS.items()
+    for alias in schema.get('aliases', ())
+}
+INTENT_ALIAS_TO_CANONICAL.update(
+    {
+        'set_reminder': 'reminder_create',
+        'reminder': 'reminder_create',
+        'music_query': 'music_request',
+        'story_request': 'content_request',
+        'relaxing_content': 'content_request',
+        'query_weather': 'weather_query',
+        'health_status': 'health_consult',
+        'preference_statement': 'memory_update',
+        'memory_statement': 'memory_update',
+    }
+)
+
+
+def canonicalize_intent(intent: Any) -> str:
+    raw = str(intent or '').strip()
+    if not raw:
+        return 'general_chat'
+    return INTENT_ALIAS_TO_CANONICAL.get(raw, raw if raw in INTENT_SCHEMAS else 'general_chat')
+
+
+def _intent_schema(intent: str) -> Dict[str, Any]:
+    return INTENT_SCHEMAS.get(canonicalize_intent(intent), INTENT_SCHEMAS['general_chat'])
+
+
+INTENT_LABELS_ALLOWED = frozenset(INTENT_SCHEMAS.keys())
+
+STRUCTURED_SLOT_KEYS_ALLOWED = frozenset(
+    {
+        key
+        for schema in INTENT_SCHEMAS.values()
+        for key in tuple(schema.get('required_slots', ())) + tuple(schema.get('optional_slots', ()))
+    }
+).union({'task', 'location'})
+
+INTENT_REQUIRED_SLOTS: Dict[str, Tuple[str, ...]] = {
+    intent: tuple(schema.get('required_slots', ())) for intent, schema in INTENT_SCHEMAS.items()
+}
+INTENT_OPTIONAL_SLOTS: Dict[str, Tuple[str, ...]] = {
+    intent: tuple(schema.get('optional_slots', ())) for intent, schema in INTENT_SCHEMAS.items()
+}
+INTENT_SLOT_PROMPTS: Dict[str, Dict[str, str]] = {
+    intent: dict(schema.get('slot_prompts', {})) for intent, schema in INTENT_SCHEMAS.items()
+}
+
+SLOT_KEY_ALIASES: Dict[str, str] = {
+    'task': 'reminder_content',
+    'location': 'city',
+    'content': 'content_type',
+}
+
+
+class IntentKeywordRescue(NamedTuple):
+    """当模型判成 general_chat 时，用语义关键词救回结构化意图（扩表即可，无需每意图写函数）。"""
+
+    target: str
+    hints: Tuple[str, ...]
+    vetoes: Tuple[str, ...] = ()
+
+
+# 按顺序匹配；vetoes 任一字串出现在用户话中则跳过该条
+INTENT_KEYWORD_RESCUE_RULES: Tuple[IntentKeywordRescue, ...] = (
+    IntentKeywordRescue(
+        'weather_query',
+        (
+            '天气',
+            '气温',
+            '温度',
+            '下雨',
+            '降雨',
+            '下雪',
+            '台风',
+            '雾霾',
+            '空气质量',
+            '冷不冷',
+            '热不热',
+            '多少度',
+            '降温',
+            '升温',
+        ),
+        ('心情', '脾气', '性格', '态度', '口气'),
+    ),
+    IntentKeywordRescue('news_query', ('新闻', '头条', '热点', '资讯', '联播', '报纸'), ()),
+    IntentKeywordRescue(
+        'music_request',
+        ('听歌', '点歌', '放一首', '来一首', '播放音乐', '播放歌', '给我放', '给我推荐', '我想听', '找一首'),
+        (),
+    ),
+    IntentKeywordRescue(
+        'reminder_create',
+        ('提醒', '闹钟', '叫我', '待办', '备忘', '日程'),
+        (),
+    ),
+    IntentKeywordRescue(
+        'content_request',
+        ('故事', '放一段', '摆个', '内容', '陪我', '听点'),
+        (),
+    ),
+    IntentKeywordRescue(
+        'health_consult',
+        (
+            '头疼',
+            '头晕',
+            '脑壳昏',
+            '脑壳有点昏',
+            '头昏',
+            '发烧',
+            '发热',
+            '咳嗽',
+            '胸闷',
+            '胸口闷起',
+            '胸口闷气',
+            '气短',
+            '血压',
+            '血糖',
+            '心率',
+            '不舒服',
+            '难受',
+            '症状',
+            '生病',
+        ),
+        (),
+    ),
+)
+
+
+def _rule_intent(text: str) -> str:
+    """本地保守意图判断：只用于兜底和 pending 话题切换识别。"""
+    raw = (text or '').strip()
+    if not raw:
+        return 'general_chat'
+    if any(k in raw for k in _EMERGENCY_KEYWORDS):
+        return 'emergency'
+    for rule in INTENT_KEYWORD_RESCUE_RULES:
+        if any(v in raw for v in rule.vetoes):
+            continue
+        if any(h in raw for h in rule.hints):
+            return canonicalize_intent(rule.target)
+    return 'general_chat'
+
+
+def _app_timezone():
+    """解析 TZ_NAME 为 ZoneInfo；无效时回退 UTC，避免启动失败。"""
+    try:
+        return ZoneInfo(TZ_NAME)
+    except Exception:
+        return ZoneInfo('UTC')
+
+
+def format_clock_context() -> str:
+    """返回一行可读时间：本地时区 + UTC，供 prompt 与检索查询注入。"""
+    local = datetime.now(_app_timezone())
+    utc = datetime.now(timezone.utc)
+    return (
+        f"本地 {local.strftime('%Y-%m-%d %H:%M:%S')} ({TZ_NAME})，"
+        f"UTC {utc.strftime('%Y-%m-%d %H:%M:%S')}"
+    )
+
+
+def resolve_session_id(raw_session_id: Optional[str]) -> str:
+    """单用户模式下固定用户ID；多用户模式下回退请求中的 session_id。"""
+    if SINGLE_USER_MODE:
+        return PRIMARY_USER_ID
+    sid = (raw_session_id or '').strip()
+    return sid or 'default'
+
+
+def requested_or_primary_user_id(raw_user_id: Optional[str]) -> str:
+    """单用户模式下允许省略 user_id，多用户模式下仅做原样清洗。"""
+    sid = (raw_user_id or '').strip()
+    if sid:
+        return sid
+    if SINGLE_USER_MODE:
+        return PRIMARY_USER_ID
+    return ''
+
+
+VOICE_PROFILES_PATH = VOICE_CLONE_DIR / 'voice_profiles.json'
+VOICE_PROFILES: Dict[str, Dict[str, Any]] = {}
+SESSION_VOICE_IDS: Dict[str, str] = {}
+VOICE_PROFILE_LOCK = threading.Lock()
+
+
+def _load_voice_profiles() -> None:
+    global VOICE_PROFILES, SESSION_VOICE_IDS
+    try:
+        if VOICE_PROFILES_PATH.exists():
+            data = json.loads(VOICE_PROFILES_PATH.read_text(encoding='utf-8'))
+            VOICE_PROFILES = dict(data.get('profiles') or {})
+            SESSION_VOICE_IDS = {str(k): str(v) for k, v in (data.get('sessions') or {}).items() if v}
+    except Exception as exc:
+        logger.warning('voice profile metadata load failed: %s', exc)
+        VOICE_PROFILES = {}
+        SESSION_VOICE_IDS = {}
+
+
+def _persist_voice_profiles() -> None:
+    try:
+        VOICE_CLONE_DIR.mkdir(parents=True, exist_ok=True)
+        payload = {'profiles': VOICE_PROFILES, 'sessions': SESSION_VOICE_IDS}
+        VOICE_PROFILES_PATH.write_text(json.dumps(payload, ensure_ascii=False, indent=2), encoding='utf-8')
+    except Exception as exc:
+        logger.warning('voice profile metadata persist failed: %s', exc)
+
+
+def _ffprobe_duration_sec(path: Path) -> Optional[float]:
+    try:
+        with wave.open(str(path), 'rb') as wav:
+            frames = wav.getnframes()
+            rate = wav.getframerate()
+            if rate > 0:
+                return round(frames / float(rate), 3)
+    except Exception:
+        pass
+    ffprobe = shutil.which('ffprobe')
+    if not ffprobe:
+        return None
+    try:
+        res = subprocess.run(
+            [ffprobe, '-v', 'error', '-show_entries', 'format=duration', '-of', 'default=nw=1:nk=1', str(path)],
+            capture_output=True,
+            timeout=8,
+        )
+        if res.returncode == 0:
+            raw = (res.stdout or b'').decode('utf-8', errors='ignore').strip()
+            return round(float(raw), 3)
+    except Exception:
+        return None
+    return None
+
+
+def validate_reference_audio(filename: str, size_bytes: int, duration_sec: Optional[float] = None) -> None:
+    ext = Path(filename or '').suffix.lower()
+    if ext not in VOICE_CLONE_EXTS:
+        raise ValueError(f'unsupported_audio_format: only wav/mp3/flac/m4a are supported, got {ext or "none"}')
+    max_bytes = MAX_REFERENCE_AUDIO_SIZE_MB * 1024 * 1024
+    if size_bytes <= 0:
+        raise ValueError('empty_reference_audio')
+    if size_bytes > max_bytes:
+        raise ValueError(f'reference_audio_too_large: max {MAX_REFERENCE_AUDIO_SIZE_MB}MB')
+    if duration_sec is not None and duration_sec > MAX_REFERENCE_AUDIO_DURATION_SEC:
+        raise ValueError(f'reference_audio_too_long: max {MAX_REFERENCE_AUDIO_DURATION_SEC:g}s')
+
+
+def save_voice_profile(
+    session_id: str,
+    audio_bytes: bytes,
+    filename: str,
+    content_type: str = '',
+    ref_text: str = '',
+) -> Dict[str, Any]:
+    if not VOICE_CLONE_ENABLED:
+        raise ValueError('voice_clone_disabled')
+    sid = resolve_session_id(session_id)
+    validate_reference_audio(filename, len(audio_bytes))
+    VOICE_CLONE_DIR.mkdir(parents=True, exist_ok=True)
+    ext = Path(filename or '').suffix.lower()
+    voice_id = f'{sid}_{int(time.time())}_{uuid4().hex[:10]}'
+    path = VOICE_CLONE_DIR / f'{voice_id}{ext}'
+    path.write_bytes(audio_bytes)
+    duration_sec = _ffprobe_duration_sec(path)
+    try:
+        validate_reference_audio(filename, len(audio_bytes), duration_sec)
+    except ValueError:
+        path.unlink(missing_ok=True)
+        raise
+    profile = {
+        'voice_id': voice_id,
+        'session_id': sid,
+        'reference_audio_path': str(path),
+        'filename': filename or path.name,
+        'content_type': content_type or '',
+        'size_bytes': len(audio_bytes),
+        'duration_sec': duration_sec,
+        'ref_text': ref_text or '',
+        'uploaded_at': datetime.now(_app_timezone()).isoformat(),
+        'enabled': True,
+    }
+    with VOICE_PROFILE_LOCK:
+        VOICE_PROFILES[voice_id] = profile
+        SESSION_VOICE_IDS[sid] = voice_id
+        _persist_voice_profiles()
+    return dict(profile)
+
+
+def reset_voice_profile(session_id: str) -> Dict[str, Any]:
+    sid = resolve_session_id(session_id)
+    with VOICE_PROFILE_LOCK:
+        previous = SESSION_VOICE_IDS.pop(sid, '')
+        _persist_voice_profiles()
+    return {'ok': True, 'session_id': sid, 'voice_clone_enabled': False, 'previous_voice_id': previous}
+
+
+def get_voice_status(session_id: str) -> Dict[str, Any]:
+    sid = resolve_session_id(session_id)
+    with VOICE_PROFILE_LOCK:
+        voice_id = SESSION_VOICE_IDS.get(sid, '')
+        profile = dict(VOICE_PROFILES.get(voice_id, {})) if voice_id else {}
+    active = bool(VOICE_CLONE_ENABLED and voice_id and profile and Path(profile.get('reference_audio_path', '')).exists())
+    if not active:
+        return {
+            'ok': True,
+            'session_id': sid,
+            'voice_clone_enabled': False,
+            'voice_id': '',
+            'profile': {},
+            'clone_available': VOICE_CLONE_ENABLED,
+        }
+    return {
+        'ok': True,
+        'session_id': sid,
+        'voice_clone_enabled': True,
+        'voice_id': voice_id,
+        'profile': profile,
+        'clone_available': VOICE_CLONE_ENABLED,
+    }
+
+
+def get_active_voice_profile(session_id: str) -> Optional[Dict[str, Any]]:
+    status = get_voice_status(session_id)
+    if status.get('voice_clone_enabled'):
+        return dict(status.get('profile') or {})
+    return None
+
+
+def write_node_timing_trace(
+    source: str,
+    session_id: str,
+    user_text: str,
+    pipeline_wall_ms: float,
+    timing_md: str,
+) -> None:
+    """将流程图节点耗时表写入后端日志（前端不展示）。"""
+    ts = format_clock_context() + ' | utc_iso=' + datetime.now(timezone.utc).isoformat()
+    sep = f"\n{'='*72}\n"
+    snippet = (user_text or '').replace('\n', ' ')[:200]
+    block = (
+        f"[{ts}]\n"
+        f"source={source} session_id={session_id}\n"
+        f"user_text_snip={snippet}\n"
+        f"pipeline_wall_ms={pipeline_wall_ms:.2f}\n"
+        f"{timing_md}\n"
+    )
+    try:
+        if NODE_TIMING_LOG_PATH.exists():
+            old = NODE_TIMING_LOG_PATH.read_text(encoding='utf-8', errors='ignore')
+            parts = [p for p in old.split(sep) if p.strip()]
+        else:
+            parts = []
+        parts.append(block.rstrip())
+        keep = parts[-20:]
+        NODE_TIMING_LOG_PATH.write_text(sep.join(keep).strip() + sep, encoding='utf-8')
+    except Exception as e:
+        logger.warning('write_node_timing_trace failed: %s', e)
+
+
+def write_search_trace(block: str) -> None:
+    """将可审计片段追加写入 search_pipeline.log（含本地时间与 UTC ISO）。"""
+    ts = format_clock_context() + ' | utc_iso=' + datetime.now(timezone.utc).isoformat()
+    sep = f"\n{'='*72}\n"
+    new_block = f"{'='*72}\n{ts}\n{block.rstrip()}\n"
+    if SEARCH_LOG_PATH.exists():
+        old = SEARCH_LOG_PATH.read_text(encoding='utf-8', errors='ignore')
+        parts = [p for p in old.split(sep) if p.strip()]
+    else:
+        parts = []
+    parts.append(new_block)
+    keep = parts[-3:]
+    SEARCH_LOG_PATH.write_text('\n'.join(keep).strip() + '\n', encoding='utf-8')
+
+
+def write_memory_retrieval_log(
+    session_id: str,
+    phase: str,
+    query: str,
+    hits: List[str],
+    merged_window: Optional[List[str]] = None,
+) -> None:
+    """将记忆检索结果追加写入 memory_retrieval.log（与 search_pipeline 类似的分块轮转）。"""
+    try:
+        ts = format_clock_context() + ' | utc_iso=' + datetime.now(timezone.utc).isoformat()
+        q = (query or '').replace('\n', ' ').strip()
+        if len(q) > 800:
+            q = q[:800] + '...[truncated]'
+        inner_lines = [
+            ts,
+            f"session_id={session_id}",
+            f"phase={phase}",
+            f"query={q}",
+            f"hits_count={len(hits)}",
+        ]
+        if hits:
+            for i, h in enumerate(hits, 1):
+                inner_lines.append(f"  [{i}] {h}")
+        else:
+            inner_lines.append('  (无命中)')
+        if merged_window is not None:
+            inner_lines.append(
+                f"merged_window_count={len(merged_window)}  # 长期+短期合并后供决策的窗口"
+            )
+            for i, h in enumerate(merged_window, 1):
+                inner_lines.append(f"  [w{i}] {h}")
+        new_block = f"{'='*72}\n" + '\n'.join(inner_lines) + '\n'
+        sep = f"\n{'='*72}\n"
+        if MEMORY_RETRIEVAL_LOG_PATH.exists():
+            old = MEMORY_RETRIEVAL_LOG_PATH.read_text(encoding='utf-8', errors='ignore')
+            parts = [p for p in old.split(sep) if p.strip()]
+        else:
+            parts = []
+        parts.append(new_block)
+        keep_n = max(10, min(200, int(os.getenv('MEMORY_RETRIEVAL_LOG_MAX_BLOCKS', '80'))))
+        keep = parts[-keep_n:]
+        MEMORY_RETRIEVAL_LOG_PATH.write_text('\n'.join(keep).strip() + '\n', encoding='utf-8')
+    except Exception as e:
+        logger.warning('write_memory_retrieval_log failed: %s', e)
+
+
+class LocalMem0Service:
+    """本地 Mem0：长期记忆向量存 Redis Stack；mem0 内部 history 表用 MEM0_HISTORY_DB_PATH（默认内存库不落盘）。"""
+
+    def __init__(self) -> None:
+        if Memory is None:
+            raise RuntimeError('mem0 not available for local mode')
+        redis_url = _rewrite_redis_url_for_docker_to_host(os.getenv('REDIS_URL', REDIS_URL).strip())
+        collection = os.getenv('MEM0_REDIS_COLLECTION', MEM0_REDIS_COLLECTION).strip() or MEM0_REDIS_COLLECTION
+        history_db = os.getenv('MEM0_HISTORY_DB_PATH', MEM0_HISTORY_DB_PATH).strip() or ':memory:'
+        try:
+            edims = max(32, min(4096, int(os.getenv('MEM0_EMBEDDING_DIMS', str(MEM0_EMBEDDING_DIMS)))))
+        except ValueError:
+            edims = MEM0_EMBEDDING_DIMS
+        config = {
+            "version": "v1.1",
+            "history_db_path": history_db,
+            "embedder": {
+                "provider": "huggingface",
+                "config": {
+                    "model": "sentence-transformers/all-MiniLM-L6-v2"
+                }
+            },
+            "llm": {
+                # mem0ai 2.x 不再内置 dashscope provider；DashScope 提供 OpenAI 兼容接口。
+                "provider": "openai",
+                "config": {
+                    "api_key": os.getenv("DASHSCOPE_API_KEY"),
+                    "model": "qwen-turbo",
+                    "openai_base_url": DASHSCOPE_BASE_URL,
+                },
+            },
+            "vector_store": {
+                "provider": "redis",
+                "config": {
+                    "redis_url": redis_url,
+                    "collection_name": collection,
+                    "embedding_model_dims": edims,
+                },
+            },
+        }
+        self._client = Memory.from_config(config)
+        self._recent_user_texts: Dict[str, List[str]] = {}
+        safe_url = redis_url.split('@')[-1] if '@' in redis_url else redis_url
+        logger.info(
+            'memory backend: local_mem0 (redis %s collection=%s embedding_dims=%d history_db=%s llm=dashscope)',
+            safe_url,
+            collection,
+            edims,
+            history_db,
+        )
+
+    def write_memory(self, session_id: str, user_text: str, assistant_text: str) -> None:
+        messages = [
+            {'role': 'user', 'content': user_text},
+            {'role': 'assistant', 'content': assistant_text},
+        ]
+        self._client.add(messages, user_id=session_id)
+        bucket = self._recent_user_texts.setdefault(session_id, [])
+        bucket.append(user_text)
+        self._recent_user_texts[session_id] = bucket[-40:]
+
+    def retrieve_memory(self, session_id: str, query: str, limit: int = 6, top_k: Optional[int] = None) -> List[Dict[str, Any]]:
+        """带时间戳的检索实现，支持低延时本地 Redis 向量查询。"""
+        t0 = time.perf_counter()
+        final_limit = top_k or limit
+        try:
+            results = self._client.search(query=query, user_id=session_id, limit=final_limit)
+            duration_ms = (time.perf_counter() - t0) * 1000
+            logger.info(
+                'retrieve_memory[local] session=%s query_len=%d limit=%d duration_ms=%.2f',
+                session_id, len(query), final_limit, duration_ms
+            )
+            items = []
+            if isinstance(results, dict):
+                items = results.get('results', []) or results.get('memories', []) or []
+            elif isinstance(results, list):
+                items = results
+            out: List[str] = []
+            for it in items[: max(1, final_limit)]:
+                if isinstance(it, dict):
+                    text = (it.get('memory') or it.get('text') or it.get('content') or '').strip()
+                else:
+                    text = str(it).strip()
+                if text:
+                    out.append(f'长期记忆: {text}')
+            return out
+        except Exception as e:
+            duration_ms = (time.perf_counter() - t0) * 1000
+            logger.warning(
+                'local_mem0 retrieve failed session=%s query=%s duration_ms=%.2f error=%s',
+                session_id, query[:80], duration_ms, str(e)[:100]
+            )
+            return []
+
+    def get_recent_user_texts(self, session_id: str, limit: int = 12) -> List[str]:
+        return self._recent_user_texts.get(session_id, [])[-limit:]
+
+
+class MemoryBackend(Protocol):
+    """统一记忆后端协议（`LocalMem0Service`：Mem0 OSS + Redis 向量库）。"""
+
+    def write_memory(self, session_id: str, user_text: str, assistant_text: str) -> None:
+        ...
+
+    def retrieve_memory(self, session_id: str, query: str, limit: int = 6, top_k: Optional[int] = None) -> List[Any]:
+        ...
+
+    def get_recent_user_texts(self, session_id: str, limit: int = 12) -> List[str]:
+        ...
+
+
+class FallbackMemoryService:
+    """Mem0 不可用时的短期内存降级实现，保证主 API 可启动。"""
+
+    def __init__(self) -> None:
+        self._recent_user_texts: Dict[str, List[str]] = {}
+        self._records: Dict[str, List[Dict[str, Any]]] = {}
+        self._extractor = MemoryExtractor() if MemoryExtractor is not None else None
+        self.last_error = "Redis/Mem0 unavailable"
+
+    def write_memory(
+        self,
+        session_id: str,
+        user_text: str,
+        assistant_text: str,
+        context: Optional[Dict[str, Any]] = None,
+    ) -> Dict[str, Any]:
+        bucket = self._recent_user_texts.setdefault(session_id, [])
+        bucket.extend([user_text, assistant_text])
+        self._recent_user_texts[session_id] = bucket[-40:]
+        extracted: List[Dict[str, Any]] = []
+        if self._extractor is not None:
+            try:
+                extracted = list(self._extractor.extract(user_text, assistant_text) or [])
+                logger.info(
+                    'fallback memory extractor session=%s extracted=%s',
+                    session_id,
+                    json.dumps([item.get('content', '') for item in extracted], ensure_ascii=False),
+                )
+            except Exception as exc:
+                self.last_error = str(exc)
+                logger.exception("fallback memory extractor failed session=%s: %s", session_id, exc)
+        if not extracted:
+            return {
+                'ok': True,
+                'backend': 'fallback_in_memory',
+                'degraded': True,
+                'extracted_memories': [],
+                'written_memories': [],
+                'written': 0,
+                'errors': [],
+                'skipped': True,
+                'reason': 'no_stable_memory',
+            }
+
+        written: List[Dict[str, Any]] = []
+        now = datetime.now(timezone.utc).isoformat()
+        for item in extracted:
+            content = str(item.get('content') or '').strip()
+            if not content:
+                continue
+            record = {
+                'id': uuid4().hex,
+                'user_id': session_id,
+                'content': content,
+                'memory_type': str(item.get('memory_type') or 'fallback'),
+                'score': float(item.get('importance') or 0.5),
+                'metadata': {
+                    **dict(item.get('metadata') or {}),
+                    'assistant_text': str(assistant_text or '')[:500],
+                    'source': 'fallback_memory',
+                },
+                'created_at': now,
+                'updated_at': now,
+            }
+            if context:
+                record['metadata']['context'] = dict(context)
+            self._records.setdefault(session_id, []).append(record)
+            written.append(record)
+        self._records[session_id] = self._records[session_id][-200:]
+        logger.info(
+            "fallback memory write session=%s extracted=%s written=%s",
+            session_id,
+            len(extracted),
+            len(written),
+        )
+        return {
+            'ok': True,
+            'backend': 'fallback_in_memory',
+            'degraded': True,
+            'extracted_memories': extracted,
+            'written_memories': written,
+            'written': len(written),
+            'errors': [],
+        }
+
+    def retrieve_memory(self, session_id: str, query: str, limit: int = 6, top_k: Optional[int] = None) -> List[str]:
+        final_limit = max(1, top_k or limit)
+        items = self._records.get(session_id, [])
+        q = str(query or '').strip()
+        scored: List[tuple[float, Dict[str, Any]]] = []
+        for item in items:
+            content = str(item.get('content') or '')
+            score = 0.0
+            if q and q in content:
+                score = 0.95
+            elif q and any(token and token in content for token in re.split(r"\s+", q)):
+                score = 0.8
+            else:
+                score = 0.35
+            scored.append((score, item))
+        scored.sort(key=lambda pair: pair[0], reverse=True)
+        picked = [item for score, item in scored if score >= 0.3][:final_limit]
+        if not picked:
+            picked = items[-final_limit:]
+        return [
+            {
+                'id': item.get('id', ''),
+                'user_id': item.get('user_id', session_id),
+                'content': item.get('content', ''),
+                'memory_type': item.get('memory_type', 'fallback'),
+                'score': float(item.get('score', 0.5)),
+                'metadata': dict(item.get('metadata') or {}),
+                'created_at': item.get('created_at', ''),
+                'updated_at': item.get('updated_at', ''),
+            }
+            for item in picked
+        ]
+
+    def get_recent_user_texts(self, session_id: str, limit: int = 12) -> List[str]:
+        return self._recent_user_texts.get(session_id, [])[-limit:]
+
+    def list_memories(self, session_id: str, limit: int = 50) -> List[Dict[str, Any]]:
+        return list(self._records.get(session_id, [])[-max(1, limit):])
+
+    def clear_memories(self, session_id: str) -> Dict[str, Any]:
+        deleted = len(self._records.get(session_id, []))
+        self._records.pop(session_id, None)
+        self._recent_user_texts.pop(session_id, None)
+        return {'ok': True, 'deleted': deleted}
+
+    def delete_memory(self, session_id: str, memory_id: str) -> Dict[str, Any]:
+        bucket = self._records.get(session_id, [])
+        before = len(bucket)
+        bucket = [item for item in bucket if str(item.get('id') or '') != str(memory_id or '')]
+        self._records[session_id] = bucket
+        return {'ok': len(bucket) < before, 'memory_id': memory_id}
+
+    def health_check(self) -> Dict[str, Any]:
+        return {
+            'ok': False,
+            'mode': 'fallback_in_memory',
+            'degraded': True,
+            'reason': 'Redis/Mem0 unavailable',
+            'last_error': self.last_error,
+            'single_user_mode': SINGLE_USER_MODE,
+            'primary_user_id': PRIMARY_USER_ID,
+            'user_id_strategy': 'single_user_mode' if SINGLE_USER_MODE else 'session_based',
+            'write_enabled': True,
+            'retrieve_enabled': True,
+            'redis': {'connected': False, 'index_exists': False, 'index_name': '', 'memory_count': sum(len(v) for v in self._records.values()), 'distance_metric': '', 'redis_url': ''},
+            'embedding': {'provider': 'fallback', 'vector_dim': 0, 'ok': False, 'degraded': True, 'reason': 'fallback mode'},
+        }
+
+
+_EMERGENCY_KEYWORDS = (
+    '救命',
+    '危险',
+    '喘不过气',
+    '昏倒',
+    '跌倒',
+    '快不行',
+    '喊120',
+)
+
+
+def _json_object_from_llm_text(content: str) -> Optional[dict]:
+    """从模型回复中切出并解析一个 JSON 对象；失败返回 None。"""
+    s = (content or '').strip()
+    if not s:
+        return None
+    if '```' in s:
+        chunks = s.split('```')
+        for ch in chunks:
+            ch = ch.strip()
+            if ch.lower().startswith('json'):
+                ch = ch[4:].lstrip()
+            if ch.startswith('{'):
+                s = ch
+                break
+    lb = s.find('{')
+    rb = s.rfind('}')
+    if lb >= 0 and rb > lb:
+        s = s[lb : rb + 1]
+    try:
+        obj = json.loads(s)
+    except json.JSONDecodeError:
+        return None
+    return obj if isinstance(obj, dict) else None
+
+
+def _parse_intent_slots_from_llm_text(content: str) -> Optional[tuple[str, Dict[str, str]]]:
+    """解析 {\"intent\":\"...\", \"slots\": {...}}，intent 须在白名单内。"""
+    obj = _json_object_from_llm_text(content)
+    if not obj:
+        return None
+    intent_raw = obj.get('intent')
+    if not isinstance(intent_raw, str):
+        return None
+    intent = canonicalize_intent(intent_raw)
+    if intent not in INTENT_LABELS_ALLOWED:
+        return None
+    slots: Dict[str, str] = {}
+    raw_slots = obj.get('slots')
+    if isinstance(raw_slots, dict):
+        for k, v in raw_slots.items():
+            key = SLOT_KEY_ALIASES.get(str(k).strip(), str(k).strip())
+            if key not in STRUCTURED_SLOT_KEYS_ALLOWED:
+                continue
+            if v is None:
+                continue
+            if isinstance(v, str):
+                vv = v.strip()
+                if vv:
+                    slots[key] = vv[:500]
+            elif isinstance(v, (int, float, bool)):
+                slots[key] = str(v)[:500]
+    return intent, slots
+
+
+def _parse_slots_only_from_llm_text(content: str) -> Optional[Dict[str, str]]:
+    """解析 {\"slots\": {...}}，键须在白名单内。"""
+    obj = _json_object_from_llm_text(content)
+    if not obj:
+        return None
+    raw_slots = obj.get('slots')
+    if not isinstance(raw_slots, dict):
+        return None
+    slots: Dict[str, str] = {}
+    for k, v in raw_slots.items():
+        key = SLOT_KEY_ALIASES.get(str(k).strip(), str(k).strip())
+        if key not in STRUCTURED_SLOT_KEYS_ALLOWED:
+            continue
+        if v is None:
+            continue
+        if isinstance(v, str):
+            vv = v.strip()
+            if vv:
+                slots[key] = vv[:500]
+        elif isinstance(v, (int, float, bool)):
+            slots[key] = str(v)[:500]
+    return slots
+
+
+def _dashscope_fallback_intent_slots(_user_text: str) -> tuple[str, Dict[str, str]]:
+    """无密钥或 API 失败时的保守回退。"""
+    return 'general_chat', {}
+
+
+def _canonical_slot_key(key: str) -> str:
+    return SLOT_KEY_ALIASES.get((key or '').strip(), (key or '').strip())
+
+
+def _normalize_date_text(text: str) -> str:
+    t = (text or '').strip()
+    replacements = {
+        '今儿': '今天',
+        '今天儿': '今天',
+        '明儿': '明天',
+        '后儿': '后天',
+        '早上': '早上',
+        '上午': '上午',
+        '中午': '中午',
+        '下午': '下午',
+        '晚上': '晚上',
+    }
+    for src, dst in replacements.items():
+        t = t.replace(src, dst)
+    t = t.replace('明天早上', '明天早上').replace('今天早上', '今天早上').replace('明天上午', '明天上午')
+    return t.strip(' ，。！？!?,.')
+
+
+def _normalize_city_text(text: str) -> str:
+    t = (text or '').strip()
+    t = re.sub(r'(?:市|省|县|区|自治州|自治区|特别行政区)$', '', t)
+    t = t.replace('成都哈', '成都')
+    t = t.replace('上海市', '上海')
+    return t.strip(' ，。！？!?,.')
+
+
+def _normalize_symptom_text(text: str) -> str:
+    t = (text or '').strip()
+    replacements = {
+        '脑壳昏': '头晕',
+        '脑壳有点昏': '头晕',
+        '头昏': '头晕',
+        '胸口闷起': '胸闷',
+        '胸口闷气': '胸闷',
+        '闷气': '胸闷',
+        '胸闷不舒服': '胸闷',
+        '胸闷难受': '胸闷',
+    }
+    for src, dst in replacements.items():
+        t = t.replace(src, dst)
+    if t.startswith('头晕') or t.startswith('胸闷'):
+        t = re.sub(r'^(头晕|胸闷)(有点|一点|些|些许|不舒服|难受|闷|昏)*', r'\1', t)
+    return t.strip(' ，。！？!?,.')
+
+
+def _normalize_content_type_text(text: str) -> str:
+    t = (text or '').strip()
+    mapping = {
+        '摆个故事给我听': 'story',
+        '故事': 'story',
+        '新闻': 'news',
+        '音乐': 'music',
+        '听歌': 'music',
+        '舒缓': 'soothing',
+        '舒缓点的内容': 'soothing',
+    }
+    for src, dst in mapping.items():
+        if src in t:
+            return dst
+    return t
+
+
+def _normalize_music_mood_text(text: str) -> str:
+    t = (text or '').strip()
+    if any(k in t for k in ('舒缓', '轻松', '安静', '慢一点', '放松')):
+        return '舒缓'
+    if any(k in t for k in ('欢快', '高兴', '热闹')):
+        return '欢快'
+    return ''
+
+
+def _rule_emotion_from_text(text: str) -> str:
+    raw = (text or '').strip()
+    if not raw:
+        return 'neutral'
+    negative_hints = (
+        '难过',
+        '伤心',
+        '沮丧',
+        '失落',
+        '烦',
+        '焦虑',
+        '害怕',
+        '生气',
+        '不开心',
+        '委屈',
+        '心烦',
+        '郁闷',
+        '不舒服',
+        '难受',
+        '胸闷',
+        '胸口闷',
+        '闷气',
+    )
+    positive_hints = (
+        '安逸',
+        '开心',
+        '高兴',
+        '不错',
+        '挺好',
+        '很好',
+        '满意',
+        '轻松',
+        '高兴得很',
+    )
+    if any(h in raw for h in negative_hints):
+        return 'negative'
+    if any(h in raw for h in positive_hints):
+        return 'positive'
+    if any(h in raw for h in ('想知道', '怎么', '为什么', '能不能', '可以吗')):
+        return 'curious'
+    return 'neutral'
+
+
+def _clean_slot_value(intent: str, slot_key: str, value: str) -> str:
+    intent = canonicalize_intent(intent)
+    key = _canonical_slot_key(slot_key)
+    v = (value or '').strip()
+    if not v:
+        return ''
+    v = re.sub(r'\s+', '', v)
+    if key in {'city', 'location'}:
+        return _normalize_city_text(v)
+    if key in {'date', 'time'}:
+        return _normalize_date_text(v)
+    if key in {'symptom'}:
+        return _normalize_symptom_text(v)
+    if key in {'content_type'}:
+        return _normalize_content_type_text(v)
+    if key in {'mood', 'style'} and intent in {'music_request', 'content_request'}:
+        return _normalize_music_mood_text(v)
+    if key in {'reminder_content', 'topic'}:
+        t = v
+        for filler in ('帮我', '给我', '提醒哈我', '提醒我', '提醒哈', '提醒一下', '一下', '哈', '噻', '嘛', '哇', '哦', '噢'):
+            t = t.replace(filler, '')
+        return t.strip(' ，。！？!?,.')
+    return v.strip(' ，。！？!?,.')
+
+
+def _normalize_slots_for_intent(intent: str, slots: Dict[str, str]) -> Dict[str, str]:
+    intent = canonicalize_intent(intent)
+    out: Dict[str, str] = {}
+    for key, value in (slots or {}).items():
+        ck = _canonical_slot_key(str(key))
+        if ck not in STRUCTURED_SLOT_KEYS_ALLOWED:
+            continue
+        cleaned = _clean_slot_value(intent, ck, str(value))
+        if cleaned:
+            out[ck] = cleaned[:500]
+    return out
+
+
+def _slot_value_grounded_in_text(user_text: str, slot_key: str, value: str) -> bool:
+    """槽位值须由用户原话支撑（防模型幻觉）。"""
+    ut = (user_text or '').strip()
+    val = (value or '').strip()
+    if not ut or not val:
+        return False
+    if val in ut:
+        return True
+    key = _canonical_slot_key(slot_key)
+    if key == 'symptom':
+        for part in re.split(r'[，,、;；\s]+', val):
+            p = part.strip()
+            if len(p) >= 2 and p in ut:
+                return True
+        return any(s in ut for s in ('脑壳昏', '胸口闷起', '胸口闷气', '闷气'))
+    if key == 'reminder_content':
+        if len(val) >= 2 and val in ut:
+            return True
+        return bool(re.search(r'提醒.*(吃药|喝药|吃饭|休息|睡觉|复诊|喝水)', ut))
+    if key == 'content_type':
+        return any(h in ut for h in ('故事', '新闻', '音乐', '听歌', '舒缓', '内容'))
+    if key == 'mood':
+        return any(h in ut for h in ('舒缓', '轻松', '安静', '热闹', '欢快', '放松'))
+    if key == 'city':
+        base = val.rstrip('省市县区自治区特别行政区')
+        if base and len(base) >= 2 and base in ut:
+            return True
+        if val + '市' in ut or val + '县' in ut or val + '区' in ut:
+            return True
+        return bool(re.fullmatch(r'[A-Za-z\u4e00-\u9fff]{2,8}', ut))
+    if key in {'date', 'time'}:
+        return any(h in ut for h in ('今天', '明天', '后天', '今儿', '明儿', '后儿', '早上', '上午', '下午', '晚上', '中午', '今晚'))
+    if key == 'topic':
+        return len(val) >= 2 and val in ut
+    return val in ut
+
+
+def _filter_slots_grounded_in_user_text(user_text: str, intent: str, slots: Dict[str, str]) -> Dict[str, str]:
+    """只保留 schema 声明且能在用户话中佐证的槽位。"""
+    schema = _intent_schema(intent)
+    allowed_keys = set(tuple(schema.get('required_slots', ())) + tuple(schema.get('optional_slots', ())))
+    if not slots or not allowed_keys:
+        return {}
+    out: Dict[str, str] = {}
+    for k, v in slots.items():
+        key = _canonical_slot_key(k)
+        if key not in allowed_keys or key not in STRUCTURED_SLOT_KEYS_ALLOWED:
+            continue
+        if not isinstance(v, str) or not v.strip():
+            continue
+        vv = _clean_slot_value(intent, key, v)[:500]
+        if not vv:
+            continue
+        if not _slot_value_grounded_in_text(user_text, key, vv):
+            logger.info('slot dropped (not grounded in user text): intent=%s key=%s value=%s', intent, key, vv[:80])
+            continue
+        out[key] = vv
+    return out
+
+
+def _apply_intent_keyword_rescue(user_text: str, intent: str, slots: Dict[str, str]) -> tuple[str, Dict[str, str]]:
+    """仅当 intent 为 general_chat 时，按 INTENT_KEYWORD_RESCUE_RULES 救回结构化意图；其它意图不覆盖百炼结果。"""
+    intent = canonicalize_intent(intent)
+    slots = _normalize_slots_for_intent(intent, slots)
+    if intent != 'general_chat':
+        return intent, _filter_slots_grounded_in_user_text(user_text, intent, slots)
+    raw = user_text or ''
+    for rule in INTENT_KEYWORD_RESCUE_RULES:
+        if rule.target not in INTENT_LABELS_ALLOWED:
+            continue
+        if any(v in raw for v in rule.vetoes):
+            continue
+        if not any(h in raw for h in rule.hints):
+            continue
+        schema = _intent_schema(rule.target)
+        allowed = set(tuple(schema.get('required_slots', ())) + tuple(schema.get('optional_slots', ())))
+        merged = {k: v for k, v in slots.items() if k in allowed}
+        return rule.target, _filter_slots_grounded_in_user_text(raw, rule.target, merged)
+    return intent, slots
+
+
+def _extract_memory_candidates_from_text(text: str) -> List[Dict[str, Any]]:
+    raw = (text or '').strip()
+    if not raw or MemoryExtractor is None:
+        return []
+    try:
+        extractor = MemoryExtractor()
+        records = extractor.extract(raw, '')
+    except Exception as exc:
+        logger.warning('memory extractor failed: %s', exc)
+        return []
+    candidates: List[Dict[str, Any]] = []
+    for item in records or []:
+        if not isinstance(item, dict):
+            continue
+        content = str(item.get('content') or '').strip()
+        if not content:
+            continue
+        candidates.append(
+            {
+                'content': content,
+                'memory_type': str(item.get('memory_type') or 'preference'),
+                'importance': float(item.get('importance', 0.7) or 0.7),
+                'metadata': dict(item.get('metadata') or {}),
+            }
+        )
+    return candidates
+
+
+def _looks_like_greeting_text(text: str) -> bool:
+    raw = (text or '').strip()
+    return bool(raw) and any(marker in raw for marker in _GREETING_MARKERS)
+
+
+def _looks_like_question_text(text: str) -> bool:
+    raw = (text or '').strip()
+    if not raw:
+        return False
+    if '?' in raw or '？' in raw:
+        return True
+    return bool(re.search(r'(什么|哪[一二三四五六七八九十]?|怎么|多少|几|为什么|咋|吗|呢|是否|可不可以|行不行)', raw))
+
+
+def _looks_like_action_request_text(text: str) -> bool:
+    raw = (text or '').strip()
+    if not raw:
+        return False
+    if any(marker in raw for marker in _ACTION_REQUEST_MARKERS):
+        return True
+    if any(marker in raw for marker in ('播放', '放', '推荐', '提醒', '查', '讲', '给我', '帮我', '来一首', '来点', '听一首', '听点', '听一下', '想听', '想看')):
+        return any(marker in raw for marker in ('音乐', '歌', '新闻', '故事', '天气', '药', '内容', '一首', '一点', '点'))
+    return False
+
+
+def _looks_like_statement_text(text: str) -> bool:
+    raw = (text or '').strip()
+    if not raw:
+        return False
+    if _looks_like_question_text(raw):
+        return False
+    if any(marker in raw for marker in _MEMORY_STATEMENT_MARKERS):
+        return True
+    return bool(_extract_memory_candidates_from_text(raw))
+
+
+def _detect_utterance_type(
+    text: str,
+    intent: str = 'general_chat',
+    slots: Optional[Dict[str, str]] = None,
+    pending_state: Optional[Mapping[str, Any]] = None,
+) -> Dict[str, Any]:
+    raw = (text or '').strip()
+    intent = canonicalize_intent(intent)
+    slots = _normalize_slots_for_intent(intent, slots or {})
+    memory_candidates = _extract_memory_candidates_from_text(raw)
+    pending = _normalize_pending_state(pending_state)
+    pending_active = bool(pending) and bool(pending.get('active', True))
+    statement_like = bool(memory_candidates) or _looks_like_statement_text(raw)
+
+    if _looks_like_cancel_text(raw):
+        utterance_type = 'cancel'
+    elif not _looks_like_action_request_text(raw) and statement_like:
+        utterance_type = 'statement'
+    elif _looks_like_greeting_text(raw):
+        utterance_type = 'greeting'
+    elif pending_active and not _looks_like_action_request_text(raw):
+        utterance_type = 'answer'
+    elif _looks_like_action_request_text(raw) or intent in {'weather_query', 'news_query', 'reminder_create', 'health_consult', 'content_request', 'music_request', 'emergency'}:
+        utterance_type = 'request'
+    else:
+        utterance_type = 'unknown'
+
+    should_write_memory = utterance_type == 'statement'
+    should_execute_action = utterance_type == 'request' and intent not in {'memory_update', 'general_chat'}
+    requires_clarification = False
+    if intent == 'music_request' and utterance_type == 'request':
+        requires_clarification = not bool(slots.get('mood') or slots.get('style') or slots.get('scene'))
+    elif intent == 'content_request' and utterance_type == 'request':
+        requires_clarification = not bool(slots.get('content_type'))
+
+    return {
+        'utterance_type': utterance_type,
+        'intent': 'memory_update' if utterance_type == 'statement' else intent,
+        'slots': dict(slots),
+        'memory_candidates': memory_candidates,
+        'should_write_memory': should_write_memory,
+        'should_execute_action': should_execute_action,
+        'requires_clarification': requires_clarification,
+    }
+
+
+def _memory_content_to_ack_text(content: str) -> str:
+    raw = str(content or '').strip()
+    if not raw:
+        return ''
+    if raw.startswith('用户姓名是'):
+        return f"你叫{raw.replace('用户姓名是', '', 1)}"
+    if raw.startswith('用户现在住在'):
+        return f"你现在住在{raw.replace('用户现在住在', '', 1)}"
+    if raw.startswith('用户住在'):
+        return f"你住在{raw.replace('用户住在', '', 1)}"
+    if raw.startswith('用户的'):
+        return f"你的{raw.replace('用户的', '', 1)}"
+    if raw.startswith('用户'):
+        return f"你{raw.replace('用户', '', 1)}"
+    return raw
+
+
+class DashScopeStructuredIntentSlots:
+    """调用阿里云百炼 OpenAI 兼容接口：首轮 intent+slots；澄清轮仅补 slots。"""
+
+    def __init__(self) -> None:
+        self._endpoint = f'{DASHSCOPE_BASE_URL}/chat/completions'
+
+    def extract(self, text: str) -> tuple[str, Dict[str, str]]:
+        raw = text or ''
+        t = raw.lower()
+        if any(k in t for k in _EMERGENCY_KEYWORDS):
+            return 'emergency', {}
+        if not DASHSCOPE_API_KEY:
+            logger.warning('dashscope intent_slots skipped: DASHSCOPE_API_KEY empty')
+            return _dashscope_fallback_intent_slots(raw)
+
+        allowed_intents = ', '.join(sorted(INTENT_LABELS_ALLOWED))
+        allowed_slots = ', '.join(sorted(STRUCTURED_SLOT_KEYS_ALLOWED))
+        system_prompt = (
+            '你是语音助手的语义理解模块。根据用户输入，**只输出一行 JSON**，不要其它说明或 Markdown。\n'
+            '格式：{"intent":"<标签>", "slots":{...}}\n\n'
+            '**槽位铁律（必须遵守）**：\n'
+            '- **严禁无中生有**：slots 里每个键的值必须能从**用户原话**中直接找到依据；'
+            '不得猜测默认城市、不得用常识补全、不得填写用户未说过的地名/主题/事项/症状。\n'
+            '- **不确定就不写**：用户没说清楚时，对应槽位键**不要出现在 slots 里**（可省略该键或 slots 为 {}），'
+            '宁可留空交给系统追问，也不要臆造。\n'
+            '- 仅允许对用户**已说出口**的内容做轻微规范化（如繁简、常见别名与用户表述一致时保留原词）。\n\n'
+            f'intent 必须且只能是其中之一：{allowed_intents}\n'
+            f'slots 只使用这些键（不需要的键不要写）：{allowed_slots}\n'
+            '填槽规则（均须在用户话中有依据）：\n'
+            '- weather_query：仅当用户**明确提到**具体城市/地区名（或「这儿/本地」等且话里能认定与地点相关）时才填 city；'
+            '若只问「天气怎么样」而未提地点，**不要写 city**。\n'
+            '- news_query：仅当用户**明确提到**新闻主题或类别时才填 topic；否则不写。\n'
+            '- reminder_create：仅当用户**明确说出**要提醒的具体事情时才填 reminder_content；明确时间才填 time/date；否则不写。\n'
+            '- health_consult：仅当用户**描述**了症状或不适时才填 symptom；否则不写。\n'
+            '- content_request：用户明确要故事、新闻、陪伴内容时才填 content_type/topic/mood；不要把偏好陈述当成请求。\n'
+            '- music_request：仅当用户明确要求播放、推荐、听一首音乐时才填 mood/style/scene；\n'
+            '  如果用户只是表达「我喜欢/我不喜欢/我比较喜欢」某种音乐风格，应该判为 memory_update 而不是 music_request。\n'
+            '- memory_update：用户在陈述长期事实、偏好、习惯、家人信息、住址、健康状态时使用。\n'
+            '- general_chat / emergency：slots 一般为 {}\n\n'
+            'intent 含义：\n'
+            '- emergency：急救、生命危险、严重外伤、晕倒、跌倒需救助等\n'
+            '- weather_query：查天气、气温、下雨等\n'
+            '- news_query：新闻、头条、热点\n'
+            '- reminder_create：提醒、闹钟、待办、叫我做什么\n'
+            '- content_request：故事、新闻、舒缓内容、陪伴内容请求\n'
+            '- music_request：播放音乐、点歌、推荐一首歌、让我听音乐\n'
+            '- memory_update：长期事实或偏好陈述，不执行动作，只进入记忆写入\n'
+            '- health_consult：症状咨询、血压血糖心率体温不适等非急救健康问讯\n'
+            '- general_chat：不属于以上类别的闲聊或其它'
+        )
+        payload = {
+            'model': INTENT_LLM_MODEL,
+            'messages': [
+                {'role': 'system', 'content': system_prompt},
+                {'role': 'user', 'content': raw},
+            ],
+            'temperature': INTENT_LLM_TEMPERATURE,
+            'max_tokens': INTENT_LLM_MAX_TOKENS,
+            'enable_thinking': False,
+        }
+        headers = {
+            'Authorization': f'Bearer {DASHSCOPE_API_KEY}',
+            'Content-Type': 'application/json',
+        }
+        t0 = time.perf_counter()
+        try:
+            resp = requests.post(
+                self._endpoint,
+                json=payload,
+                headers=headers,
+                timeout=INTENT_LLM_TIMEOUT,
+            )
+        except requests.RequestException as e:
+            logger.warning(
+                'dashscope intent_slots request error: %s (%.0f ms)',
+                e,
+                (time.perf_counter() - t0) * 1000,
+            )
+            return _dashscope_fallback_intent_slots(raw)
+
+        elapsed_ms = (time.perf_counter() - t0) * 1000
+        if resp.status_code != 200:
+            snip = (resp.text or '')[:400]
+            logger.warning(
+                'dashscope intent_slots http status=%s wall_ms=%.0f body_snip=%s',
+                resp.status_code,
+                elapsed_ms,
+                snip,
+            )
+            return _dashscope_fallback_intent_slots(raw)
+
+        try:
+            body = resp.json()
+        except json.JSONDecodeError:
+            logger.warning('dashscope intent_slots invalid json body wall_ms=%.0f', elapsed_ms)
+            return _dashscope_fallback_intent_slots(raw)
+
+        choices = body.get('choices') if isinstance(body, dict) else None
+        if not choices or not isinstance(choices, list):
+            logger.warning('dashscope intent_slots missing choices wall_ms=%.0f', elapsed_ms)
+            return _dashscope_fallback_intent_slots(raw)
+
+        msg = choices[0].get('message', {}) if isinstance(choices[0], dict) else {}
+        content = (msg.get('content') or '') if isinstance(msg, dict) else ''
+        parsed = _parse_intent_slots_from_llm_text(content)
+        if parsed:
+            it, sl = parsed
+            logger.info(
+                'dashscope intent_slots ok intent=%s slots_keys=%s wall_ms=%.0f',
+                it,
+                list(sl.keys()),
+                elapsed_ms,
+            )
+            return it, sl
+
+        logger.warning(
+            'dashscope intent_slots parse failed wall_ms=%.0f content_snip=%s',
+            elapsed_ms,
+            (content or '')[:200],
+        )
+        return _dashscope_fallback_intent_slots(raw)
+
+    def extract_clarification_slots(
+        self, intent: str, missing_slots: List[str], text: str
+    ) -> Dict[str, str]:
+        """澄清轮：在已确定意图下仅向模型索取 slots 片段。"""
+        raw = text or ''
+        if not missing_slots:
+            return {}
+        if not DASHSCOPE_API_KEY:
+            logger.warning('dashscope clarification_slots skipped: DASHSCOPE_API_KEY empty')
+            return {}
+
+        ms = '、'.join(missing_slots)
+        allowed = '、'.join(sorted(STRUCTURED_SLOT_KEYS_ALLOWED))
+        system_prompt = (
+            f'你是语音助手的槽位补全模块。已确定意图为「{intent}」，尚未填写的槽位：{ms}。\n'
+            '用户本轮回复可能是简短补充。请只输出一行 JSON，不要其它说明或 Markdown。\n'
+            f'格式：{{"slots":{{...}}}}；slots 的键只能从：{allowed} 中选取。\n'
+            '**严禁无中生有**：每个槽位值必须**直接来自本轮用户输入原文**；不得猜测、不得用默认城市/默认主题补全；'
+            '若用户仍未说出可对应缺失槽位的内容，**不要写该键**。\n'
+            '若本轮无法可靠补任何槽，输出 {"slots":{}} 。'
+        )
+        payload = {
+            'model': INTENT_LLM_MODEL,
+            'messages': [
+                {'role': 'system', 'content': system_prompt},
+                {'role': 'user', 'content': raw},
+            ],
+            'temperature': INTENT_LLM_TEMPERATURE,
+            'max_tokens': INTENT_LLM_MAX_TOKENS,
+            'enable_thinking': False,
+        }
+        headers = {
+            'Authorization': f'Bearer {DASHSCOPE_API_KEY}',
+            'Content-Type': 'application/json',
+        }
+        t0 = time.perf_counter()
+        try:
+            resp = requests.post(
+                self._endpoint,
+                json=payload,
+                headers=headers,
+                timeout=INTENT_LLM_TIMEOUT,
+            )
+        except requests.RequestException as e:
+            logger.warning(
+                'dashscope clarification_slots request error: %s (%.0f ms)',
+                e,
+                (time.perf_counter() - t0) * 1000,
+            )
+            return {}
+
+        elapsed_ms = (time.perf_counter() - t0) * 1000
+        if resp.status_code != 200:
+            logger.warning(
+                'dashscope clarification_slots http status=%s wall_ms=%.0f',
+                resp.status_code,
+                elapsed_ms,
+            )
+            return {}
+
+        try:
+            body = resp.json()
+        except json.JSONDecodeError:
+            logger.warning('dashscope clarification_slots invalid json body wall_ms=%.0f', elapsed_ms)
+            return {}
+
+        choices = body.get('choices') if isinstance(body, dict) else None
+        if not choices or not isinstance(choices, list):
+            logger.warning('dashscope clarification_slots missing choices wall_ms=%.0f', elapsed_ms)
+            return {}
+
+        msg = choices[0].get('message', {}) if isinstance(choices[0], dict) else {}
+        content = (msg.get('content') or '') if isinstance(msg, dict) else ''
+        parsed = _parse_slots_only_from_llm_text(content)
+        if parsed is not None:
+            logger.info(
+                'dashscope clarification_slots ok keys=%s wall_ms=%.0f',
+                list(parsed.keys()),
+                elapsed_ms,
+            )
+            return parsed
+
+        logger.warning(
+            'dashscope clarification_slots parse failed wall_ms=%.0f content_snip=%s',
+            elapsed_ms,
+            (content or '')[:200],
+        )
+        return {}
+
+
+class SlotExtractor:
+    """必填槽位校验（规则来自 INTENT_REQUIRED_SLOTS）。"""
+
+    def missing_required(self, intent: str, slots: Dict[str, str]) -> List[str]:
+        required = INTENT_REQUIRED_SLOTS.get(intent, ())
+        return [k for k in required if not slots.get(k)]
+
+
+CLARIFICATION_PROMPTS: Dict[str, str] = {
+    'weather_query': '你想查询哪个城市的天气？',
+    'news_query': '你想了解哪一类新闻？比如养老、健康、时政。',
+    'reminder_create': '你希望我提醒你做什么事情？',
+    'health_consult': '你现在主要有哪些不舒服的症状？',
+    'content_request': '你想听故事、新闻、音乐，还是其他内容？',
+    'music_request': '你想要什么感觉的音乐？比如舒缓、欢快、安静。',
+}
+
+
+class ClarificationService:
+    """当关键槽位缺失时，生成单轮追问。"""
+
+    def make_question(self, intent: str, missing_slots: List[str]) -> str:
+        if not missing_slots:
+            return ''
+        tpl = CLARIFICATION_PROMPTS.get(intent)
+        if tpl:
+            return tpl
+        return f"我还缺少这些信息：{', '.join(missing_slots)}，请补充一下。"
+
+
+def _build_clarification_question(intent: str, missing_slots: List[str]) -> str:
+    intent = canonicalize_intent(intent)
+    prompts = INTENT_SLOT_PROMPTS.get(intent, {})
+    for slot in missing_slots:
+        prompt = prompts.get(slot)
+        if prompt:
+            return prompt
+    return ClarificationService().make_question(intent, missing_slots)
+
+
+def _build_pending_clarification_state(
+    intent: str,
+    slots: Dict[str, str],
+    missing_slots: List[str],
+    question: str,
+    turn_id: int,
+    ttl_turns: int = 2,
+) -> Dict[str, Any]:
+    return {
+        'active': True,
+        'intent': canonicalize_intent(intent),
+        'missing_slots': list(missing_slots),
+        'filled_slots': dict(slots),
+        'question': question,
+        'created_at': datetime.now(timezone.utc).isoformat(),
+        'turn_id': int(turn_id),
+        'ttl_turns': int(ttl_turns),
+    }
+
+
+def _normalize_pending_state(pending: Mapping[str, Any] | None) -> Dict[str, Any]:
+    if not isinstance(pending, Mapping):
+        return {}
+    return {
+        'active': bool(pending.get('active', True)),
+        'intent': canonicalize_intent(pending.get('intent')),
+        'missing_slots': list(pending.get('missing_slots') or []),
+        'filled_slots': dict(pending.get('filled_slots') or pending.get('slots') or {}),
+        'question': str(pending.get('question') or ''),
+        'created_at': str(pending.get('created_at') or ''),
+        'turn_id': int(pending.get('turn_id') or 0),
+        'ttl_turns': max(1, int(pending.get('ttl_turns') or 2)),
+    }
+
+
+def resolve_pending_clarification(
+    user_text: str,
+    pending_state: Mapping[str, Any] | None,
+    *,
+    intent_detector: Optional[Any] = None,
+    slot_resolver: Optional[Any] = None,
+    current_turn_id: int = 0,
+) -> Dict[str, Any]:
+    """通用 pending clarification 解析器。
+
+    返回结构包含 cancelled / switched_intent / resolved / pending / intent / slots / missing_slots / question / debug。
+    """
+    raw = (user_text or '').strip()
+    pending = _normalize_pending_state(pending_state)
+    pending_intent = canonicalize_intent(pending.get('intent'))
+    filled_slots = _normalize_slots_for_intent(pending_intent, pending.get('filled_slots') or {})
+    pending_missing = [slot for slot in (pending.get('missing_slots') or []) if slot]
+    ttl_turns = max(1, int(pending.get('ttl_turns') or 2))
+    age_turns = max(0, int(current_turn_id) - int(pending.get('turn_id') or 0)) if current_turn_id else 0
+
+    def _result(
+        *,
+        cancelled: bool = False,
+        switched_intent: bool = False,
+        resolved: bool = False,
+        intent: str = pending_intent,
+        slots: Optional[Dict[str, str]] = None,
+        missing_slots: Optional[List[str]] = None,
+        question: str = '',
+        pending_next: Optional[Dict[str, Any]] = None,
+        terminal_response: str = '',
+        reason: str = '',
+    ) -> Dict[str, Any]:
+        return {
+            'cancelled': cancelled,
+            'switched_intent': switched_intent,
+            'resolved': resolved,
+            'intent': canonicalize_intent(intent),
+            'slots': dict(slots or {}),
+            'missing_slots': list(missing_slots or []),
+            'question': question,
+            'pending': pending_next,
+            'terminal_response': terminal_response,
+            'reason': reason,
+            'debug': {
+                'pending_intent': pending_intent,
+                'pending_missing_slots': list(pending_missing),
+                'pending_age_turns': age_turns,
+                'pending_ttl_turns': ttl_turns,
+            },
+        }
+
+    if not pending or not pending.get('active', True):
+        return _result(reason='no_pending', pending_next=None, slots={}, missing_slots=[], resolved=False)
+
+    if ttl_turns and age_turns > ttl_turns:
+        return _result(reason='expired', pending_next=None, slots={}, missing_slots=[], resolved=False)
+
+    if _looks_like_cancel_text(raw):
+        return _result(
+            cancelled=True,
+            resolved=True,
+            pending_next=None,
+            terminal_response='好的，已取消。',
+            reason='explicit_cancel',
+            slots=filled_slots,
+            missing_slots=pending_missing,
+        )
+
+    detected_intent = 'general_chat'
+    detected_slots: Dict[str, str] = {}
+    if callable(intent_detector):
+        try:
+            detected_intent, detected_slots = intent_detector(raw)
+        except Exception:
+            detected_intent, detected_slots = 'general_chat', {}
+    detected_intent = canonicalize_intent(detected_intent)
+    detected_slots = _normalize_slots_for_intent(detected_intent, detected_slots)
+    rule_intent = canonicalize_intent(_rule_intent(raw))
+    candidate_intent = detected_intent if detected_intent != 'general_chat' else rule_intent
+    candidate_slots = dict(detected_slots)
+    if rule_intent not in {'general_chat', 'chat'} and rule_intent != detected_intent:
+        candidate_intent = rule_intent
+        candidate_slots = _normalize_slots_for_intent(rule_intent, candidate_slots)
+
+    switch_to_new_intent = False
+    if candidate_intent not in {'general_chat', 'chat', pending_intent}:
+        if candidate_slots or rule_intent == candidate_intent:
+            switch_to_new_intent = True
+
+    if switch_to_new_intent:
+        intent = candidate_intent
+        slots = _normalize_slots_for_intent(intent, candidate_slots)
+        local_slots = _extract_local_slots_for_intent(raw, intent)
+        for key, value in local_slots.items():
+            slots.setdefault(key, value)
+        slots = _filter_slots_grounded_in_user_text(raw, intent, slots)
+        missing_slots = _determine_missing_slots(intent, slots, raw)
+        if missing_slots:
+            question = _build_clarification_question(intent, missing_slots)
+            pending_next = _build_pending_clarification_state(
+                intent, slots, missing_slots, question, current_turn_id or pending.get('turn_id', 0), ttl_turns
+            )
+            return _result(
+                switched_intent=True,
+                intent=intent,
+                slots=slots,
+                missing_slots=missing_slots,
+                question=question,
+                pending_next=pending_next,
+                reason='switch_to_new_intent_pending',
+            )
+        return _result(
+            switched_intent=True,
+            resolved=True,
+            intent=intent,
+            slots=slots,
+            missing_slots=[],
+            pending_next=None,
+            reason='switch_to_new_intent_complete',
+        )
+
+    intent = pending_intent
+    new_slots: Dict[str, str] = {}
+    llm_clarification_slots: Dict[str, str] = {}
+    if callable(slot_resolver):
+        try:
+            llm_clarification_slots = slot_resolver(intent, pending_missing, raw) or {}
+        except Exception:
+            llm_clarification_slots = {}
+    for source in (
+        detected_slots if detected_intent in {intent, 'general_chat'} else {},
+        llm_clarification_slots,
+        _extract_local_slots_for_intent(raw, intent, pending_missing),
+    ):
+        for key, value in source.items():
+            if value:
+                new_slots.setdefault(key, value)
+    new_slots = _filter_slots_grounded_in_user_text(raw, intent, _normalize_slots_for_intent(intent, new_slots))
+    slots = _normalize_slots_for_intent(intent, {**filled_slots, **new_slots})
+    missing_slots = _determine_missing_slots(intent, slots, raw)
+    if not missing_slots:
+        return _result(
+            resolved=True,
+            intent=intent,
+            slots=slots,
+            missing_slots=[],
+            pending_next=None,
+            reason='pending_resolved',
+        )
+
+    question = _build_clarification_question(intent, missing_slots)
+    pending_next = _build_pending_clarification_state(intent, slots, missing_slots, question, pending.get('turn_id') or current_turn_id, ttl_turns)
+    return _result(
+        resolved=False,
+        intent=intent,
+        slots=slots,
+        missing_slots=missing_slots,
+        question=question,
+        pending_next=pending_next,
+        reason='pending_still_missing',
+    )
+
+
+def _looks_like_greeting_or_ack(text: str) -> bool:
+    t = re.sub(r'[\s，。！？!?,.]+', '', text or '')
+    return t in {'你好', '您好', '嗨', '在吗', '谢谢', '好的', '好', '嗯', '哦'}
+
+
+def _looks_like_cancel_text(text: str) -> bool:
+    t = re.sub(r'[\s，。！？!?,.]+', '', text or '')
+    return any(k in t for k in ('算了', '不用了', '取消', '别问了', '不要了', '不需要了', '作罢', '停止'))
+
+
+def _strip_common_task_prefix(text: str) -> str:
+    t = (text or '').strip()
+    t = re.sub(r'^[，。！？!?,.\s]+', '', t)
+    patterns = [
+        r'^(?:我希望你|请你|麻烦你|帮我|给我)?(?:设置一个)?(?:记得提醒我|提醒我|叫我|提醒|闹钟)',
+        r'^(?:我想|我要|帮我)?(?:设个|设置)?(?:提醒|闹钟|待办)',
+    ]
+    for pattern in patterns:
+        t = re.sub(pattern, '', t).strip()
+    return t.strip(' ，。！？!?,.')
+
+
+def _extract_time_from_text(text: str) -> str:
+    raw = (text or '').strip()
+    if not raw:
+        return ''
+    patterns = [
+        r'(今儿|今天|明儿|明天|后儿|后天)?(早上|上午|中午|下午|晚上)',
+        r'(今儿|今天|明儿|明天|后儿|后天)',
+        r'(\d{1,2}点半|\d{1,2}点\d{1,2}分|\d{1,2}点)',
+    ]
+    for pattern in patterns:
+        m = re.search(pattern, raw)
+        if m:
+            return ''.join(part for part in m.groups() if part)
+    return ''
+
+
+def _extract_reminder_content_from_text(text: str) -> str:
+    raw = (text or '').strip()
+    if not raw:
+        return ''
+    t = raw
+    for token in ('提醒哈我', '提醒我', '帮我', '给我', '提醒一下', '一下', '哈', '噻', '嘛', '哇', '哦', '噢'):
+        t = t.replace(token, '')
+    t = re.sub(r'(今儿|今天|明儿|明天|后儿|后天)?(早上|上午|中午|下午|晚上)?', '', t, count=1)
+    t = t.strip(' ，。！？!?,.')
+    if t and len(t) <= 20:
+        return t
+    return ''
+
+
+def _extract_city_from_text(text: str) -> str:
+    raw = text or ''
+    raw_clean = re.sub(r'[\s，。！？!?,.]+', '', raw)
+    if raw_clean and len(raw_clean) <= 8 and re.fullmatch(r'[A-Za-z\u4e00-\u9fff]{2,8}', raw_clean):
+        if any(k in raw_clean for k in ('天气', '气温', '温度', '怎么样', '如何', '咋样')):
+            return ''
+        return _normalize_city_text(raw_clean)
+    patterns = [
+        r'(?:今天|明天|后天|现在|当前)?\s*([A-Za-z\u4e00-\u9fff]{2,12}?)(?:市|县|区)?(?:的)?(?:天气|气温|温度|空气质量|下雨|下雪|冷不冷|热不热)',
+        r'(?:查一下|看看|查询)?\s*([A-Za-z\u4e00-\u9fff]{2,12}?)(?:市|县|区)?(?:的)?(?:天气|气温|温度)',
+    ]
+    stop_words = {'今天', '明天', '后天', '现在', '当前', '本地', '当地', '这里', '这边'}
+    for pattern in patterns:
+        m = re.search(pattern, raw)
+        if not m:
+            continue
+        city = m.group(1).strip()
+        city = re.sub(r'^(今天|明天|后天|现在|当前)', '', city).strip()
+        city = city.rstrip('省市县区')
+        if any(k in city for k in ('天气', '气温', '温度', '怎么样', '如何', '咋样')):
+            continue
+        if city and city not in stop_words and len(city) >= 2:
+            return city
+    return ''
+
+
+def _extract_topic_from_text(text: str) -> str:
+    raw = (text or '').strip()
+    m = re.search(r'([\u4e00-\u9fffA-Za-z0-9]{2,20})(?:新闻|头条|热点|资讯)', raw)
+    if m:
+        topic = m.group(1).strip()
+        topic = re.sub(r'^(今天|最近|当前|看看|查一下)', '', topic).strip()
+        if topic:
+            return topic
+    m = re.search(r'(?:新闻|头条|热点|资讯).{0,4}(?:关于|有关|看看|查一下)?([\u4e00-\u9fffA-Za-z0-9]{2,20})', raw)
+    return m.group(1).strip() if m else ''
+
+
+def _extract_symptom_from_text(text: str) -> str:
+    raw = (text or '').strip()
+    if not raw:
+        return ''
+    hints = ('头疼', '头痛', '头晕', '发烧', '发热', '咳嗽', '胸闷', '胸口闷', '气短', '喘不过气', '血压', '血糖', '心率', '不舒服', '难受', '失眠', '脑壳昏')
+    if any(h in raw for h in hints):
+        return _normalize_symptom_text(raw[:80])
+    return ''
+
+
+def _intent_has_required_slots(intent: str, slots: Dict[str, str]) -> List[str]:
+    return SlotExtractor().missing_required(canonicalize_intent(intent), slots)
+
+
+def _determine_missing_slots(intent: str, slots: Dict[str, str], user_text: str = '') -> List[str]:
+    intent = canonicalize_intent(intent)
+    missing = list(_intent_has_required_slots(intent, slots))
+    if intent == 'music_request' and not (slots.get('mood') or slots.get('style') or slots.get('scene')):
+        missing.append('mood')
+    if intent == 'content_request' and not slots.get('content_type'):
+        missing.append('content_type')
+    # 保留顺序并去重
+    return list(dict.fromkeys([slot for slot in missing if slot]))
+
+
+def _extract_local_slots_for_intent(
+    user_text: str,
+    intent: str,
+    missing_slots: Optional[List[str]] = None,
+) -> Dict[str, str]:
+    """本地保守槽位补全。用于 LLM 结构化接口失败时避免普通对话卡在追问。"""
+    intent = canonicalize_intent(intent)
+    if missing_slots is None:
+        wanted = set(INTENT_REQUIRED_SLOTS.get(intent, ())) | set(INTENT_OPTIONAL_SLOTS.get(intent, ()))
+    else:
+        wanted = set(missing_slots)
+    slots: Dict[str, str] = {}
+    raw = (user_text or '').strip()
+    if not raw:
+        return slots
+    if (not wanted or 'city' in wanted) and intent == 'weather_query':
+        city = _normalize_city_text(_extract_city_from_text(raw))
+        if city:
+            slots['city'] = city
+    if (not wanted or 'date' in wanted) and intent == 'weather_query':
+        date = _extract_time_from_text(raw)
+        if date:
+            slots['date'] = _normalize_date_text(date)
+    if (not wanted or 'topic' in wanted) and intent == 'news_query':
+        topic = _extract_topic_from_text(raw)
+        if topic:
+            slots['topic'] = topic
+    if (not wanted or 'reminder_content' in wanted) and intent == 'reminder_create':
+        content = _extract_reminder_content_from_text(raw)
+        if content and content not in {'我', '你', '俺'}:
+            slots['reminder_content'] = content[:80]
+    if (not wanted or 'time' in wanted) and intent == 'reminder_create':
+        time_text = _extract_time_from_text(raw)
+        if time_text:
+            slots['time'] = _normalize_date_text(time_text)
+    if (not wanted or 'date' in wanted) and intent == 'reminder_create':
+        date_text = _extract_time_from_text(raw)
+        if date_text:
+            slots['date'] = _normalize_date_text(date_text)
+    if (not wanted or 'symptom' in wanted) and intent == 'health_consult':
+        symptom = _extract_symptom_from_text(raw)
+        if symptom:
+            slots['symptom'] = symptom
+    if (not wanted or 'content_type' in wanted) and intent == 'content_request':
+        if any(h in raw for h in ('故事', '摆个', '讲个', '讲一段')):
+            slots['content_type'] = 'story'
+        elif any(h in raw for h in ('新闻', '头条', '热点')):
+            slots['content_type'] = 'news'
+        elif any(h in raw for h in ('音乐', '听歌', '歌曲')):
+            slots['content_type'] = 'music'
+        elif any(h in raw for h in ('舒缓', '轻松', '安静', '放松')):
+            slots['content_type'] = 'soothing'
+    if (not wanted or 'mood' in wanted) and intent in {'music_request', 'content_request'}:
+        mood = _normalize_music_mood_text(raw)
+        if mood:
+            slots['mood'] = mood
+    return slots
+
+
+def _should_cancel_pending_clarification(text: str, pending: Dict[str, Any]) -> bool:
+    """用户开了新话题时取消旧追问，避免旧缺槽状态污染后续正常对话。"""
+    raw = (text or '').strip()
+    if not raw:
+        return False
+    return _looks_like_cancel_text(raw)
+
+
+class UnitsAnomalyDetector:
+    """边缘传感器指标异常检测（Units）。"""
+
+    def detect(self, units: Dict[str, Any]) -> Dict[str, Any]:
+        alerts: List[str] = []
+        risk_level = 'low'
+        if not units:
+            return {'alerts': alerts, 'risk_level': risk_level}
+
+        hr = self._to_float(units.get('heart_rate'))
+        rr = self._to_float(units.get('respiration'))
+        bt = self._to_float(units.get('body_temp'))
+
+        if hr is not None and (hr < 45 or hr > 130):
+            alerts.append(f'心率异常({hr})')
+        if rr is not None and (rr < 8 or rr > 30):
+            alerts.append(f'呼吸频率异常({rr})')
+        if bt is not None and (bt < 35.0 or bt > 39.0):
+            alerts.append(f'体温异常({bt})')
+
+        if any('异常' in a for a in alerts):
+            risk_level = 'medium'
+        if (hr is not None and (hr < 40 or hr > 150)) or (rr is not None and (rr < 6 or rr > 35)) or (bt is not None and bt > 39.5):
+            risk_level = 'high'
+        return {'alerts': alerts, 'risk_level': risk_level}
+
+    def _to_float(self, value: Any) -> Optional[float]:
+        try:
+            return float(value)
+        except Exception:
+            return None
+
+
+try:  # 固定意图契约覆盖旧兼容实现，供后续 ChatGraph 运行时使用。
+    from .intent_contract import (
+        FIXED_INTENTS,
+        INTENT_LABELS_ALLOWED,
+        INTENT_OPTIONAL_SLOTS,
+        INTENT_REQUIRED_SLOTS,
+        INTENT_SCHEMAS,
+        INTENT_SLOT_PROMPTS,
+        SLOT_KEY_ALIASES,
+        STRUCTURED_SLOT_KEYS_ALLOWED,
+        STRONG_ACTION_INTENTS,
+        SOFT_SEMANTIC_INTENTS,
+        UTTERANCE_TYPES,
+        ClarificationService,
+        DashScopeStructuredIntentSlots,
+        IntentDetectionResult,
+        SlotExtractor,
+        _EMERGENCY_KEYWORDS,
+        _apply_intent_keyword_rescue,
+        _build_clarification_question,
+        _build_pending_clarification_state,
+        _canonical_slot_key,
+        _clean_slot_value,
+        _dashscope_fallback_intent_slots,
+        _detect_utterance_type,
+        _determine_missing_slots,
+        _extract_city_from_text,
+        _extract_local_slots_for_intent,
+        _extract_memory_candidates_from_text,
+        _extract_reminder_content_from_text,
+        _extract_symptom_from_text,
+        _extract_time_from_text,
+        _extract_topic_from_text,
+        _filter_slots_grounded_in_user_text,
+        _intent_schema,
+        _json_object_from_llm_text,
+        _looks_like_action_request_text,
+        _looks_like_cancel_text,
+        _looks_like_greeting_or_ack,
+        _looks_like_greeting_text,
+        _looks_like_question_text,
+        _looks_like_statement_text,
+        _normalize_city_text,
+        _normalize_content_type_text,
+        _normalize_date_text,
+        _normalize_music_mood_text,
+        _normalize_pending_state,
+        _normalize_slots_for_intent,
+        _normalize_symptom_text,
+        _parse_intent_slots_from_llm_text,
+        _parse_slots_only_from_llm_text,
+        _should_cancel_pending_clarification,
+        build_intent_system_prompt,
+        build_prompt_summary,
+        canonicalize_intent,
+        check_missing_slots,
+        coerce_intent_detection_result,
+        extract_date,
+        extract_location,
+        extract_time,
+        is_today_like,
+        normalize_intent_name,
+        normalize_slots_for_intent,
+        resolve_pending_clarification,
+        validate_intent_payload,
+    )
+except Exception:  # pragma: no cover - script-style import fallback
+    from intent_contract import (  # type: ignore
+        FIXED_INTENTS,
+        INTENT_LABELS_ALLOWED,
+        INTENT_OPTIONAL_SLOTS,
+        INTENT_REQUIRED_SLOTS,
+        INTENT_SCHEMAS,
+        INTENT_SLOT_PROMPTS,
+        SLOT_KEY_ALIASES,
+        STRUCTURED_SLOT_KEYS_ALLOWED,
+        STRONG_ACTION_INTENTS,
+        SOFT_SEMANTIC_INTENTS,
+        UTTERANCE_TYPES,
+        ClarificationService,
+        DashScopeStructuredIntentSlots,
+        IntentDetectionResult,
+        SlotExtractor,
+        _EMERGENCY_KEYWORDS,
+        _apply_intent_keyword_rescue,
+        _build_clarification_question,
+        _build_pending_clarification_state,
+        _canonical_slot_key,
+        _clean_slot_value,
+        _dashscope_fallback_intent_slots,
+        _detect_utterance_type,
+        _determine_missing_slots,
+        _extract_city_from_text,
+        _extract_local_slots_for_intent,
+        _extract_memory_candidates_from_text,
+        _extract_reminder_content_from_text,
+        _extract_symptom_from_text,
+        _extract_time_from_text,
+        _extract_topic_from_text,
+        _filter_slots_grounded_in_user_text,
+        _intent_schema,
+        _json_object_from_llm_text,
+        _looks_like_action_request_text,
+        _looks_like_cancel_text,
+        _looks_like_greeting_or_ack,
+        _looks_like_greeting_text,
+        _looks_like_question_text,
+        _looks_like_statement_text,
+        _normalize_city_text,
+        _normalize_content_type_text,
+        _normalize_date_text,
+        _normalize_music_mood_text,
+        _normalize_pending_state,
+        _normalize_slots_for_intent,
+        _normalize_symptom_text,
+        _parse_intent_slots_from_llm_text,
+        _parse_slots_only_from_llm_text,
+        _should_cancel_pending_clarification,
+        build_intent_system_prompt,
+        build_prompt_summary,
+        canonicalize_intent,
+        check_missing_slots,
+        coerce_intent_detection_result,
+        extract_date,
+        extract_location,
+        extract_time,
+        is_today_like,
+        normalize_intent_name,
+        normalize_slots_for_intent,
+        resolve_pending_clarification,
+        validate_intent_payload,
+    )
+
+
+class ActionExecutor:
+    """动作执行器：普通动作 + 高风险干预。"""
+
+    def execute(self, state: 'ChatState') -> Dict[str, Any]:
+        intent = canonicalize_intent(state.get('intent', 'chat'))
+        slots = state.get('slots', {})
+        emotion = state.get('emotion', 'neutral')
+        risk_level = state.get('risk_level', 'low')
+        units_alerts = state.get('units_alerts', [])
+        user_text = state.get('user_text', '')
+        high_risk_words = ['救命', '危险', '胸口剧痛', '胸口很痛', '心脏很痛', '呼吸困难', '喘不过气', '喘不上气', '晕倒', '昏倒', '失去意识', '跌倒', '出血']
+        text_high_risk = any(k in user_text for k in high_risk_words)
+
+        if intent == 'health_emergency' or (intent == 'health_consult' and text_high_risk) or risk_level == 'high' or text_high_risk:
+            return {
+                'action_type': 'high_risk_intervention',
+                'severity': 'high',
+                'notify_targets': ['家属', '护理中心'],
+                'result': '已触发高风险干预流程：建议立即联系家属与护理中心，必要时呼叫120。',
+            }
+
+        if risk_level == 'medium' or (emotion == 'negative' and units_alerts):
+            return {
+                'action_type': 'safety_followup',
+                'severity': 'medium',
+                'notify_targets': [],
+                'result': f"检测到风险信号（{'; '.join(units_alerts) if units_alerts else '用户负向情绪'}），建议尽快复测并由家属关注。",
+            }
+
+        if not state.get('should_execute_action', False):
+            return {
+                'action_type': 'no_action',
+                'severity': 'low',
+                'notify_targets': [],
+                'result': '无需执行外部动作。',
+            }
+
+        if intent in {'weather_query', 'content_request', 'health_consult'}:
+            return {
+                'action_type': 'mcp_content_service',
+                'severity': 'low',
+                'notify_targets': [],
+                'result': '已通过内容服务完成信息类查询。',
+            }
+
+        if intent == 'reminder_create':
+            task = slots.get('reminder_content') or slots.get('task') or '待补充提醒事项'
+            time_text = slots.get('time') or slots.get('date') or '待补充时间'
+            return {
+                'action_type': 'normal_action',
+                'severity': 'low',
+                'notify_targets': [],
+                'result': f'提醒动作已登记：{time_text}提醒{task}',
+            }
+
+        return {
+            'action_type': 'normal_action',
+            'severity': 'low',
+            'notify_targets': [],
+            'result': '已完成普通对话动作。',
+        }
+
+
+class ChatState(TypedDict):
+    """LangGraph 状态，对齐用户提供的 Mermaid 目标流程图（支持 clarification 回路、memory_retriever 独立节点、llm决策中枢多输入汇聚、MCP、response_generator 等）。"""
+
+    session_id: str
+    user_text: str
+    raw_text: str
+    normalized_text: str  # 方言归一化 + 口语修正后的文本 (C)
+    emotion_preset: str
+    emotion: str  # G 情绪识别
+    intent: str
+    slots: Dict[str, str]
+    missing_slots: List[str]
+    need_clarification: bool
+    clarification_question: str
+    pending_clarification: Dict[str, Any]
+    clarification_debug: Dict[str, Any]
+    clarification_resolved: bool
+    clarification_cancelled: bool
+    clarification_switched_intent: bool
+    terminal_response: str
+    utterance_type: str
+    should_write_memory: bool
+    should_execute_action: bool
+    requires_clarification: bool
+    memory_candidates: List[Dict[str, Any]]
+    pending_before: Dict[str, Any]
+    llm_prompt_summary: str
+    llm_raw_output: str
+    intent_result_before_validation: Dict[str, Any]
+    intent_result_after_validation: Dict[str, Any]
+    schema_validation: Dict[str, Any]
+    route: List[str]
+    turn_id: int
+    next_node: str
+    units: Dict[str, Any]
+    units_alerts: List[str]
+    risk_level: str
+    memory_retrieved: Dict[str, Any]  # E memory_retriever 输出
+    memory_cleanup: Dict[str, Any]
+    mcp_context: str  # N MCP内容服务
+    mcp_request: Dict[str, Any]
+    mcp_result: Dict[str, Any]
+    mcp_search_query: str
+    mcp_tool_name: str
+    action_plan: Dict[str, Any]
+    action_result: str  # L
+    search_context: str
+    high_risk_intervention: bool  # M 高风险干预
+    response_draft: str  # O 回复生成草稿
+    response: str
+    digital_human: Dict[str, Any]
+    digital_human_video_url: str
+    node_timings: Annotated[List[Dict[str, Any]], operator.add]
+
+
+def _strip_node_timings(update: Dict[str, Any]) -> Dict[str, Any]:
+    """合并回写状态时去掉 node_timings，避免覆盖 reducer 的追加语义。"""
+    return {k: v for k, v in update.items() if k != 'node_timings'}
+
+
+def timing_chunk(node: str, t0: float) -> List[Dict[str, Any]]:
+    """生成单段计时，供 node_timings 的 operator.add 合并。"""
+    elapsed_ms = (time.perf_counter() - t0) * 1000
+    return [{'node': node, 'elapsed_ms': round(elapsed_ms, 2)}]
+
+
+def timing_chunk_elapsed(node: str, elapsed_ms: float) -> List[Dict[str, Any]]:
+    """使用已测得的耗时（毫秒）生成计时片段。"""
+    return [{'node': node, 'elapsed_ms': round(elapsed_ms, 2)}]
+
+
+def merge_chat_state_timings(acc: ChatState, update: ChatState) -> ChatState:
+    """合并 LangGraph 状态更新与 node_timings 列表（用于流式路径手动跑节点）。"""
+    nt = list(acc.get('node_timings') or []) + list(update.get('node_timings') or [])
+    body = {k: v for k, v in update.items() if k != 'node_timings'}
+    return {**acc, **body, 'node_timings': nt}
+
+
+# 内部计时键 -> Langgraph流程图.png 上的节点名称（展示名与流程图框内文字一致；多键合并到同一节点）
+# 参考：docker_agent/chatrobot_system/Langgraph流程图.png
+_TIMING_TO_FLOWCHART: Dict[str, str] = {
+    # 语音入口与 ASR 链路（图上：用户语音输入 四川方言 → ASR → 方言归一化）
+    'asr.upload_read': '用户语音输入 四川方言',
+    'asr.transcribe': 'ASR 语音转文本',
+    'asr.normalize': '方言归一化 + 口语修正',
+    'asr.sensevoice_emotion': '情绪识别',
+    'emotion': '情绪识别',
+    'intent_slot': '意图分类 + 槽位提取（小规模LLM）',
+    'intent': '意图分类 + 槽位提取（小规模LLM）',
+    'slot': '意图分类 + 槽位提取（小规模LLM）',
+    'dialect_normalizer': '方言归一化 + 口语修正',
+    'clarify': 'clarification 追问澄清',
+    'memory_retriever': 'memory_retriever 记忆检索',
+    'memory_writer': '写入记忆',
+    'memory_cleanup': '无用记忆清理',
+    'respond.compose_memory': 'memory_retriever 记忆检索',
+    'respond.preference_lookup': 'memory_retriever 记忆检索',
+    'respond.parallel_prefetch': 'memory_retriever 记忆检索',
+    'units': 'Units 异常检测',
+    'mcp_content': 'MCP内容服务',
+    'respond.tavily': 'MCP内容服务',
+    'action': 'action_excutor 执行动作',
+    'llm_decision_hub': 'llm决策中枢',
+    'respond.llm': 'llm决策中枢',
+    'high_risk_intervention': '高风险干预',
+    'response_generator': '回复生成',
+    'respond.persist': '写入记忆',
+    'respond.persist_shortcut': '写入记忆',
+}
+
+# 聚合时跳过：与 asr.transcribe + asr.sensevoice_emotion 重复统计墙钟，避免占比失真
+_TIMING_AGGREGATE_SKIP = frozenset({'asr.parallel_asr_emotion'})
+
+
+def aggregate_timings_for_flowchart(timings: List[Dict[str, Any]]) -> List[Dict[str, Any]]:
+    """将内部 node 名映射并合并为 Langgraph流程图.png 节点耗时（同一展示名求和）。"""
+    buckets: Dict[str, float] = {}
+    for t in timings:
+        internal = str(t.get('node', '') or '')
+        if internal in _TIMING_AGGREGATE_SKIP:
+            continue
+        label = _TIMING_TO_FLOWCHART.get(internal, internal)
+        buckets[label] = buckets.get(label, 0.0) + float(t.get('elapsed_ms', 0) or 0)
+    return [{'node': k, 'elapsed_ms': round(v, 2)} for k, v in buckets.items()]
+
+
+FLOW_NODE_SERVICES: List[Dict[str, Any]] = [
+    {
+        'id': 'asr_transcribe',
+        'flowchart': 'ASR 语音转文本',
+        'endpoint': '/api/chat/audio 或 speech_service:/asr/transcribe',
+        'status': 'exposed_external',
+        'implemented': True,
+        'notes': '当前 speech_service 镜像缺 torch 时会返回模型不可用；接口已存在。',
+    },
+    {
+        'id': 'dialect_normalizer',
+        'flowchart': '方言归一化 + 口语修正',
+        'endpoint': '/api/nodes/dialect_normalizer',
+        'status': 'stub_rule_based',
+        'implemented': True,
+        'notes': '使用本地词典和规则，后续可替换为专门方言模型服务。',
+    },
+    {
+        'id': 'intent_slot',
+        'flowchart': '意图分类 + 槽位提取（小规模LLM）',
+        'endpoint': '/api/nodes/intent_slot',
+        'status': 'partial',
+        'implemented': True,
+        'notes': 'DashScope 结构化输出 + 本地关键词/槽位兜底；当前已修复澄清状态污染。',
+    },
+    {
+        'id': 'clarify',
+        'flowchart': 'clarification 追问澄清',
+        'endpoint': '/api/nodes/clarify',
+        'status': 'implemented',
+        'implemented': True,
+        'notes': '只负责返回追问，本轮结束等待用户补充。',
+    },
+    {
+        'id': 'memory_retriever',
+        'flowchart': 'memory_retriever 记忆检索',
+        'endpoint': '/api/nodes/memory_retriever',
+        'status': 'partial',
+        'implemented': True,
+        'notes': 'Mem0/Redis 不可用时退化为进程内短期记忆。',
+    },
+    {
+        'id': 'units',
+        'flowchart': 'Units 异常检测',
+        'endpoint': '/api/nodes/units',
+        'status': 'implemented_rule_based',
+        'implemented': True,
+        'notes': '输入 units.heart_rate / respiration / body_temp。',
+    },
+    {
+        'id': 'emotion',
+        'flowchart': '情绪识别',
+        'endpoint': '/api/nodes/emotion 或 speech_service:/emotion/sensevoice',
+        'status': 'partial',
+        'implemented': True,
+        'notes': '文本链路仅使用 neutral；语音链路依赖 SenseVoice。',
+    },
+    {
+        'id': 'action_executor',
+        'flowchart': 'action_executor 执行动作',
+        'endpoint': '/api/nodes/action_executor',
+        'status': 'partial',
+        'implemented': True,
+        'notes': '只生成 action_plan/action_result，提醒登记、通知家属等尚未接真实外部系统。',
+    },
+    {
+        'id': 'mcp_content',
+        'flowchart': 'MCP内容服务',
+        'endpoint': '/api/nodes/mcp_content',
+        'status': 'implemented_tavily',
+        'implemented': True,
+        'notes': '根据 action_executor 的内容服务调用分支构建 Tavily 查询，并把结构化搜索结果注入 llm决策中枢。',
+    },
+    {
+        'id': 'llm_decision_hub',
+        'flowchart': 'llm决策中枢',
+        'endpoint': '/api/nodes/llm_decision_hub',
+        'status': 'implemented',
+        'implemented': True,
+        'notes': '融合记忆、MCP、Units、action_result 后调用 llm_service。',
+    },
+    {
+        'id': 'response_generator',
+        'flowchart': '回复生成',
+        'endpoint': '/api/nodes/response_generator',
+        'status': 'merged_into_llm',
+        'implemented': True,
+        'notes': '当前主要由 llm_decision_hub 直接生成，节点仅兜底。',
+    },
+    {
+        'id': 'high_risk_intervention',
+        'flowchart': '高风险干预',
+        'endpoint': '/api/nodes/high_risk_intervention',
+        'status': 'stub',
+        'implemented': True,
+        'notes': '只生成本地干预文案，未接短信/电话/护理中心系统。',
+    },
+    {
+        'id': 'tts_synthesis',
+        'flowchart': 'TTS语音合成',
+        'endpoint': '/api/chat/*/stream 音频事件 或 speech_service:/tts/*',
+        'status': 'streaming_pseudo',
+        'implemented': True,
+        'notes': 'LLM token 经中文分句队列进入 Qwen3-TTS 单片段 PCM 合成，并以 NDJSON audio_chunk 推送前端。',
+    },
+    {
+        'id': 'digital_human_http',
+        'flowchart': '数字人HTTP服务 / 数字人形象输出',
+        'endpoint': '/api/nodes/digital_human_http 或 vision_service:/vision/generate',
+        'status': 'implemented_2d_with_browser_fallback',
+        'implemented': True,
+        'notes': '聊天链路会调用 vision_service /vision/generate；FlashHead 模型未启用时前端使用 TTS 驱动的 2D 浏览器形象。',
+    },
+    {
+        'id': 'memory_writer',
+        'flowchart': '写入记忆',
+        'endpoint': '/api/nodes/memory_writer',
+        'status': 'partial',
+        'implemented': True,
+        'notes': '显式记忆写入节点；RedisVL 缺失时退化到进程内记忆。',
+    },
+    {
+        'id': 'memory_cleanup',
+        'flowchart': '无用记忆清理',
+        'endpoint': '/api/nodes/memory_cleanup 或 /api/memory/cleanup',
+        'status': 'implemented_conservative',
+        'implemented': True,
+        'notes': '自动删除低价值和精确重复记忆；偏好冲突仅报告，不默认删除。',
+    },
+]
+
+
+def build_timing_markdown(timings: List[Dict[str, Any]], pipeline_wall_ms: float) -> str:
+    """按 Langgraph流程图.png 节点名聚合后，按耗时从高到低生成对比表；占比以本轮 wall clock 为分母。"""
+    flow_rows = aggregate_timings_for_flowchart(timings)
+    if not flow_rows:
+        return (
+            '| 流程图节点 | 耗时(ms) | 占 wall 比 |\n|-------------|----------|------------|\n'
+            '| （无） | — | — |\n'
+            '\n*注：节点名称与 `Langgraph流程图.png` 框内文字一致；本轮无计时数据。*\n'
+        )
+    denom = pipeline_wall_ms if pipeline_wall_ms > 0 else sum(t.get('elapsed_ms', 0) for t in flow_rows)
+    rows = sorted(flow_rows, key=lambda x: -float(x.get('elapsed_ms', 0)))
+    sum_flow = sum(float(t.get('elapsed_ms', 0)) for t in flow_rows)
+    lines = [
+        '| 排名 | 流程图节点（Langgraph流程图.png） | 耗时(ms) | 占 wall 比 |',
+        '|------|-----------------------------------|----------|------------|',
+    ]
+    for i, r in enumerate(rows, 1):
+        ms = float(r.get('elapsed_ms', 0))
+        pct = (ms / denom * 100) if denom else 0.0
+        name = str(r.get('node', '')).replace('|', '\\|')
+        lines.append(f'| {i} | {name} | {ms:.2f} | {pct:.1f}% |')
+    lines.append(f'| — | **计时项合计（流程图聚合）** | **{sum_flow:.2f}** | — |')
+    lines.append(f'| — | **流水线 wall** | **{pipeline_wall_ms:.2f}** | 100% |')
+    lines.append('')
+    lines.append(
+        '*说明：表内「流程图节点」列与 `docker_agent/chatrobot_system/Langgraph流程图.png` 中框名一致；'
+        '同一框可能合并多条内部计时（如记忆检索含 Mem0 与并行预取）。'
+        '「ASR与情绪并行(墙钟)」已从聚合中排除，避免与「ASR 语音转文本」「情绪识别」重复计 wall。'
+        '尚未接线的节点（如 action result、边缘传感器、TTS语音合成、数字人HTTP服务、语音输出、数字人形象输出）无耗时则不出现。*'
+    )
+    return '\n'.join(lines)
+
+
+_SICHUAN_LEXICON: Dict[str, str] = {}
+_LEXICON_LOAD_ATTEMPTED = False
+
+
+def _load_sichuan_lexicon() -> Dict[str, str]:
+    """从 data/sichuan_lexicon.json 加载方言词→通用书面映射（失败则空）。"""
+    global _SICHUAN_LEXICON, _LEXICON_LOAD_ATTEMPTED
+    if _LEXICON_LOAD_ATTEMPTED:
+        return _SICHUAN_LEXICON
+    _LEXICON_LOAD_ATTEMPTED = True
+    candidates = [
+        Path(__file__).resolve().parent / 'data' / 'sichuan_lexicon.json',
+        Path(__file__).resolve().parent.parent / 'data' / 'sichuan_lexicon.json',
+    ]
+    p = next((it for it in candidates if it.exists()), candidates[0])
+    try:
+        if p.exists():
+            raw = json.loads(p.read_text(encoding='utf-8'))
+            if isinstance(raw, dict):
+                _SICHUAN_LEXICON = {str(k).strip(): str(v).strip() for k, v in raw.items() if str(k).strip()}
+    except Exception as e:
+        logger.warning('sichuan lexicon load failed: %s', e)
+    return _SICHUAN_LEXICON
+
+
+def normalize_asr_text(text: str) -> str:
+    """ASR 后处理：去特殊标记、空白规整、重复标点压缩、可选四川话词典替换。"""
+    t = re.sub(r'<\|[^>]+\|>', '', text or '').strip()
+    t = re.sub(r'\s+', ' ', t)
+    t = re.sub(r'([，。！？；：、])\1+', r'\1', t)
+    # 过长的语气叠字略收（不影响语义过多）
+    t = re.sub(r'(啊|呀|哦|嗯|嘛){3,}', r'\1\1', t)
+    lex = _load_sichuan_lexicon()
+    if lex:
+        for key in sorted(lex.keys(), key=len, reverse=True):
+            if key in t:
+                t = t.replace(key, lex[key])
+    return t.strip()
+
+
+def merge_incremental_transcript(session_id: str, new_text: str, is_final: bool = False) -> str:
+    """VAD流式支持：累积ASR分片文本，返回当前完整user_text。"""
+    sid = resolve_session_id(session_id)
+    with AUDIO_SESSION_LOCK:
+        if sid not in audio_sessions:
+            audio_sessions[sid] = {'accum_text': '', 'chunks': [], 'finalized': False}
+        sess = audio_sessions[sid]
+        if sess.get('finalized', False):
+            return sess.get('accum_text', new_text)
+
+        if new_text and new_text.strip():
+            # 简单去重合并（避免重复短语）
+            current = sess.get('accum_text', '').strip()
+            if not current or not new_text.strip().startswith(current[-min(20, len(current)):]):
+                sess['accum_text'] = (current + ' ' + new_text.strip()).strip()
+            else:
+                sess['accum_text'] = new_text.strip()
+
+        sess['chunks'].append(new_text)
+        if is_final:
+            sess['finalized'] = True
+            logger.info('audio session %s finalized with text: %s', sid, sess['accum_text'][:80])
+
+        return sess['accum_text']
+
+
+def clear_audio_session(session_id: str):
+    """清理会话状态（对话结束后）。"""
+    sid = resolve_session_id(session_id)
+    with AUDIO_SESSION_LOCK:
+        audio_sessions.pop(sid, None)
+
+
+def should_search(text: str) -> bool:
+    """根据关键词与问号启发式判断本轮是否需要触发 Tavily。"""
+    q = (text or '').lower()
+    keys = ['搜索', '查一下', '查一查', '最新', '新闻', '天气', '股价', '汇率', '今天', 'recent']
+    return any(k in q for k in keys) or ('?' in q) or ('？' in q)
+
+
+def tavily_search(
+    query: str,
+    session_id: str,
+    user_text: str,
+    max_results: Optional[int] = None,
+) -> Dict[str, Any]:
+    """调用 Tavily Search API；成功/失败均写 search_pipeline 追踪。返回含 answer、results、error 等。"""
+    mr = TAVILY_MAX_RESULTS if max_results is None else max(1, min(10, max_results))
+    empty: Dict[str, Any] = {
+        'ok': False,
+        'provider': 'tavily',
+        'query': query,
+        'answer': '',
+        'results': [],
+        'http_status': None,
+        'error': None,
+        'elapsed_ms': 0,
+    }
+    if not TAVILY_API_KEY:
+        empty['error'] = 'TAVILY_API_KEY missing'
+        write_search_trace(
+            f"[session] {session_id}\n[user] {user_text}\n[Tavily] SKIPPED: no API key configured\n"
+        )
+        return empty
+
+    payload = {
+        'api_key': TAVILY_API_KEY,
+        'query': query,
+        'search_depth': TAVILY_SEARCH_DEPTH,
+        'max_results': mr,
+        'include_answer': True,
+        'include_raw_content': False,
+    }
+    req_meta = {
+        'url': 'https://api.tavily.com/search',
+        'query': query,
+        'search_depth': payload['search_depth'],
+        'max_results': mr,
+        'include_answer': True,
+        'api_key': '***REDACTED***',
+    }
+    t0 = time.time()
+    try:
+        r = requests.post('https://api.tavily.com/search', json=payload, timeout=TAVILY_HTTP_TIMEOUT)
+        elapsed = int((time.time() - t0) * 1000)
+        empty['http_status'] = r.status_code
+        empty['elapsed_ms'] = elapsed
+        if r.status_code != 200:
+            empty['error'] = f'HTTP {r.status_code}: {r.text[:500]}'
+            write_search_trace(
+                f"[session] {session_id}\n[user] {user_text}\n"
+                f"[Tavily REQUEST] {json.dumps(req_meta, ensure_ascii=False)}\n"
+                f"[Tavily RESPONSE] status={r.status_code} body={r.text[:800]}\n"
+            )
+            return empty
+        d = r.json()
+        answer = (d.get('answer') or '').strip()
+        results = d.get('results', [])[:mr]
+        empty['ok'] = True
+        empty['answer'] = answer
+        empty['results'] = results
+        lines = [
+            f"[session] {session_id}",
+            f"[user] {user_text}",
+            f"[Tavily REQUEST] {json.dumps(req_meta, ensure_ascii=False)}",
+            f"[Tavily RESPONSE] status={r.status_code} elapsed_ms={elapsed}",
+            f"[Tavily answer] {answer[:2000] if answer else '(empty)'}",
+        ]
+        for i, it in enumerate(results, 1):
+            title = (it.get('title') or '').strip()
+            url = (it.get('url') or '').strip()
+            content = (it.get('content') or '').strip()
+            lines.append(f"[Tavily result {i}] title={title}\n  url={url}\n  content={content[:1200]}")
+        write_search_trace('\n'.join(lines))
+        return empty
+    except Exception as e:
+        elapsed = int((time.time() - t0) * 1000)
+        empty['elapsed_ms'] = elapsed
+        empty['error'] = str(e)
+        write_search_trace(
+            f"[session] {session_id}\n[user] {user_text}\n"
+            f"[Tavily REQUEST] {json.dumps(req_meta, ensure_ascii=False)}\n"
+            f"[Tavily ERROR] {e}\n"
+        )
+        return empty
+
+
+def build_search_context_from_tavily(data: Dict[str, Any]) -> str:
+    """将 Tavily 返回拼成多段文本，注入 LLM 的「检索参考」区块。"""
+    parts: List[str] = []
+    ans = data.get('answer', '')
+    if ans:
+        parts.append(f'摘要: {ans}')
+    for i, it in enumerate(data.get('results', []) or [], 1):
+        title = (it.get('title') or '').strip()
+        url = (it.get('url') or '').strip()
+        content = (it.get('content') or '').strip()
+        line = f"{i}. {title}\n   {content}"
+        if url:
+            line += f"\n   来源: {url}"
+        parts.append(line)
+    if not parts:
+        err = str(data.get('error') or '').strip()
+        if err:
+            return f"Tavily搜索服务暂不可用：{err}"
+        return ''
+    return '\n\n'.join(parts)
+
+
+def _tavily_result_items(data: Mapping[str, Any], limit: int = 5) -> List[Dict[str, Any]]:
+    items: List[Dict[str, Any]] = []
+    for raw in list(data.get('results') or [])[: max(1, int(limit))]:
+        if not isinstance(raw, Mapping):
+            continue
+        items.append(
+            {
+                'title': str(raw.get('title') or '').strip(),
+                'url': str(raw.get('url') or '').strip(),
+                'content': str(raw.get('content') or raw.get('snippet') or '').strip(),
+                'score': raw.get('score'),
+            }
+        )
+    return items
+
+
+def fetch_sensevoice_emotion_coarse(audio_bytes: bytes) -> Optional[str]:
+    """调用 SenseVoice 情绪微服务，返回 coarse 标签；失败返回 None（上层 emotion 为 neutral）。"""
+    if not audio_bytes or not SENSEVOICE_EMOTION_URL:
+        return None
+    try:
+        r = requests.post(
+            f'{SENSEVOICE_EMOTION_URL}/emotion/sensevoice',
+            files={'file': ('audio.wav', audio_bytes, 'audio/wav')},
+            timeout=SENSEVOICE_EMOTION_TIMEOUT,
+        )
+        data = r.json() if r.headers.get('content-type', '').startswith('application/json') else {}
+        if r.status_code == 200 and data.get('ok'):
+            c = (data.get('emotion_coarse') or '').strip()
+            if c in ('neutral', 'negative', 'positive', 'curious'):
+                return c
+        logger.warning(
+            'sensevoice emotion not ok status=%s body=%s',
+            r.status_code,
+            str(data)[:200],
+        )
+    except Exception as e:
+        logger.warning('sensevoice emotion request failed: %s', e)
+    return None
+
+
+def _timed_asr_transcribe(
+    audio_bytes: bytes,
+    filename: str | None = None,
+    content_type: str | None = None,
+    session_id: str | None = None,
+    chunk_id: int | None = None,
+    is_final: bool | None = None,
+    vad_verify: bool | None = None,
+) -> tuple[bool, str, str, float]:
+    """POST ASR，返回 (ok, raw_text, err_detail, elapsed_ms)。"""
+    t0 = time.perf_counter()
+    ok_asr = False
+    raw_text = ''
+    err_detail = ''
+    try:
+        safe_name = (filename or '').strip() or 'audio.webm'
+        safe_type = (content_type or '').strip() or 'application/octet-stream'
+        files = {'file': (safe_name, audio_bytes, safe_type)}
+        form_data: Dict[str, str] = {}
+        if session_id is not None:
+            form_data['session_id'] = str(session_id)
+        if chunk_id is not None:
+            form_data['chunk_id'] = str(chunk_id)
+        if is_final is not None:
+            form_data['is_final'] = 'true' if is_final else 'false'
+        if vad_verify is not None:
+            form_data['vad_verify'] = 'true' if vad_verify else 'false'
+        r = requests.post(f'{ASR_URL}/asr/transcribe', files=files, data=form_data, timeout=120)
+        data = r.json()
+        if r.status_code == 200 and data.get('ok'):
+            ok_asr = True
+            raw_text = data.get('text', '') or ''
+        else:
+            err_detail = str(data.get('error', 'unknown'))
+    except Exception as e:
+        err_detail = str(e)
+    return ok_asr, raw_text, err_detail, (time.perf_counter() - t0) * 1000
+
+
+def _timed_sensevoice_emotion(audio_bytes: bytes) -> tuple[Optional[str], float]:
+    """SenseVoice 情绪调用 wall 耗时（与 fetch_sensevoice_emotion_coarse 一致）。"""
+    t0 = time.perf_counter()
+    emo = fetch_sensevoice_emotion_coarse(audio_bytes)
+    return emo, (time.perf_counter() - t0) * 1000
+
+
+def run_asr_and_emotion_for_audio(
+    audio_bytes: bytes,
+    parallel: bool,
+    filename: str | None = None,
+    content_type: str | None = None,
+    session_id: str | None = None,
+    chunk_id: int | None = None,
+    is_final: bool | None = None,
+    vad_verify: bool | None = None,
+) -> tuple[bool, str, str, Optional[str], List[Dict[str, Any]]]:
+    """ASR + SenseVoice：parallel=True 时线程池并行；False 时先 ASR 后情绪（显存紧张时优先转写）。"""
+    chunks: List[Dict[str, Any]] = []
+    if parallel:
+        t_par = time.perf_counter()
+        with concurrent.futures.ThreadPoolExecutor(max_workers=2) as pool:
+            fut_asr = pool.submit(
+                _timed_asr_transcribe,
+                audio_bytes,
+                filename,
+                content_type,
+                session_id,
+                chunk_id,
+                is_final,
+                vad_verify,
+            )
+            fut_sv = pool.submit(_timed_sensevoice_emotion, audio_bytes)
+            ok_asr, raw_text, err_detail, ms_asr = fut_asr.result()
+            emotion_preset, ms_sv = fut_sv.result()
+        wall_ms = (time.perf_counter() - t_par) * 1000
+        chunks.extend(timing_chunk_elapsed('asr.transcribe', ms_asr))
+        chunks.extend(timing_chunk_elapsed('asr.sensevoice_emotion', ms_sv))
+        chunks.extend(timing_chunk_elapsed('asr.parallel_asr_emotion', wall_ms))
+        return ok_asr, raw_text, err_detail, emotion_preset, chunks
+    ok_asr, raw_text, err_detail, ms_asr = _timed_asr_transcribe(
+        audio_bytes,
+        filename,
+        content_type,
+        session_id,
+        chunk_id,
+        is_final,
+        vad_verify,
+    )
+    chunks.extend(timing_chunk_elapsed('asr.transcribe', ms_asr))
+    emotion_preset, ms_sv = _timed_sensevoice_emotion(audio_bytes)
+    chunks.extend(timing_chunk_elapsed('asr.sensevoice_emotion', ms_sv))
+    return ok_asr, raw_text, err_detail, emotion_preset, chunks
+
+
+def check_service(url: str, name: str) -> dict:
+    """探测下游服务 /health，供聚合健康检查使用。"""
+    try:
+        r = requests.get(f'{url}/health', timeout=3)
+        data = r.json() if r.headers.get('content-type', '').startswith('application/json') else {'raw': r.text[:300]}
+        return {'name': name, 'ok': r.status_code == 200 and data.get('ok', True), 'status_code': r.status_code, 'detail': data}
+    except Exception as e:
+        return {'name': name, 'ok': False, 'status_code': None, 'detail': {'error': str(e)}}
+
+
+def write_status(payload: dict):
+    """将最近一次聚合健康状态落盘，供 /ops/status 读取。"""
+    payload['timestamp'] = datetime.utcnow().isoformat() + 'Z'
+    STATUS_PATH.write_text(json.dumps(payload, ensure_ascii=False, indent=2), encoding='utf-8')
+
+
+def _coerce_units(payload: dict) -> Dict[str, Any]:
+    """稳健读取请求体中的 units 字段，确保结果是字典。"""
+    units = payload.get('units', {})
+    return units if isinstance(units, dict) else {}
+
+
+def call_llm_with_retry(prompt: str, retries: int = 3, interval_s: int = 2) -> tuple[str, str]:
+    """POST 本地 LLM 服务；失败重试。返回 (回复文本, 简短元信息字符串)。"""
+    last_error = ''
+    for _ in range(retries):
+        try:
+            t0 = time.time()
+            resp = requests.post(f'{LLM_URL}/v1/chat/completions', json={'prompt': prompt}, timeout=90)
+            dt = int((time.time() - t0) * 1000)
+            data = resp.json()
+            if resp.status_code == 200 and data.get('ok'):
+                text = (data.get('text') or '').strip() or '我在认真听，请再说一次。'
+                return text, f'ok http={resp.status_code} elapsed_ms={dt}'
+            last_error = data.get('error', f'status_{resp.status_code}')
+        except Exception as e:
+            last_error = str(e)
+        time.sleep(interval_s)
+    return f'LLM接口异常：{last_error}', f'fail last_error={last_error}'
+
+
+def iter_llm_stream_token_text(prompt: str) -> Iterator[str]:
+    """单次尝试：从 LLM 流式 NDJSON 产出 token 文本片段（生成器）。"""
+    with requests.post(
+        f'{LLM_URL}/v1/chat/completions/stream',
+        json={'prompt': prompt},
+        stream=True,
+        timeout=120,
+    ) as resp:
+        if resp.status_code != 200:
+            detail = resp.text[:500] if resp.text else f'status_{resp.status_code}'
+            raise RuntimeError(detail)
+        for raw in resp.iter_lines(decode_unicode=True):
+            if not raw:
+                continue
+            try:
+                obj = json.loads(raw)
+            except json.JSONDecodeError:
+                continue
+            typ = obj.get('type')
+            if typ == 'token':
+                yield str(obj.get('text', ''))
+            elif typ == 'error':
+                raise RuntimeError(str(obj.get('message', 'stream_error')))
+            elif typ == 'end':
+                if not obj.get('ok'):
+                    raise RuntimeError('stream_end_not_ok')
+                return
+
+
+def _post_tts_segment_pcm(text: str, emotion: str, voice_profile: Optional[Dict[str, Any]]) -> Dict[str, Any]:
+    """Call speech_service for one TTS segment and return pcm_s16le payload."""
+    clean = (text or '').strip()
+    if not clean:
+        return {'ok': False, 'error': 'text_empty'}
+    timeout = max(10, int(os.getenv('CHATROBOT_TTS_SEGMENT_TIMEOUT_SEC', '180')))
+    if voice_profile:
+        ref_path = Path(str(voice_profile.get('reference_audio_path') or ''))
+        if not ref_path.exists():
+            return {'ok': False, 'error': f'voice_reference_missing: {ref_path}'}
+        ref_text = str(voice_profile.get('ref_text') or '').strip()
+        with ref_path.open('rb') as f:
+            resp = requests.post(
+                f'{SPEECH_SERVICE_URL}/tts/clone_pcm',
+                files={'file': (voice_profile.get('filename') or ref_path.name, f, voice_profile.get('content_type') or 'application/octet-stream')},
+                data={
+                    'text': clean,
+                    'ref_text': ref_text,
+                    'language': os.getenv('QWEN_TTS_DEFAULT_LANGUAGE', 'Chinese'),
+                    'x_vector_only_mode': 'true' if not ref_text else 'false',
+                },
+                timeout=timeout,
+            )
+    else:
+        resp = requests.post(
+            f'{SPEECH_SERVICE_URL}/tts/synthesize_pcm',
+            json={'text': clean, 'speaker': 'default', 'emotion': emotion or 'neutral'},
+            timeout=timeout,
+        )
+    data = resp.json() if resp.headers.get('content-type', '').startswith('application/json') else {}
+    if resp.status_code != 200:
+        return {'ok': False, 'error': data.get('detail') or data.get('error') or f'http_{resp.status_code}'}
+    return data
+
+
+def _audio_events_from_tts_payload(segment_id: int, text: str, payload: Dict[str, Any], voice_profile: Optional[Dict[str, Any]]) -> Iterator[Dict[str, Any]]:
+    pcm_b64 = str(payload.get('pcm_b64') or '')
+    if not pcm_b64:
+        yield {'type': 'tts_error', 'segment_id': segment_id, 'text': text, 'error': payload.get('error') or 'missing_pcm_b64'}
+        return
+    try:
+        pcm = base64.b64decode(pcm_b64)
+    except Exception as exc:
+        yield {'type': 'tts_error', 'segment_id': segment_id, 'text': text, 'error': f'invalid_pcm_b64: {exc}'}
+        return
+    sample_rate = int(payload.get('sample_rate') or TTS_SAMPLE_RATE)
+    audio_url = str(payload.get('audio_url') or '')
+    yield {
+        'type': 'tts_segment_start',
+        'segment_id': segment_id,
+        'text': text,
+        'voice_id': str((voice_profile or {}).get('voice_id') or ''),
+        'voice_clone_enabled': bool(voice_profile),
+    }
+    yield {
+        'type': 'audio_meta',
+        'segment_id': segment_id,
+        'sample_rate': sample_rate,
+        'channels': int(payload.get('channels') or 1),
+        'format': payload.get('format') or 'pcm_s16le',
+        'audio_url': audio_url,
+    }
+    for offset in range(0, len(pcm), TTS_STREAM_CHUNK_SIZE):
+        chunk = pcm[offset : offset + TTS_STREAM_CHUNK_SIZE]
+        yield {
+            'type': 'audio_chunk',
+            'segment_id': segment_id,
+            'seq': offset // TTS_STREAM_CHUNK_SIZE,
+            'pcm_b64': base64.b64encode(chunk).decode('ascii'),
+            'byte_length': len(chunk),
+            'sample_rate': sample_rate,
+        }
+    yield {
+        'type': 'tts_segment_end',
+        'segment_id': segment_id,
+        'text': text,
+        'audio_url': audio_url,
+        'pcm_bytes': len(pcm),
+        'sample_rate': sample_rate,
+        'generate_ms': payload.get('generate_ms') or payload.get('clone_ms'),
+        'total_ms': payload.get('total_ms'),
+    }
+
+
+class TTSAudioEventStreamer:
+    """Background pseudo-streaming TTS: text segments in, audio NDJSON events out."""
+
+    def __init__(self, session_id: str, emotion: str, voice_profile: Optional[Dict[str, Any]]) -> None:
+        self.session_id = session_id
+        self.emotion = emotion or 'neutral'
+        self.voice_profile = voice_profile if VOICE_CLONE_ENABLED else None
+        self.segmenter = TextSegmentQueue(min_chars=TTS_SEGMENT_MIN_CHARS, max_chars=TTS_SEGMENT_MAX_CHARS)
+        self.segment_queue: "queue.Queue[Optional[tuple[int, str]]]" = queue.Queue()
+        self.event_queue: "queue.Queue[Optional[Dict[str, Any]]]" = queue.Queue()
+        self.segment_id = 0
+        self.segments: List[str] = []
+        self.audio_urls: List[str] = []
+        self._finished = False
+        self._thread = threading.Thread(target=self._run, name=f'tts-stream-{session_id}', daemon=True)
+        self._thread.start()
+
+    def _run(self) -> None:
+        while True:
+            item = self.segment_queue.get()
+            try:
+                if item is None:
+                    return
+                segment_id, text = item
+                t0 = time.perf_counter()
+                self.event_queue.put({'type': 'tts_queue_dequeue', 'segment_id': segment_id, 'text': text})
+                payload = _post_tts_segment_pcm(text, self.emotion, self.voice_profile)
+                elapsed_ms = (time.perf_counter() - t0) * 1000
+                if not payload.get('ok'):
+                    self.event_queue.put({'type': 'tts_error', 'segment_id': segment_id, 'text': text, 'error': payload.get('error') or 'tts_failed', 'elapsed_ms': round(elapsed_ms, 2)})
+                    continue
+                audio_url = str(payload.get('audio_url') or '')
+                if audio_url:
+                    self.audio_urls.append(audio_url)
+                for evt in _audio_events_from_tts_payload(segment_id, text, payload, self.voice_profile):
+                    evt.setdefault('elapsed_ms', round(elapsed_ms, 2))
+                    self.event_queue.put(evt)
+            except Exception as exc:
+                logger.exception('tts stream worker failed session=%s: %s', self.session_id, exc)
+                self.event_queue.put({'type': 'tts_error', 'segment_id': item[0] if item else -1, 'error': str(exc)})
+            finally:
+                self.segment_queue.task_done()
+        self.event_queue.put(None)
+
+    def _enqueue_segment(self, text: str) -> None:
+        clean = (text or '').strip()
+        if not clean:
+            return
+        segment_id = self.segment_id
+        self.segment_id += 1
+        self.segments.append(clean)
+        self.event_queue.put({'type': 'tts_segment_queued', 'segment_id': segment_id, 'text': clean})
+        self.segment_queue.put((segment_id, clean))
+
+    def push_delta(self, text: str) -> None:
+        if not TTS_STREAM_ENABLED:
+            return
+        self.segmenter.push(text)
+        while True:
+            segment = self.segmenter.pop_ready()
+            if segment is None:
+                break
+            self._enqueue_segment(segment)
+
+    def push_final_text(self, text: str) -> None:
+        if TTS_STREAM_ENABLED:
+            self.segmenter.push(text)
+        self.finish_text()
+
+    def finish_text(self) -> None:
+        if self._finished:
+            return
+        self._finished = True
+        if not TTS_STREAM_ENABLED:
+            self.segment_queue.put(None)
+            return
+        for segment in self.segmenter.drain():
+            self._enqueue_segment(segment)
+        self.segment_queue.put(None)
+
+    def drain_events(self) -> Iterator[Dict[str, Any]]:
+        while True:
+            try:
+                evt = self.event_queue.get_nowait()
+            except queue.Empty:
+                return
+            if evt is not None:
+                yield evt
+
+    def iter_until_done(self) -> Iterator[Dict[str, Any]]:
+        while self._thread.is_alive() or not self.event_queue.empty():
+            try:
+                evt = self.event_queue.get(timeout=0.1)
+            except queue.Empty:
+                continue
+            if evt is not None:
+                yield evt
+        for evt in self.drain_events():
+            yield evt
+
+
+def _attach_tts_state(state: Dict[str, Any], streamer: TTSAudioEventStreamer) -> None:
+    state['tts_text'] = ''.join(streamer.segments)
+    state['tts_segments'] = list(streamer.segments)
+    state['tts_audio_urls'] = list(streamer.audio_urls)
+    state['tts_audio_url'] = streamer.audio_urls[0] if streamer.audio_urls else ''
+    state['voice_output'] = state.get('tts_audio_url', '') or state.get('response', '')
+    state['tts_mode'] = 'voice_clone' if streamer.voice_profile else 'preset'
+    state['tts_voice_clone'] = dict(streamer.voice_profile or {})
+
+
+def _public_vision_url(url: str) -> str:
+    clean = str(url or '').strip()
+    if not clean:
+        return ''
+    if clean.startswith('http://') or clean.startswith('https://'):
+        return clean
+    if clean.startswith('/'):
+        return clean
+    return '/' + clean
+
+
+def _generate_digital_human(state: Dict[str, Any]) -> Dict[str, Any]:
+    """Call vision_service for 2D digital-human video, with browser avatar fallback."""
+    audio_urls = [str(url) for url in (state.get('tts_audio_urls') or []) if str(url or '').strip()]
+    audio_url = str(state.get('tts_audio_url') or (audio_urls[0] if audio_urls else '') or '')
+    payload = {
+        'text': str(state.get('response') or state.get('tts_text') or ''),
+        'emotion': str(state.get('emotion') or 'neutral'),
+        'user_id': str(state.get('session_id') or 'default'),
+        'mode': DIGITAL_HUMAN_MODE,
+        'audio_url': audio_url,
+        'audio_urls': audio_urls,
+    }
+    if not DIGITAL_HUMAN_CLIENT_ENABLED:
+        return {
+            'ok': True,
+            'status': 'browser_fallback',
+            'mode': DIGITAL_HUMAN_MODE,
+            'message': '后端数字人视频生成未启用，前端使用 2D 浏览器形象随 TTS 播放。',
+            'request': payload,
+            'real_request_sent': False,
+            'animation_data': {'talking': bool(audio_urls or audio_url), 'source': 'tts_audio_stream'},
+            'video_url': '',
+        }
+    try:
+        resp = requests.post(
+            f'{VISION_SERVICE_URL}/vision/generate',
+            json=payload,
+            timeout=DIGITAL_HUMAN_CLIENT_TIMEOUT,
+        )
+        data = resp.json() if resp.headers.get('content-type', '').startswith('application/json') else {}
+        video_url = _public_vision_url(str(data.get('video_url') or ''))
+        return {
+            'ok': resp.status_code < 400 and str(data.get('status') or '') in {'success', 'disabled', 'unavailable'},
+            'status_code': resp.status_code,
+            'status': data.get('status') or ('http_error' if resp.status_code >= 400 else 'unknown'),
+            'mode': data.get('mode') or DIGITAL_HUMAN_MODE,
+            'message': data.get('message') or '',
+            'video_url': video_url,
+            'output_path': data.get('output_path') or '',
+            'animation_data': data.get('animation_data') or {'talking': bool(audio_urls or audio_url)},
+            'available': data.get('available') or {},
+            'details': data.get('details') or {},
+            'request': payload,
+            'real_request_sent': True,
+        }
+    except Exception as exc:
+        logger.warning('digital human generation failed session=%s: %s', state.get('session_id'), exc)
+        return {
+            'ok': False,
+            'status': 'error',
+            'mode': DIGITAL_HUMAN_MODE,
+            'message': str(exc),
+            'video_url': '',
+            'request': payload,
+            'real_request_sent': True,
+            'animation_data': {'talking': bool(audio_urls or audio_url), 'source': 'tts_audio_stream'},
+        }
+
+
+class ChatGraph:
+    """对齐用户 Mermaid 目标流程图：ASR → 方言归一化 → 意图+槽位 (with clarification回路) → memory_retriever / 情绪 / Units / action / MCP 汇聚到 llm决策中枢 → 回复生成 / 高风险干预 → TTS / 数字人 / memory_writer。"""
+
+    def __init__(self) -> None:
+        self._dashscope_intent_slots = DashScopeStructuredIntentSlots()
+        self._slot = SlotExtractor()
+        if not DASHSCOPE_API_KEY:
+            logger.warning(
+                'DASHSCOPE_API_KEY is empty; intent+slots will use fixed-schema rule fallback until a key is set'
+            )
+        logger.info('intent+slots backend: dashscope model=%s', INTENT_LLM_MODEL)
+        self._clarification = ClarificationService()
+        self._units_detector = UnitsAnomalyDetector()
+        self._action_executor = ActionExecutor()
+        self._session_memory: Dict[str, List[str]] = {}
+        self._pending_clarifications: Dict[str, Dict[str, Any]] = {}
+        self._session_turns: Dict[str, int] = {}
+        self._default_city = os.getenv('DEFAULT_CITY', '上海')
+        self._memory_top_k = max(1, int(os.getenv('MEMORY_TOP_K', '5')))
+        self._memory_min_score = max(0.0, min(1.0, float(os.getenv('MEMORY_MIN_SCORE', '0.3'))))
+        self._memory_backend_mode = 'fallback_in_memory'
+        self._memory_backend_degraded = True
+        self._memory_backend_reason = 'not_initialized'
+        try:
+            if RedisLocalMem0Service is None:
+                raise RuntimeError('RedisLocalMem0Service import failed')
+            self._mem0 = RedisLocalMem0Service(user_id=PRIMARY_USER_ID if SINGLE_USER_MODE else 'default')
+            health = self._mem0.health_check() if hasattr(self._mem0, 'health_check') else {}
+            self._memory_backend_mode = str(health.get('mode') or 'mem0')
+            self._memory_backend_degraded = bool(getattr(self._mem0, 'degraded', False))
+            self._memory_backend_reason = str(getattr(self._mem0, 'reason', '') or '')
+            logger.info(
+                'memory backend: %s degraded=%s reason=%s mem0_write_async=%s',
+                self._memory_backend_mode,
+                self._memory_backend_degraded,
+                self._memory_backend_reason or 'ok',
+                MEM0_WRITE_ASYNC,
+            )
+        except Exception as e:
+            logger.exception('local Mem0 init failed; falling back to in-process memory: %s', e)
+            self._mem0 = FallbackMemoryService()
+            self._memory_backend_mode = 'fallback_in_memory'
+            self._memory_backend_degraded = True
+            self._memory_backend_reason = str(e)
+        self._app = self._build_graph()
+
+    def _memory_backend_health(self) -> Dict[str, Any]:
+        if hasattr(self._mem0, 'health_check'):
+            try:
+                health = dict(self._mem0.health_check())
+                health.setdefault('mode', self._memory_backend_mode)
+                health.setdefault('degraded', self._memory_backend_degraded)
+                health.setdefault('reason', self._memory_backend_reason)
+                health.setdefault('last_error', self._memory_backend_reason)
+                health.setdefault('single_user_mode', SINGLE_USER_MODE)
+                health.setdefault('primary_user_id', PRIMARY_USER_ID)
+                health.setdefault('user_id_strategy', 'single_user_mode' if SINGLE_USER_MODE else 'session_based')
+                health.setdefault('write_enabled', not bool(health.get('degraded', False)))
+                health.setdefault('retrieve_enabled', True)
+                health.setdefault('redis', {})
+                health.setdefault('embedding', {})
+                return health
+            except Exception as exc:
+                logger.exception('memory health check failed: %s', exc)
+        return {
+            'ok': False,
+            'mode': self._memory_backend_mode,
+            'degraded': True,
+            'reason': self._memory_backend_reason,
+            'last_error': self._memory_backend_reason,
+            'single_user_mode': SINGLE_USER_MODE,
+            'primary_user_id': PRIMARY_USER_ID,
+            'user_id_strategy': 'single_user_mode' if SINGLE_USER_MODE else 'session_based',
+            'write_enabled': False,
+            'retrieve_enabled': False,
+            'redis': {},
+            'embedding': {},
+        }
+
+    def memory_health(self) -> Dict[str, Any]:
+        return self._memory_backend_health()
+
+    def list_long_term_memories(self, user_id: str, limit: int = 50) -> List[Dict[str, Any]]:
+        try:
+            return list(self._mem0.list_memories(str(user_id or 'default'), limit=max(1, int(limit))))
+        except Exception as exc:
+            logger.exception('list long-term memories failed: %s', exc)
+            return []
+
+    def search_long_term_memories(self, user_id: str, query: str, top_k: int = 5) -> List[Dict[str, Any]]:
+        try:
+            if hasattr(self._mem0, 'search_memory'):
+                return self._normalize_memory_hits(
+                    self._mem0.search_memory(str(query or ''), limit=max(1, int(top_k)), user_id=str(user_id or 'default'))
+                )
+            return self._normalize_memory_hits(
+                self._mem0.retrieve_memory(str(user_id or 'default'), str(query or ''), top_k=max(1, int(top_k)))
+            )
+        except Exception as exc:
+            logger.exception('search long-term memories failed: %s', exc)
+            return []
+
+    def clear_long_term_memories(self, user_id: str) -> Dict[str, Any]:
+        try:
+            return dict(self._mem0.clear_memories(str(user_id or 'default')))
+        except Exception as exc:
+            logger.exception('clear long-term memories failed: %s', exc)
+            return {'ok': False, 'error': str(exc)}
+
+    def delete_long_term_memory(self, user_id: str, memory_id: str) -> Dict[str, Any]:
+        try:
+            return dict(self._mem0.delete_memory(str(user_id or 'default'), str(memory_id or '')))
+        except Exception as exc:
+            logger.exception('delete long-term memory failed: %s', exc)
+            return {'ok': False, 'error': str(exc), 'memory_id': str(memory_id or '')}
+
+    @staticmethod
+    def _memory_id(item: Mapping[str, Any]) -> str:
+        return str(item.get('memory_id') or item.get('id') or item.get('uuid') or '').strip()
+
+    def cleanup_long_term_memories(self, user_id: str, *, dry_run: bool = False, limit: Optional[int] = None) -> Dict[str, Any]:
+        """Conservative low-value memory cleanup.
+
+        Deletes low-value and exact duplicate records only. Preference conflicts are
+        surfaced to the UI for human confirmation unless MEMORY_CLEANUP_DELETE_CONFLICTS=1.
+        """
+        resolved_user_id = str(user_id or 'default')
+        scan_limit = max(1, int(limit or MEMORY_CLEANUP_MAX_SCAN))
+        if select_cleanup_candidates is None:
+            return {
+                'ok': False,
+                'enabled': MEMORY_CLEANUP_ENABLED,
+                'mode': 'dry_run' if dry_run else 'disabled',
+                'error': 'cleanup_rules_unavailable',
+                'scanned': 0,
+                'deleted': 0,
+                'candidates': [],
+            }
+        try:
+            items = self.list_long_term_memories(resolved_user_id, limit=scan_limit)
+            selected = dict(select_cleanup_candidates(items))
+            delete_items: List[Dict[str, Any]] = []
+            for item in selected.get('low_value') or []:
+                if self._memory_id(item):
+                    delete_items.append({**dict(item), 'cleanup_reason': 'low_value'})
+            for row in selected.get('duplicates') or []:
+                duplicate = dict((row or {}).get('duplicate') or {})
+                if self._memory_id(duplicate):
+                    delete_items.append({**duplicate, 'cleanup_reason': 'duplicate'})
+            if MEMORY_CLEANUP_DELETE_CONFLICTS:
+                for row in selected.get('conflicts') or []:
+                    for side in ('like', 'dislike'):
+                        entries = list((row or {}).get(side) or [])
+                        for item in entries[1:]:
+                            if self._memory_id(item):
+                                delete_items.append({**dict(item), 'cleanup_reason': 'conflict_extra'})
+
+            deduped: List[Dict[str, Any]] = []
+            seen_ids = set()
+            for item in delete_items:
+                mid = self._memory_id(item)
+                if not mid or mid in seen_ids:
+                    continue
+                seen_ids.add(mid)
+                deduped.append(item)
+            delete_plan = deduped[:MEMORY_CLEANUP_MAX_DELETE]
+
+            deleted: List[Dict[str, Any]] = []
+            errors: List[Dict[str, Any]] = []
+            should_delete = MEMORY_CLEANUP_ENABLED and not dry_run
+            if should_delete:
+                for item in delete_plan:
+                    mid = self._memory_id(item)
+                    result = self.delete_long_term_memory(resolved_user_id, mid)
+                    if result.get('ok'):
+                        deleted.append({'memory_id': mid, 'content': item.get('content') or item.get('memory') or '', 'reason': item.get('cleanup_reason')})
+                    else:
+                        errors.append({'memory_id': mid, 'error': result.get('error') or 'delete_failed', 'reason': item.get('cleanup_reason')})
+
+            out = {
+                'ok': not errors,
+                'enabled': MEMORY_CLEANUP_ENABLED,
+                'mode': 'dry_run' if dry_run or not MEMORY_CLEANUP_ENABLED else 'auto_delete',
+                'scanned': len(items),
+                'candidate_count': len(delete_plan),
+                'deleted': len(deleted),
+                'deleted_items': deleted,
+                'errors': errors,
+                'low_value_count': int(selected.get('low_value_count') or 0),
+                'duplicate_count': int(selected.get('duplicate_count') or 0),
+                'conflict_count': int(selected.get('conflict_count') or 0),
+                'candidates': [
+                    {
+                        'memory_id': self._memory_id(item),
+                        'content': str(item.get('content') or item.get('memory') or ''),
+                        'reason': item.get('cleanup_reason'),
+                    }
+                    for item in delete_plan
+                ],
+                'conflicts': selected.get('conflicts') or [],
+                'delete_conflicts': MEMORY_CLEANUP_DELETE_CONFLICTS,
+            }
+            logger.info(
+                'memory cleanup user_id=%s mode=%s scanned=%s candidates=%s deleted=%s low=%s dup=%s conflicts=%s errors=%s',
+                resolved_user_id,
+                out['mode'],
+                out['scanned'],
+                out['candidate_count'],
+                out['deleted'],
+                out['low_value_count'],
+                out['duplicate_count'],
+                out['conflict_count'],
+                len(errors),
+            )
+            return out
+        except Exception as exc:
+            logger.exception('memory cleanup failed user_id=%s: %s', resolved_user_id, exc)
+            return {
+                'ok': False,
+                'enabled': MEMORY_CLEANUP_ENABLED,
+                'mode': 'dry_run' if dry_run else 'auto_delete',
+                'error': str(exc),
+                'scanned': 0,
+                'deleted': 0,
+                'candidates': [],
+            }
+
+    @staticmethod
+    def _flatten_memory_text(items: Any) -> List[str]:
+        flat: List[str] = []
+        if not items:
+            return flat
+        if isinstance(items, dict):
+            text = items.get('content') or items.get('text') or items.get('memory')
+            if text:
+                flat.append(str(text))
+            for part in items.get('short_term', []) or []:
+                flat.extend(ChatGraph._flatten_memory_text(part))
+            for part in items.get('long_term', []) or []:
+                flat.extend(ChatGraph._flatten_memory_text(part))
+            summary = items.get('summary')
+            if summary:
+                flat.append(str(summary))
+            return [x for x in flat if x]
+        if isinstance(items, list):
+            for item in items:
+                flat.extend(ChatGraph._flatten_memory_text(item))
+            return [x for x in flat if x]
+        text = str(items).strip()
+        if text:
+            flat.append(text)
+        return flat
+
+    @staticmethod
+    def _normalize_memory_hits(items: Any) -> List[Dict[str, Any]]:
+        hits: List[Dict[str, Any]] = []
+        if not items:
+            return hits
+        if isinstance(items, dict):
+            if items.get('content') or items.get('memory') or items.get('text'):
+                metadata = dict(items.get('metadata') or {})
+                hits.append(
+                    {
+                        'id': str(items.get('id') or items.get('memory_id') or ''),
+                        'memory_id': str(items.get('memory_id') or items.get('id') or ''),
+                        'content': str(items.get('content') or items.get('memory') or items.get('text') or ''),
+                        'memory_type': str(items.get('memory_type') or 'other'),
+                        'score': float(items.get('score') or 0.0),
+                        'metadata': metadata,
+                        'created_at': str(items.get('created_at') or ''),
+                        'updated_at': str(items.get('updated_at') or ''),
+                        'conflict': bool(items.get('conflict') or metadata.get('conflict')),
+                    }
+                )
+            for row in items.get('long_term', []) or []:
+                hits.extend(ChatGraph._normalize_memory_hits(row))
+            return hits
+        if isinstance(items, list):
+            for row in items:
+                hits.extend(ChatGraph._normalize_memory_hits(row))
+            return hits
+        hits.append({'content': str(items), 'memory_type': 'other', 'score': 0.0, 'metadata': {}, 'created_at': ''})
+        return hits
+
+    def _write_memory_maybe_async(
+        self,
+        session_id: str,
+        user_text: str,
+        assistant_text: str,
+        context: Optional[Dict[str, Any]] = None,
+    ) -> None:
+        """mem0 写入：可选后台线程（MEM0_WRITE_ASYNC），避免阻塞响应尾部。"""
+        logger.info(
+            'memory write request session=%s backend=%s user_text=%s assistant_text=%s',
+            session_id,
+            self._memory_backend_mode,
+            str(user_text or '')[:300],
+            str(assistant_text or '')[:300],
+        )
+        if MEM0_WRITE_ASYNC:
+
+            def _run() -> None:
+                try:
+                    result = self._mem0.write_memory(session_id, user_text, assistant_text, context=context or {})
+                    logger.info(
+                        'memory write done session=%s backend=%s ok=%s written=%s errors=%s',
+                        session_id,
+                        self._memory_backend_mode,
+                        bool((result or {}).get('ok', True)),
+                        (result or {}).get('written', 0),
+                        len((result or {}).get('errors', []) or []),
+                    )
+                except Exception as e:
+                    logger.exception('mem0 async write failed session=%s: %s', session_id, e)
+
+            threading.Thread(target=_run, daemon=True).start()
+        else:
+            try:
+                result = self._mem0.write_memory(session_id, user_text, assistant_text, context=context or {})
+                logger.info(
+                    'memory write done session=%s backend=%s ok=%s written=%s errors=%s',
+                    session_id,
+                    self._memory_backend_mode,
+                    bool((result or {}).get('ok', True)),
+                    (result or {}).get('written', 0),
+                    len((result or {}).get('errors', []) or []),
+                )
+            except Exception as e:
+                logger.exception('mem0 write failed session=%s: %s', session_id, e)
+
+    def _node_timed(self, name: str, fn, state: ChatState) -> ChatState:
+        """包装图节点：记录该节点 wall time（毫秒），经 operator.add 合并。"""
+        t0 = time.perf_counter()
+        out = fn(state)
+        chunk = timing_chunk(name, t0)
+        return {**_strip_node_timings(dict(out)), 'node_timings': chunk}
+
+    def _build_graph(self):
+        """编译 LangGraph，对齐用户提供的 Mermaid 目标流程图：支持 clarification 回路 (F-->D)、memory_retriever 独立节点、多输入汇聚到 llm决策中枢 (J)、MCP、response_generator 等。"""
+        workflow = StateGraph(ChatState)
+
+        # 核心节点映射 Mermaid
+        workflow.add_node('emotion', lambda s: self._node_timed('emotion', self._emotion_node, s))  # G
+        workflow.add_node('intent_slot', lambda s: self._node_timed('intent_slot', self._intent_slot_node, s))  # D
+        workflow.add_node('clarify', lambda s: self._node_timed('clarify', self._clarify_node, s))  # F (will support loop)
+        workflow.add_node('dialect_normalizer', lambda s: self._node_timed('dialect_normalizer', self._dialect_normalizer_node, s))  # C (stub for now)
+        workflow.add_node('memory_retriever', lambda s: self._node_timed('memory_retriever', self._memory_retriever_node, s))  # E
+        workflow.add_node('memory_writer', lambda s: self._node_timed('memory_writer', self._memory_writer_node, s))  # write memory
+        workflow.add_node('memory_cleanup', lambda s: self._node_timed('memory_cleanup', self._memory_cleanup_node, s))  # cleanup
+        workflow.add_node('units', lambda s: self._node_timed('units', self._units_node, s))  # I
+        workflow.add_node('mcp_content', lambda s: self._node_timed('mcp_content', self._mcp_content_node, s))  # N
+        workflow.add_node('llm_decision_hub', self._llm_decision_hub_node)  # J (renamed from respond, convergence point)
+        workflow.add_node('action', lambda s: self._node_timed('action', self._action_node, s))  # K
+        workflow.add_node('response_generator', lambda s: self._node_timed('response_generator', self._response_generator_node, s))  # O
+        workflow.add_node('high_risk_intervention', lambda s: self._node_timed('high_risk_intervention', self._high_risk_node, s))  # M
+
+        workflow.set_entry_point('dialect_normalizer')
+        workflow.add_edge('dialect_normalizer', 'emotion')
+        workflow.add_edge('emotion', 'intent_slot')
+
+        # Clarification回路 (F --> D)
+        workflow.add_conditional_edges(
+            'intent_slot',
+            self._route_after_slot,
+            {'clarify': 'clarify', 'continue': 'memory_retriever', 'terminate': END},
+        )
+        workflow.add_conditional_edges(
+            'clarify',
+            self._route_after_clarify,
+            {'wait_user': END, 'to_hub': 'memory_retriever'},
+        )
+
+        workflow.add_edge('memory_retriever', 'units')
+        workflow.add_edge('units', 'action')
+        workflow.add_edge('action', 'mcp_content')
+        workflow.add_edge('mcp_content', 'llm_decision_hub')
+
+        workflow.add_conditional_edges(
+            'llm_decision_hub',
+            self._route_high_risk,
+            {'high_risk': 'high_risk_intervention', 'normal': 'response_generator'},
+        )
+        workflow.add_edge('response_generator', 'memory_writer')
+        workflow.add_edge('high_risk_intervention', 'memory_writer')
+        workflow.add_edge('memory_writer', 'memory_cleanup')
+        workflow.add_edge('memory_cleanup', END)
+
+        # Stub for dialect (called in API or before graph)
+        # TODO: integrate dialect_normalizer as entry or after ASR in future
+
+        return workflow.compile()
+
+    def _emotion_node(self, state: ChatState) -> ChatState:
+        """写入 state['emotion']：优先使用语音 SenseVoice；纯文本走轻量规则兜底。"""
+        preset = (state.get('emotion_preset') or '').strip()
+        if preset in ('neutral', 'negative', 'positive', 'curious'):
+            state['emotion'] = preset
+        else:
+            state['emotion'] = _rule_emotion_from_text(state.get('user_text', ''))
+        return state
+
+    def _intent_slot_node(self, state: ChatState) -> ChatState:
+        """意图 + 槽位：首轮 DashScope 一次结构化；澄清轮 DashScope 槽位补全。"""
+        session_id = state.get('session_id', 'default')
+        text = state.get('user_text', '')
+        turn_id = self._session_turns.get(session_id, 0) + 1
+        self._session_turns[session_id] = turn_id
+        pending = self._pending_clarifications.get(session_id)
+
+        state['raw_text'] = text
+        state['pending_before'] = dict(pending or {})
+        state['llm_prompt_summary'] = build_prompt_summary(pending)
+        state['llm_raw_output'] = ''
+        state['intent_result_before_validation'] = {}
+        state['intent_result_after_validation'] = {}
+        state['schema_validation'] = {}
+        state['turn_id'] = turn_id
+        state['pending_clarification'] = {}
+        state['clarification_debug'] = {}
+        state['clarification_resolved'] = False
+        state['clarification_cancelled'] = False
+        state['clarification_switched_intent'] = False
+        state['terminal_response'] = ''
+        state['next_node'] = 'memory_retriever'
+        state['utterance_type'] = 'unknown'
+        state['should_write_memory'] = False
+        state['should_execute_action'] = False
+        state['requires_clarification'] = False
+        state['memory_candidates'] = []
+
+        extracted = None
+        try:
+            extracted = self._dashscope_intent_slots.extract(text, raw_user_text=text, pending_state=pending)
+        except TypeError:
+            extracted = self._dashscope_intent_slots.extract(text)
+        except Exception as exc:
+            logger.warning('intent_slot extractor failed session=%s err=%s', session_id, exc)
+            extracted = _dashscope_fallback_intent_slots(text)
+
+        result = coerce_intent_detection_result(extracted, text, pending_state=pending, source='dashscope')
+        state['llm_raw_output'] = str(result.raw_output or '')
+        state['intent_result_before_validation'] = dict(result.before_validation or {})
+        state['intent_result_after_validation'] = dict(result.after_validation or result.to_dict())
+        state['schema_validation'] = dict(result.schema_validation or {})
+        state['clarification_debug'] = dict(result.schema_validation or {})
+        if result.normalized_text:
+            state['normalized_text'] = result.normalized_text
+        state['utterance_type'] = str(result.utterance_type or 'unknown')
+        state['intent'] = canonicalize_intent(result.intent)
+        state['slots'] = dict(result.slots or {})
+        state['missing_slots'] = list(result.missing_slots or [])
+        state['memory_candidates'] = list(result.memory_candidates or [])
+        state['should_write_memory'] = bool(result.should_write_memory)
+        state['should_execute_action'] = bool(result.should_execute_action)
+        state['requires_clarification'] = bool(result.requires_clarification)
+        state['intent_strength'] = str(getattr(result, 'intent_strength', '') or ('strong' if state['should_execute_action'] else 'soft'))
+        state['is_action_request'] = bool(getattr(result, 'is_action_request', state['should_execute_action']))
+        state['memory_candidate'] = bool(getattr(result, 'memory_candidate', False))
+        state['clarification_question'] = str(result.clarification_question or '')
+        state['clarification_resolved'] = not bool(result.missing_slots)
+        state['clarification_cancelled'] = state['intent'] == 'cancel'
+        state['clarification_switched_intent'] = bool(
+            pending
+            and state['intent'] != canonicalize_intent(pending.get('intent'))
+            and state['utterance_type'] != 'answer'
+        )
+        state['response'] = state.get('response', '')
+        state['pending_clarification'] = {}
+
+        if state['intent'] == 'cancel':
+            self._pending_clarifications.pop(session_id, None)
+            self._session_turns.pop(session_id, None)
+            state['need_clarification'] = False
+            state['requires_clarification'] = False
+            state['missing_slots'] = []
+            state['should_execute_action'] = False
+            state['next_node'] = 'memory_retriever'
+            state['route'] = ['dialect_normalizer', 'intent_slot', 'memory_retriever', 'units', 'action_executor', 'mcp_content', 'llm_decision_hub', 'response_generator', 'memory_writer']
+            return state
+
+        if state['missing_slots'] and state['intent_strength'] == 'strong':
+            question = state['clarification_question'] or self._clarification.make_question(state['intent'], state['missing_slots'])
+            state['clarification_question'] = question
+            pending_state = _build_pending_clarification_state(
+                state['intent'],
+                state['slots'],
+                state['missing_slots'],
+                question,
+                turn_id,
+            )
+            self._pending_clarifications[session_id] = pending_state
+            state['pending_clarification'] = dict(pending_state)
+            state['next_node'] = 'clarify'
+            state['need_clarification'] = True
+            state['clarification_debug'] = {
+                **state['clarification_debug'],
+                'reason': 'missing_required_slots',
+                'intent': canonicalize_intent(state['intent']),
+                'missing_slots': list(state['missing_slots']),
+            }
+            state['route'] = ['dialect_normalizer', 'intent_slot', 'clarify']
+        else:
+            self._pending_clarifications.pop(session_id, None)
+            self._session_turns.pop(session_id, None)
+            state['next_node'] = 'memory_retriever'
+            state['need_clarification'] = False
+            state['requires_clarification'] = False
+            state['missing_slots'] = []
+            state['route'] = ['dialect_normalizer', 'intent_slot', 'memory_retriever', 'units', 'action_executor', 'mcp_content', 'llm_decision_hub', 'response_generator', 'memory_writer']
+        state['clarification_cancelled'] = False
+        state['requires_clarification'] = bool(state['missing_slots'])
+        return state
+
+    def _route_after_slot(self, state: ChatState) -> str:
+        """Updated to support target Mermaid: after intent_slot, go to clarify or memory_retriever (for convergence to llm决策中枢)."""
+        if state.get('terminal_response'):
+            return 'terminate'
+        if state.get('need_clarification', False):
+            return 'clarify'
+        return 'continue'  # maps to memory_retriever in new graph
+
+    def _route_after_clarify(self, state: ChatState) -> str:
+        """End this turn after asking for missing info; the next user reply re-enters intent_slot."""
+        if state.get('need_clarification', False):
+            return 'wait_user'
+        return 'to_hub'
+
+    def _route_high_risk(self, state: ChatState) -> str:
+        """Route from llm决策中枢: high risk to M, else normal to response_generator."""
+        if state.get('high_risk_intervention', False) or state.get('risk_level') == 'high':
+            return 'high_risk'
+        return 'normal'
+
+    def _clarify_node(self, state: ChatState) -> ChatState:
+        """澄清分支 (F)：支持回路。如果仍缺失槽位，设置 flag 回 D；否则准备进入 llm决策中枢。"""
+        q = state.get('clarification_question', '').strip()
+        state['response'] = q or '为了更准确地帮你，我需要补充一点信息。'
+        state['next_node'] = 'END'
+        # For loop support in Mermaid (F --> D)
+        if state.get('missing_slots'):
+            state['need_clarification'] = True
+        else:
+            state['need_clarification'] = False
+        return state
+
+    def _dialect_normalizer_node(self, state: ChatState) -> ChatState:
+        """C: 方言归一化 + 口语修正 (called from API or as node)."""
+        text = state.get('user_text', '')
+        state['normalized_text'] = normalize_asr_text(text)
+        return state
+
+    def _memory_retriever_node(self, state: ChatState) -> ChatState:
+        """E: 独立 memory_retriever 节点，供 llm决策中枢汇聚。"""
+        session_id = state['session_id']
+        query = state.get('normalized_text') or state.get('user_text', '')
+        short_memory = self._session_memory.get(session_id, [])
+        logger.info(
+            'memory retrieve request session=%s backend=%s query=%s short_term=%s',
+            session_id,
+            self._memory_backend_mode,
+            str(query or '')[:300],
+            len(short_memory),
+        )
+        if hasattr(self._mem0, 'search_memory'):
+            long_term = self._normalize_memory_hits(
+                self._mem0.search_memory(query, limit=self._memory_top_k, user_id=session_id)
+            )
+        else:
+            long_term = self._normalize_memory_hits(self._mem0.retrieve_memory(session_id, query, top_k=self._memory_top_k))
+        memory_context = []
+        conflicts = []
+        for item in long_term:
+            metadata = dict(item.get('metadata') or {})
+            context_item = {
+                'memory_id': str(item.get('memory_id') or item.get('id') or ''),
+                'memory_text': str(item.get('content') or ''),
+                'text': str(item.get('content') or ''),
+                'type': str(item.get('memory_type') or metadata.get('memory_type') or 'other'),
+                'score': float(item.get('score') or 0.0),
+                'metadata': metadata,
+                'created_at': str(item.get('created_at') or ''),
+                'updated_at': str(item.get('updated_at') or ''),
+                'conflict': bool(item.get('conflict') or metadata.get('conflict')),
+            }
+            memory_context.append(context_item)
+            if context_item['conflict']:
+                conflicts.append(context_item)
+        short_term = list(short_memory[-6:])
+        summary_bits = [item['content'] for item in long_term[:3] if item.get('content')]
+        if conflicts:
+            summary_bits.insert(0, f"检测到{len(conflicts)}条可能冲突记忆。")
+        if short_term:
+            summary_bits.append(f"最近对话共有{len(short_term)}条短期记忆。")
+        summary = '；'.join(summary_bits) if summary_bits else '暂无长期记忆命中。'
+        memory_retrieved = {
+            'long_term': long_term,
+            'short_term': short_term,
+            'memory_context': memory_context,
+            'conflicts': conflicts,
+            'summary': summary,
+        }
+        state['memory_retrieved'] = memory_retrieved
+        state['memory_context'] = memory_context
+        state['memory_conflicts'] = conflicts
+        state['memory'] = self._flatten_memory_text(memory_retrieved)
+        write_memory_retrieval_log(
+            session_id,
+            'memory_retriever',
+            query,
+            [item.get('memory_text') or item.get('content') or '' for item in memory_context],
+            short_term,
+        )
+        logger.info(
+            'memory retrieve done session=%s backend=%s long_term=%s summary=%s memory_retrieved=%s',
+            session_id,
+            self._memory_backend_mode,
+            len(long_term),
+            summary,
+            json.dumps(memory_retrieved, ensure_ascii=False),
+        )
+        return state
+
+    def _memory_writer_node(self, state: ChatState) -> ChatState:
+        """显式长期记忆写入节点：只在最终回复生成后写入候选记忆，不再生成最终回复。"""
+        session_id = state['session_id']
+        user_text = state.get('user_text', '')
+        short_memory = self._session_memory.setdefault(session_id, [])
+        if 'memory_writer' not in list(state.get('route') or []):
+            state['route'] = list(state.get('route') or []) + ['memory_writer']
+        candidates = list(state.get('memory_candidates') or [])
+        logger.info(
+            'memory writer session=%s backend=%s user_text=%s memory_candidates=%s',
+            session_id,
+            self._memory_backend_mode,
+            str(user_text or '')[:300],
+            json.dumps(candidates, ensure_ascii=False),
+        )
+        assistant_text = state.get('response', '') or state.get('response_draft', '')
+        if not assistant_text:
+            assistant_text = '我听到了。'
+            state['response'] = assistant_text
+        state['clarification_question'] = ''
+        state['need_clarification'] = False
+        state['pending_clarification'] = {}
+        should_write = bool(state.get('should_write_memory') or candidates or state.get('memory_candidate'))
+        if state.get('intent') == 'memory_query':
+            should_write = False
+        try:
+            if user_text and assistant_text and not state.get('memory_written'):
+                self._append_short_memory(session_id, short_memory, user_text, assistant_text)
+                if should_write:
+                    self._write_memory_maybe_async(
+                        session_id,
+                        user_text,
+                        assistant_text,
+                        context={
+                            'intent': state.get('intent', ''),
+                            'memory_candidate': bool(state.get('memory_candidate')),
+                            'memory_candidates': candidates,
+                            'created_from': 'original_user_text',
+                        },
+                    )
+                state['memory_written'] = True
+        except Exception as exc:
+            logger.exception('memory writer failed session=%s err=%s', session_id, exc)
+        return state
+
+    def _memory_cleanup_node(self, state: ChatState) -> ChatState:
+        """Conservative automatic cleanup after memory_writer."""
+        session_id = state.get('session_id', 'default')
+        if 'memory_cleanup' not in list(state.get('route') or []):
+            state['route'] = list(state.get('route') or []) + ['memory_cleanup']
+        if not MEMORY_CLEANUP_ENABLED:
+            state['memory_cleanup'] = {
+                'ok': True,
+                'enabled': False,
+                'mode': 'disabled',
+                'scanned': 0,
+                'candidate_count': 0,
+                'deleted': 0,
+                'deleted_items': [],
+                'errors': [],
+            }
+            return state
+        state['memory_cleanup'] = self.cleanup_long_term_memories(session_id, dry_run=False)
+        return state
+
+    def _mcp_content_node(self, state: ChatState) -> ChatState:
+        """N: MCP内容服务：根据 action/intent 构建 Tavily 搜索请求，并把结果汇入 llm 决策中枢。"""
+        request = self._build_mcp_content_request(state)
+        state['mcp_request'] = request
+        state['mcp_search_query'] = request.get('query', '')
+        state['mcp_tool_name'] = request.get('tool_name', '')
+        state['mcp_result'] = {}
+        if not request.get('should_call'):
+            state['mcp_context'] = ''
+            logger.info(
+                'mcp content skipped session=%s reason=%s intent=%s action_type=%s',
+                state.get('session_id'),
+                request.get('reason', ''),
+                state.get('intent'),
+                (state.get('action_plan') or {}).get('action_type'),
+            )
+            return state
+
+        query = str(request.get('query') or '').strip()
+        if not MCP_CONTENT_SEARCH_ENABLED:
+            result = {
+                'ok': False,
+                'provider': 'tavily',
+                'query': query,
+                'answer': '',
+                'results': [],
+                'error': 'MCP_CONTENT_SEARCH_ENABLED disabled',
+            }
+        else:
+            result = tavily_search(
+                query,
+                state.get('session_id', ''),
+                state.get('user_text', ''),
+                max_results=int(request.get('max_results') or TAVILY_MAX_RESULTS),
+            )
+        context = build_search_context_from_tavily(result)
+        structured = {
+            'ok': bool(result.get('ok') or result.get('results') or result.get('answer')),
+            'provider': result.get('provider') or 'tavily',
+            'tool_name': request.get('tool_name') or 'content.search',
+            'query': query,
+            'answer': str(result.get('answer') or ''),
+            'results': _tavily_result_items(result, limit=int(request.get('max_results') or TAVILY_MAX_RESULTS)),
+            'error': result.get('error'),
+            'http_status': result.get('http_status'),
+            'elapsed_ms': result.get('elapsed_ms', 0),
+            'request': request,
+        }
+        state['mcp_result'] = structured
+        state['mcp_context'] = context
+        logger.info(
+            'mcp content tavily session=%s tool=%s query=%s ok=%s hits=%s error=%s',
+            state.get('session_id'),
+            structured['tool_name'],
+            query[:300],
+            structured['ok'],
+            len(structured['results']),
+            structured.get('error') or '',
+        )
+        return state
+
+    def _build_mcp_content_request(self, state: ChatState) -> Dict[str, Any]:
+        intent = canonicalize_intent(state.get('intent'))
+        action_type = str((state.get('action_plan') or {}).get('action_type') or '')
+        slots = state.get('slots', {}) or {}
+        user_text = state.get('user_text', '')
+        normalized = state.get('normalized_text') or user_text
+        query = normalized
+        tool_name = 'content.search'
+        max_results = TAVILY_MAX_RESULTS
+
+        if intent == 'weather_query':
+            city = str(slots.get('city') or slots.get('location') or self._default_city or '').strip()
+            date = str(slots.get('date') or '').strip()
+            date_text = {'today': '今天', 'tomorrow': '明天'}.get(date, date or '今天')
+            query = f"{city}{date_text}天气预报"
+            tool_name = 'content.weather.search'
+        elif intent == 'content_request':
+            content_type = str(slots.get('content_type') or '').strip()
+            topic = str(slots.get('topic') or '').strip()
+            mood = str(slots.get('mood') or '').strip()
+            if content_type == 'news':
+                query = f"{topic or normalized} 最新新闻"
+                tool_name = 'content.news.search'
+                max_results = max(3, TAVILY_MAX_RESULTS)
+            elif content_type == 'story':
+                query = f"{topic or mood or '适合老年人听'} 故事 素材"
+                tool_name = 'content.story.search'
+            elif content_type == 'music':
+                query = f"{mood or topic or '舒缓'} 音乐 推荐"
+                tool_name = 'content.music.search'
+            elif content_type == 'joke':
+                query = f"{topic or '适合老年人的'} 笑话"
+                tool_name = 'content.joke.search'
+            else:
+                query = ' '.join(str(v) for v in [content_type, topic, mood] if v).strip() or normalized
+        elif intent == 'health_consult':
+            symptom = str(slots.get('symptom') or '').strip()
+            query = f"{symptom or normalized} 权威健康科普 注意事项"
+            tool_name = 'content.health.search'
+
+        should_call = bool(
+            action_type == 'mcp_content_service'
+            or intent in {'weather_query', 'content_request', 'health_consult'}
+            or should_search(query)
+        )
+        reason = 'content_service_required' if should_call else 'not_content_search_turn'
+        return {
+            'should_call': should_call,
+            'reason': reason,
+            'provider': 'tavily',
+            'tool_name': tool_name,
+            'query': query,
+            'max_results': max_results,
+            'intent': intent,
+            'action_type': action_type,
+            'slots': dict(slots),
+        }
+
+    def _llm_decision_hub_node(self, state: ChatState) -> ChatState:
+        """J: llm决策中枢 - 融合 memory, 情绪, Units, MCP, action_result 等 (重构自旧 respond)。"""
+        # For now, delegate to old prepare + respond logic; will be fully split in next todo
+        prep = self._respond_prepare_before_llm(state)
+        if prep[0] == 'memory':
+            return {**_strip_node_timings(dict(state)), 'node_timings': prep[1]}
+        _, info = prep
+        t0 = time.perf_counter()
+        answer, llm_meta = call_llm_with_retry(info['prompt'])
+        llm_chunk = timing_chunk('respond.llm', t0)  # keep for timing compatibility
+        return self._respond_finalize_after_llm(state, info, answer, llm_meta, llm_chunk)
+
+    def _response_generator_node(self, state: ChatState) -> ChatState:
+        """O: 回复生成 (当前与 llm 合并，未来可分离 post-processing)。"""
+        # For now, response is already in state from hub; add draft if needed
+        if not state.get('response'):
+            state['response'] = state.get('response_draft', '已收到您的请求。')
+        return state
+
+    def _high_risk_node(self, state: ChatState) -> ChatState:
+        """M: 高风险干预 (通知家属/护理中心)。"""
+        state['high_risk_intervention'] = True
+        if state.get('response'):
+            state['response'] += '\n\n【系统高风险干预】已通知护理中心，请保持冷静。'
+        return state
+
+    def _resolve_city_from_followup(self, session_id: str, text: str) -> str:
+        t = (text or '').strip()
+        if not t:
+            return ''
+        deictic_words = ['我所在地', '我这里', '这边', '本地', '当地', '我这']
+        if any(w in t for w in deictic_words):
+            city = self._extract_city_from_recent_memory(session_id)
+            return city or self._default_city
+        return ''
+
+    def _extract_city_from_recent_memory(self, session_id: str) -> str:
+        memories = self._normalize_memory_hits(self._mem0.retrieve_memory(session_id, '我住在', top_k=12))
+        write_memory_retrieval_log(
+            session_id,
+            'city_slot_hint',
+            '我住在',
+            [item.get('content', '') for item in memories],
+        )
+        for item in memories:
+            line = str(item.get('content') or '')
+            for pattern in [r'我住在([A-Za-z\u4e00-\u9fff]{2,12})', r'长期记忆:\s*我住在([A-Za-z\u4e00-\u9fff]{2,12})']:
+                m = re.search(pattern, line)
+                if m:
+                    city = m.group(1).strip()
+                    if city:
+                        return city
+
+        # 回退：扫描近期用户原文（由本地/官方后端各自提供）。
+        for user_text in reversed(self._mem0.get_recent_user_texts(session_id, limit=16)):
+            m = re.search(r'我住在([A-Za-z\u4e00-\u9fff]{2,12})', user_text)
+            if m:
+                city = m.group(1).strip()
+                if city:
+                    return city
+        return ''
+
+    def _units_node(self, state: ChatState) -> ChatState:
+        """Units 异常检测节点：写入风险等级与异常列表。"""
+        units = state.get('units', {}) or {}
+        detected = self._units_detector.detect(units)
+        state['units_alerts'] = detected.get('alerts', [])
+        detected_risk = detected.get('risk_level', 'low')
+        if canonicalize_intent(state.get('intent')) == 'health_emergency' or state.get('risk_level') == 'high':
+            state['risk_level'] = 'high'
+        else:
+            state['risk_level'] = detected_risk
+        return state
+
+    def _respond_prepare_before_llm(
+        self, state: ChatState
+    ) -> tuple[str, List[Dict[str, Any]]] | tuple[str, Dict[str, Any]]:
+        """返回 ('memory', timings) 或 ('llm', info)；在后者下 state 已写入 memory，尚未写 response。"""
+        session_id = state['session_id']
+        short_memory = self._session_memory.setdefault(session_id, [])
+
+        user_text = state['user_text']
+        intent = state.get('intent', 'chat')
+        slots = state.get('slots', {})
+        effective_user_text = user_text
+        if intent == 'weather_query' and slots.get('city') and not any(k in user_text for k in ['天气', '气温', '温度']):
+            effective_user_text = f"{slots.get('city')}今天天气怎么样"
+
+        timing_parts: List[Dict[str, Any]] = []
+
+        t_par = time.perf_counter()
+        with concurrent.futures.ThreadPoolExecutor(max_workers=2) as pool:
+            fut_mem = pool.submit(
+                self._compose_memory_window,
+                session_id,
+                effective_user_text,
+                short_memory,
+                trace_phase='respond_parallel',
+            )
+            fut_pref = pool.submit(self._answer_from_memory_if_possible, session_id, user_text)
+            mem_win = fut_mem.result()
+            memory_answer = fut_pref.result()
+        timing_parts.extend(timing_chunk('respond.parallel_prefetch', t_par))
+        state['memory'] = mem_win
+
+        if memory_answer:
+            state['search_context'] = ''
+            state['response'] = memory_answer
+            t0 = time.perf_counter()
+            self._append_short_memory(session_id, short_memory, user_text, memory_answer)
+            if state.get('should_write_memory') or state.get('memory_candidate'):
+                self._write_memory_maybe_async(session_id, effective_user_text, memory_answer)
+            state['memory_written'] = True
+            timing_parts.extend(timing_chunk('respond.persist_shortcut', t0))
+            return 'memory', timing_parts
+
+        search_attempted = should_search(effective_user_text)
+        search_context = ''
+        tavily_data: Dict[str, Any] = {}
+
+        clock = format_clock_context()
+        if search_attempted:
+            t0 = time.perf_counter()
+            tavily_query = f"{effective_user_text}\n（时间上下文：{clock}）"
+            tavily_data = tavily_search(tavily_query, session_id=session_id, user_text=effective_user_text)
+            search_context = build_search_context_from_tavily(tavily_data)
+            if not search_context:
+                err = tavily_data.get('error') or 'no snippets'
+                search_context = f'联网检索(Tavily)未得到有效摘要或结果。原因: {err}'
+            timing_parts.extend(timing_chunk('respond.tavily', t0))
+
+        prompt = self._build_prompt(state, clock, search_context, user_text, effective_user_text)
+        info: Dict[str, Any] = {
+            'prompt': prompt,
+            'search_attempted': search_attempted,
+            'tavily_data': tavily_data,
+            'clock': clock,
+            'effective_user_text': effective_user_text,
+            'user_text': user_text,
+            'timing_parts': timing_parts,
+            'search_context': search_context,
+        }
+        return 'llm', info
+
+    def _respond_finalize_after_llm(
+        self,
+        state: ChatState,
+        info: Dict[str, Any],
+        answer: str,
+        llm_meta: str,
+        llm_timing_parts: List[Dict[str, Any]],
+    ) -> ChatState:
+        """检索审计、写回 state、短期记忆与 mem0。"""
+        session_id = state['session_id']
+        user_text = info['user_text']
+        effective_user_text = info['effective_user_text']
+        short_memory = self._session_memory.setdefault(session_id, [])
+        search_attempted = info['search_attempted']
+        tavily_data = info['tavily_data']
+        prompt = info['prompt']
+        search_context = info['search_context']
+        timing_parts = list(info['timing_parts']) + list(llm_timing_parts)
+
+        if search_attempted:
+            prompt_snip = prompt[:6000] + ('\n...[prompt truncated]' if len(prompt) > 6000 else '')
+            write_search_trace(
+                f"[session] {session_id}\n[user] {user_text}\n"
+                f"[effective_user] {effective_user_text}\n"
+                f"[LLM] {llm_meta}\n"
+                f"[LLM PROMPT]\n{prompt_snip}\n"
+                f"[LLM RESPONSE]\n{answer[:4000]}{'...[truncated]' if len(answer)>4000 else ''}\n"
+            )
+
+        state['search_context'] = search_context
+        state['response'] = answer
+        logger.info(
+            'chat done session=%s emotion=%s search_attempted=%s tavily_hits=%s',
+            session_id,
+            state['emotion'],
+            search_attempted,
+            len(tavily_data.get('results') or []),
+        )
+        return {**_strip_node_timings(dict(state)), 'node_timings': timing_parts}
+
+    def _respond_node(self, state: ChatState) -> ChatState:
+        """可选 Tavily、组装 prompt、调用 LLM、写检索审计日志、更新 memory 与 response。"""
+        prep = self._respond_prepare_before_llm(state)
+        if prep[0] == 'memory':
+            return {**_strip_node_timings(dict(state)), 'node_timings': prep[1]}
+        _, info = prep
+        t0 = time.perf_counter()
+        answer, llm_meta = call_llm_with_retry(info['prompt'])
+        llm_chunk = timing_chunk('respond.llm', t0)
+        return self._respond_finalize_after_llm(state, info, answer, llm_meta, llm_chunk)
+
+    def _compose_memory_window(
+        self,
+        session_id: str,
+        query_text: str,
+        short_memory: List[str],
+        *,
+        trace_phase: str = 'compose',
+    ) -> List[str]:
+        """组合长期记忆 + 短期记忆窗口，统一长度限制。"""
+        long_memory = self._flatten_memory_text(self._mem0.retrieve_memory(session_id, query_text, top_k=self._memory_top_k))
+        recent_memory = short_memory[-4:]
+        merged = (long_memory + recent_memory)[-6:]
+        write_memory_retrieval_log(session_id, trace_phase, query_text, long_memory, merged)
+        return merged
+
+    def _append_short_memory(self, session_id: str, short_memory: List[str], user_text: str, assistant_text: str) -> None:
+        """统一维护会话短期记忆，避免重复代码。"""
+        short_memory.extend([f"用户: {user_text}", f"助手: {assistant_text}"])
+        self._session_memory[session_id] = short_memory[-20:]
+
+    @staticmethod
+    def _emotion_support_instructions(emotion: str) -> str:
+        """按粗粒度情绪给出「有温度」的回复风格约束（不显式输出情绪名）。"""
+        if emotion == 'negative':
+            return (
+                '用户语气可能偏低落或不适。请先简短共情（不必复述对方原话），避免说教、指责或轻描淡写；'
+                '语气柔和、句子偏短；可给出一两条力所能及的小建议；不要用「你应该开心」类否定感受的表述。'
+            )
+        if emotion == 'positive':
+            return '用户语气较积极。可自然呼应这份积极，保持亲切，但不要夸张奉承。'
+        if emotion == 'curious':
+            return '用户像在提问或探索。先直接回应问题核心，再视需要补充一两句引导。'
+        return '保持耐心、尊重，用语简单清楚。'
+
+    def _build_prompt(
+        self,
+        state: ChatState,
+        clock: str,
+        search_context: str,
+        user_text: str,
+        effective_user_text: str,
+    ) -> str:
+        """Updated to truly fuse all upstream per target Mermaid: normalized_text (C), memory_retrieved (E), mcp_context (N), units, emotion (G), action_result (L), high_risk (M). llm决策中枢 now has complete context."""
+        emo = state.get('emotion', 'neutral')
+        style = self._emotion_support_instructions(emo)
+        normalized = state.get('normalized_text', user_text)
+        memory_payload = state.get('memory_retrieved') or state.get('memory', [])
+        if isinstance(memory_payload, dict):
+            memory_bits: List[str] = []
+            context_rows = memory_payload.get('memory_context') or memory_payload.get('long_term', []) or []
+            for item in context_rows:
+                if isinstance(item, dict):
+                    content = str(item.get('memory_text') or item.get('content') or item.get('text') or '').strip()
+                    if content:
+                        marker = " 冲突待确认" if item.get('conflict') or (item.get('metadata') or {}).get('conflict') else ""
+                        memory_bits.append(f"[{item.get('type') or item.get('memory_type') or 'other'} score={item.get('score', 0)}{marker}] {content}")
+            for item in memory_payload.get('short_term', []) or []:
+                text = str(item).strip()
+                if text:
+                    memory_bits.append(text)
+            summary = str(memory_payload.get('summary') or '').strip()
+            if summary:
+                memory_bits.append(f"摘要: {summary}")
+        else:
+            memory_bits = self._flatten_memory_text(memory_payload)
+        memory_str = ' | '.join(memory_bits[:6]) if memory_bits else '无'
+        logger.info(
+            'response generator read memory_retrieved session=%s memory_str=%s',
+            state.get('session_id'),
+            memory_str,
+        )
+        mcp_str = state.get('mcp_context', search_context) or '无'
+        return (
+            f"当前系统时间：{clock}\n"
+            '你是一个面向老年用户的耐心、共情助手（四川方言用户）。\n'
+            '请给出简洁、温和、可执行的建议，优先使用 normalized_text 和检索/MCP 结果。\n'
+            '融合所有上游：memory_retriever、情绪识别、Units异常、action_result、MCP内容服务。\n'
+            '若有高风险，优先干预文案。\n'
+            f"方言归一化后文本 (C): {normalized}\n"
+            f"用户情绪(内部参考，不要直接说出): {emo}\n"
+            f"回复风格与情感支持: {style}\n"
+            f"当前意图: {state.get('intent', 'chat')}\n"
+            f"已提取槽位: {json.dumps(state.get('slots', {}), ensure_ascii=False)}\n"
+            f"Units风险等级: {state.get('risk_level', 'low')}，异常: {', '.join(state.get('units_alerts', []) or ['无'])}\n"
+            f"记忆检索 (E): {memory_str or '无'}\n"
+            f"MCP/检索参考 (N): {mcp_str}\n"
+            f"Action result (L): {state.get('action_result', '无')}\n"
+            f"用户原始输入: {user_text}\n"
+            f"系统补全任务: {effective_user_text}\n"
+            f"回复长度控制：默认用 {LLM_RESPONSE_MAX_SENTENCES} 句以内、约 {LLM_RESPONSE_MAX_CHARS} 个中文字符以内；"
+            '语音播报优先，避免长篇解释。除非用户明确要求详细步骤、长故事或完整清单，否则不要展开。\n'
+            '记忆使用规则：只能使用记忆检索中明确存在的信息；记忆为空时自然说明目前还没记住这方面信息；'
+            '若记忆标记冲突，需请用户确认，不要输出互相矛盾的结论；健康状态记忆只用于关怀提醒，不能作医疗诊断。\n'
+            '请直接回复用户；体现关心；如果高风险，在回复中包含干预说明。不要输出标签。'
+        )
+
+    def _answer_from_memory_if_possible(self, session_id: str, user_text: str) -> str:
+        t = (user_text or '').strip()
+        if not t:
+            return ''
+        identity_ask = any(
+            k in t
+            for k in [
+                '你知道我是谁',
+                '我是谁',
+                '我叫什么',
+                '你记得我叫什么',
+                '你还记得我叫什么',
+                '你记得我的名字',
+            ]
+        )
+        if identity_ask:
+            if hasattr(self._mem0, 'search_memory'):
+                memories = self._normalize_memory_hits(self._mem0.search_memory('姓名 名字 我是谁', limit=8, user_id=session_id))
+            else:
+                memories = self._normalize_memory_hits(self._mem0.retrieve_memory(session_id, '姓名 名字 我是谁', top_k=8))
+            for item in memories:
+                line = str(item.get('content') or '').strip()
+                if any(mark in line for mark in ('什么', '吗', '呢', '?', '？')):
+                    continue
+                match = re.search(r'用户(?:姓名是|叫)([A-Za-z\u4e00-\u9fff]{1,12})', line)
+                if match:
+                    return f"我记得，你是{match.group(1)}。"
+            return '我现在还没有记住你的名字，你可以再告诉我一次，我会记下来。'
+        ask_like = any(
+            k in t
+            for k in [
+                '我喜欢什么',
+                '我最喜欢什么',
+                '我的喜好',
+                '我喜欢吃什么',
+                '我喜欢什么类型的音乐',
+                '我喜欢什么音乐',
+                '我平时喜欢什么',
+                '我比较喜欢什么',
+                '你知道我喜欢什么',
+                '你还记得我的爱好',
+                '你记得我的爱好',
+                '我之前说过我喜欢什么',
+                '你知道我平时喜欢干嘛',
+            ]
+        )
+        if not ask_like:
+            return ''
+
+        if hasattr(self._mem0, 'search_memory'):
+            memories = self._normalize_memory_hits(self._mem0.search_memory('喜欢 讨厌 不喜欢 音乐 偏好', limit=12, user_id=session_id))
+        else:
+            memories = self._normalize_memory_hits(self._mem0.retrieve_memory(session_id, '喜欢 讨厌 不喜欢 音乐 偏好', top_k=12))
+        write_memory_retrieval_log(
+            session_id,
+            'preference_shortcut',
+            '喜欢 讨厌 不喜欢 音乐 偏好',
+            [item.get('content', '') for item in memories],
+        )
+        likes: List[str] = []
+        dislikes: List[str] = []
+
+        def _clean_preference_value(value: str) -> str:
+            cleaned = str(value or '').replace('的水果是', '').replace('是', '').strip()
+            cleaned = re.sub(r'^(?:吃|喝)(?=[A-Za-z\u4e00-\u9fff0-9])', '', cleaned)
+            cleaned = cleaned.strip(' ，。；,.!?！？\n')
+            if cleaned in {'', '什么', '啥', '哪些', '什么东西'}:
+                return ''
+            return cleaned
+
+        def _preference_object(value: str) -> str:
+            raw = str(value or '').strip()
+            raw = re.sub(r'^(?:听|吃|喝|看|用|玩)', '', raw)
+            return raw.strip() or str(value or '').strip()
+
+        for item in memories:
+            memory_type = str(item.get('memory_type') or '').strip()
+            if memory_type and memory_type != 'preference':
+                continue
+            line = str(item.get('content') or '')
+            txt = line.replace('长期记忆:', '').replace('对话记忆:', '').strip()
+            if any(mark in txt for mark in ('什么', '吗', '呢', '?', '？')):
+                continue
+            m_like = re.search(r'^(?:用户|我)(?:最|平时|比较|很|挺|蛮|特别)?喜欢([^，。；,.!?！？\n]{1,30})$', txt)
+            if m_like:
+                v = _clean_preference_value(m_like.group(1))
+                if v and v not in likes:
+                    likes.append(v)
+            m_dislike = re.search(r'^(?:用户|我)(?:不太|不|很不|特别不)喜欢([^，。；,.!?！？\n]{1,30})$', txt)
+            if not m_dislike:
+                m_dislike = re.search(r'^(?:用户|我)(?:讨厌|很讨厌|特别讨厌)(?:吃|听|看|用|玩|喝)?([^，。；,.!?！？\n]{1,30})$', txt)
+            if m_dislike:
+                v = _clean_preference_value(m_dislike.group(1))
+                if v and v not in dislikes:
+                    dislikes.append(v)
+
+        conflicts = sorted({_preference_object(v) for v in likes} & {_preference_object(v) for v in dislikes})
+        if conflicts:
+            subject = conflicts[0]
+            return f"我这里的记录有点冲突，我记得你提到过{subject}，但不确定是否准确，你可以再告诉我一次。"
+        if not likes and not dislikes:
+            return '我现在还没有记住你的具体爱好，你可以告诉我，我会记下来。'
+
+        if likes:
+            if len(likes) == 1:
+                return f"我记得你喜欢{likes[0]}。"
+            if len(likes) == 2:
+                return f"我记得你喜欢{likes[0]}，也喜欢{likes[1]}。"
+            return f"我记得你平时喜欢{'、'.join(likes[:-1])}，也喜欢{likes[-1]}。"
+        if len(dislikes) == 1:
+            return f"我记得你不喜欢{dislikes[0]}。"
+        return f"我记得你不喜欢{'、'.join(dislikes)}。"
+
+    def _action_node(self, state: ChatState) -> ChatState:
+        """动作执行节点：普通动作 / 高风险干预。"""
+        plan = self._action_executor.execute(state)
+        state['action_plan'] = plan
+        state['action_result'] = plan.get('result', '')
+
+        if plan.get('action_type') == 'high_risk_intervention':
+            state['response'] = (
+                f"{state.get('response', '')}\n\n"
+                f"【系统干预】{plan.get('result', '')}"
+            ).strip()
+        logger.info(
+            'action done session=%s action_type=%s severity=%s risk_level=%s',
+            state.get('session_id'),
+            plan.get('action_type'),
+            plan.get('severity'),
+            state.get('risk_level'),
+        )
+        return state
+
+    def _init_run_state(self, session_id: str, user_text: str, units: Optional[Dict[str, Any]]) -> ChatState:
+        return {
+            'session_id': session_id,
+            'user_text': user_text,
+            'raw_text': user_text,
+            'normalized_text': user_text,
+            'emotion_preset': '',
+            'emotion': 'neutral',
+            'intent': 'chat',
+            'slots': {},
+            'missing_slots': [],
+            'need_clarification': False,
+            'clarification_question': '',
+            'pending_clarification': {},
+            'clarification_debug': {},
+            'clarification_resolved': False,
+            'clarification_cancelled': False,
+            'clarification_switched_intent': False,
+            'terminal_response': '',
+            'utterance_type': 'unknown',
+            'should_write_memory': False,
+            'should_execute_action': False,
+            'intent_strength': 'soft',
+            'is_action_request': False,
+            'memory_candidate': False,
+            'memory_written': False,
+            'requires_clarification': False,
+            'memory_candidates': [],
+            'pending_before': {},
+            'llm_prompt_summary': '',
+            'llm_raw_output': '',
+            'intent_result_before_validation': {},
+            'intent_result_after_validation': {},
+            'schema_validation': {},
+            'route': [],
+            'turn_id': 0,
+            'next_node': 'memory_retriever',
+            'units': units or {},
+            'units_alerts': [],
+            'risk_level': 'low',
+            'action_plan': {},
+            'action_result': '',
+            'memory_retrieved': {},
+            'memory_context': [],
+            'memory_conflicts': [],
+            'memory_cleanup': {},
+            'mcp_context': '',
+            'mcp_request': {},
+            'mcp_result': {},
+            'mcp_search_query': '',
+            'mcp_tool_name': '',
+            'high_risk_intervention': False,
+            'response_draft': '',
+            'memory': [],
+            'search_context': '',
+            'response': '',
+            'digital_human': {},
+            'digital_human_video_url': '',
+            'tts_text': '',
+            'tts_mode': 'preset',
+            'tts_voice_clone': {},
+            'tts_segments': [],
+            'tts_audio_url': '',
+            'tts_audio_urls': [],
+            'voice_output': '',
+            'node_timings': [],
+        }
+
+    def _stream_response_payload(
+        self, session_id: str, user_text: str, state: ChatState, pipeline_wall_ms: float
+    ) -> dict:
+        """与 run() 返回字段对齐（供流式 done 事件）；node_timings 由 _stream_emit_done 覆盖。"""
+        return {
+            'session_id': session_id,
+            'user_text': user_text,
+            'response': state.get('response', ''),
+            'tts_audio_url': state.get('tts_audio_url', ''),
+            'tts_audio_urls': state.get('tts_audio_urls', []),
+            'tts_text': state.get('tts_text', ''),
+            'tts_mode': state.get('tts_mode', 'preset'),
+            'tts_segments': state.get('tts_segments', []),
+            'voice_output': state.get('voice_output', ''),
+            'digital_human': state.get('digital_human', {}),
+            'digital_human_video_url': state.get('digital_human_video_url', ''),
+            'risk_level': state.get('risk_level', 'low'),
+            'emotion': state.get('emotion', 'neutral'),
+            'intent': state.get('intent', 'chat'),
+            'slots': state.get('slots', {}),
+            'missing_slots': state.get('missing_slots', []),
+            'units_alerts': state.get('units_alerts', []),
+            'action_result': state.get('action_result', ''),
+            'action_plan': state.get('action_plan', {}),
+            'mcp_context': state.get('mcp_context', ''),
+            'mcp_request': state.get('mcp_request', {}),
+            'mcp_result': state.get('mcp_result', {}),
+            'mcp_search_query': state.get('mcp_search_query', ''),
+            'mcp_tool_name': state.get('mcp_tool_name', ''),
+            'memory_retrieved': state.get('memory_retrieved', {}),
+            'memory_context': state.get('memory_context', []),
+            'memory_conflicts': state.get('memory_conflicts', []),
+            'memory_cleanup': state.get('memory_cleanup', {}),
+            'memory_cleanup_status': state.get('memory_cleanup', {}),
+            'pending_clarification': state.get('pending_clarification', {}),
+            'utterance_type': state.get('utterance_type', 'unknown'),
+            'should_write_memory': state.get('should_write_memory', False),
+            'should_execute_action': state.get('should_execute_action', False),
+            'intent_strength': state.get('intent_strength', 'soft'),
+            'is_action_request': state.get('is_action_request', False),
+            'memory_candidate': state.get('memory_candidate', False),
+            'requires_clarification': state.get('requires_clarification', False),
+            'memory_candidates': state.get('memory_candidates', []),
+            'raw_text': state.get('raw_text', user_text),
+            'pending_before': state.get('pending_before', {}),
+            'llm_prompt_summary': state.get('llm_prompt_summary', ''),
+            'llm_raw_output': state.get('llm_raw_output', ''),
+            'intent_result_before_validation': state.get('intent_result_before_validation', {}),
+            'intent_result_after_validation': state.get('intent_result_after_validation', {}),
+            'schema_validation': state.get('schema_validation', {}),
+            'route': state.get('route', []),
+            'clarification_debug': state.get('clarification_debug', {}),
+            'clarification_resolved': state.get('clarification_resolved', False),
+            'clarification_cancelled': state.get('clarification_cancelled', False),
+            'clarification_switched_intent': state.get('clarification_switched_intent', False),
+            'terminal_response': state.get('terminal_response', ''),
+            'turn_id': state.get('turn_id', 0),
+            'next_node': state.get('next_node', ''),
+            'node_timings': list(state.get('node_timings') or []),
+            'pipeline_wall_ms': round(pipeline_wall_ms, 2),
+        }
+
+    def _stream_emit_done(
+        self,
+        session_id: str,
+        user_text: str,
+        state: ChatState,
+        pipeline_wall_ms: float,
+        trace_source: str,
+        extra_node_timings_prefix: Optional[List[Dict[str, Any]]],
+    ) -> dict:
+        merged = list(extra_node_timings_prefix or []) + list(state.get('node_timings') or [])
+        timing_md = build_timing_markdown(merged, pipeline_wall_ms)
+        write_node_timing_trace(trace_source, session_id, user_text, pipeline_wall_ms, timing_md)
+        body = self._stream_response_payload(session_id, user_text, state, pipeline_wall_ms)
+        body['node_timings'] = merged
+        return {'type': 'done', **body}
+
+    def iter_stream_events(
+        self,
+        session_id: str,
+        user_text: str,
+        units: Optional[Dict[str, Any]] = None,
+        extra_node_timings_prefix: Optional[List[Dict[str, Any]]] = None,
+        trace_source: str = 'text_stream',
+        emotion_preset: Optional[str] = None,
+    ) -> Iterator[dict]:
+        """NDJSON 流：先 optional token，最后一条 type=done 与 /api/chat/text 对齐。"""
+        t_wall = time.perf_counter()
+        s = self._init_run_state(session_id, user_text, units)
+        voice_profile = get_active_voice_profile(session_id)
+        if voice_profile:
+            s['tts_mode'] = 'voice_clone'
+            s['tts_voice_clone'] = dict(voice_profile)
+        if emotion_preset:
+            s['emotion_preset'] = emotion_preset
+        s = merge_chat_state_timings(s, self._node_timed('dialect_normalizer', self._dialect_normalizer_node, s))
+        s = merge_chat_state_timings(s, self._node_timed('emotion', self._emotion_node, s))
+        s = merge_chat_state_timings(s, self._node_timed('intent_slot', self._intent_slot_node, s))
+        if s.get('terminal_response'):
+            tts_streamer = TTSAudioEventStreamer(session_id, s.get('emotion', 'neutral'), voice_profile)
+            tts_streamer.push_final_text(s.get('response') or s.get('terminal_response') or '')
+            for evt in tts_streamer.iter_until_done():
+                yield evt
+            _attach_tts_state(s, tts_streamer)
+            t_dh = time.perf_counter()
+            yield {'type': 'digital_human_start', 'mode': DIGITAL_HUMAN_MODE}
+            s['digital_human'] = _generate_digital_human(s)
+            s['digital_human_video_url'] = str((s.get('digital_human') or {}).get('video_url') or '')
+            s['node_timings'] = list(s.get('node_timings') or []) + timing_chunk('digital_human_http', t_dh)
+            yield {'type': 'digital_human_done', **dict(s.get('digital_human') or {})}
+            pipeline_wall_ms = (time.perf_counter() - t_wall) * 1000
+            logger.info('stream terminal response session=%s wall_ms=%.2f', session_id, pipeline_wall_ms)
+            yield self._stream_emit_done(
+                session_id, user_text, s, pipeline_wall_ms, trace_source, extra_node_timings_prefix
+            )
+            return
+        if s.get('need_clarification'):
+            s = merge_chat_state_timings(s, self._node_timed('clarify', self._clarify_node, s))
+            tts_streamer = TTSAudioEventStreamer(session_id, s.get('emotion', 'neutral'), voice_profile)
+            tts_streamer.push_final_text(s.get('response', ''))
+            for evt in tts_streamer.iter_until_done():
+                yield evt
+            _attach_tts_state(s, tts_streamer)
+            t_dh = time.perf_counter()
+            yield {'type': 'digital_human_start', 'mode': DIGITAL_HUMAN_MODE}
+            s['digital_human'] = _generate_digital_human(s)
+            s['digital_human_video_url'] = str((s.get('digital_human') or {}).get('video_url') or '')
+            s['node_timings'] = list(s.get('node_timings') or []) + timing_chunk('digital_human_http', t_dh)
+            yield {'type': 'digital_human_done', **dict(s.get('digital_human') or {})}
+            pipeline_wall_ms = (time.perf_counter() - t_wall) * 1000
+            logger.info('stream clarify session=%s wall_ms=%.2f', session_id, pipeline_wall_ms)
+            yield self._stream_emit_done(
+                session_id, user_text, s, pipeline_wall_ms, trace_source, extra_node_timings_prefix
+            )
+            return
+
+        if s.get('next_node') == 'memory_writer' or s.get('intent') == 'memory_update':
+            s = merge_chat_state_timings(s, self._node_timed('memory_writer', self._memory_writer_node, s))
+            s = merge_chat_state_timings(s, self._node_timed('memory_cleanup', self._memory_cleanup_node, s))
+            tts_streamer = TTSAudioEventStreamer(session_id, s.get('emotion', 'neutral'), voice_profile)
+            tts_streamer.push_final_text(s.get('response', ''))
+            for evt in tts_streamer.iter_until_done():
+                yield evt
+            _attach_tts_state(s, tts_streamer)
+            t_dh = time.perf_counter()
+            yield {'type': 'digital_human_start', 'mode': DIGITAL_HUMAN_MODE}
+            s['digital_human'] = _generate_digital_human(s)
+            s['digital_human_video_url'] = str((s.get('digital_human') or {}).get('video_url') or '')
+            s['node_timings'] = list(s.get('node_timings') or []) + timing_chunk('digital_human_http', t_dh)
+            yield {'type': 'digital_human_done', **dict(s.get('digital_human') or {})}
+            pipeline_wall_ms = (time.perf_counter() - t_wall) * 1000
+            logger.info('stream memory_write session=%s wall_ms=%.2f', session_id, pipeline_wall_ms)
+            yield self._stream_emit_done(
+                session_id, user_text, s, pipeline_wall_ms, trace_source, extra_node_timings_prefix
+            )
+            return
+
+        s = merge_chat_state_timings(s, self._node_timed('memory_retriever', self._memory_retriever_node, s))
+        s = merge_chat_state_timings(s, self._node_timed('units', self._units_node, s))
+        s = merge_chat_state_timings(s, self._node_timed('action', self._action_node, s))
+        s = merge_chat_state_timings(s, self._node_timed('mcp_content', self._mcp_content_node, s))
+
+        prep = self._respond_prepare_before_llm(s)
+        if prep[0] == 'memory':
+            s = merge_chat_state_timings(s, {'node_timings': prep[1]})
+            s = merge_chat_state_timings(s, self._node_timed('memory_cleanup', self._memory_cleanup_node, s))
+            tts_streamer = TTSAudioEventStreamer(session_id, s.get('emotion', 'neutral'), voice_profile)
+            tts_streamer.push_final_text(s.get('response', ''))
+            for evt in tts_streamer.iter_until_done():
+                yield evt
+            _attach_tts_state(s, tts_streamer)
+            t_dh = time.perf_counter()
+            yield {'type': 'digital_human_start', 'mode': DIGITAL_HUMAN_MODE}
+            s['digital_human'] = _generate_digital_human(s)
+            s['digital_human_video_url'] = str((s.get('digital_human') or {}).get('video_url') or '')
+            s['node_timings'] = list(s.get('node_timings') or []) + timing_chunk('digital_human_http', t_dh)
+            yield {'type': 'digital_human_done', **dict(s.get('digital_human') or {})}
+            pipeline_wall_ms = (time.perf_counter() - t_wall) * 1000
+            yield self._stream_emit_done(
+                session_id, user_text, s, pipeline_wall_ms, trace_source, extra_node_timings_prefix
+            )
+            return
+
+        info = prep[1]
+        t_llm = time.perf_counter()
+        pieces: List[str] = []
+        llm_meta = 'ok stream'
+        tts_streamer = TTSAudioEventStreamer(session_id, s.get('emotion', 'neutral'), voice_profile)
+        try:
+            for piece in iter_llm_stream_token_text(info['prompt']):
+                if piece:
+                    pieces.append(piece)
+                    yield {'type': 'token', 'text': piece}
+                    tts_streamer.push_delta(piece)
+                    for evt in tts_streamer.drain_events():
+                        yield evt
+            answer = ''.join(pieces).strip() or '我在认真听，请再说一次。'
+        except Exception as e:
+            logger.warning('llm stream failed session=%s err=%s', session_id, e)
+            answer = f'LLM流式异常：{e}'
+            llm_meta = f'stream_fail {e}'
+            if not pieces:
+                tts_streamer.push_final_text(answer)
+        tts_streamer.finish_text()
+        for evt in tts_streamer.iter_until_done():
+            yield evt
+        llm_chunk = timing_chunk('respond.llm', t_llm)
+        fin = self._respond_finalize_after_llm(s, info, answer, llm_meta, llm_chunk)
+        s = merge_chat_state_timings(s, fin)
+        s = merge_chat_state_timings(s, self._node_timed('memory_writer', self._memory_writer_node, s))
+        s = merge_chat_state_timings(s, self._node_timed('memory_cleanup', self._memory_cleanup_node, s))
+        _attach_tts_state(s, tts_streamer)
+        t_dh = time.perf_counter()
+        yield {'type': 'digital_human_start', 'mode': DIGITAL_HUMAN_MODE}
+        s['digital_human'] = _generate_digital_human(s)
+        s['digital_human_video_url'] = str((s.get('digital_human') or {}).get('video_url') or '')
+        s['node_timings'] = list(s.get('node_timings') or []) + timing_chunk('digital_human_http', t_dh)
+        yield {'type': 'digital_human_done', **dict(s.get('digital_human') or {})}
+        pipeline_wall_ms = (time.perf_counter() - t_wall) * 1000
+        logger.info(
+            'stream chat done session=%s wall_ms=%.2f',
+            session_id,
+            pipeline_wall_ms,
+        )
+        yield self._stream_emit_done(
+            session_id, user_text, s, pipeline_wall_ms, trace_source, extra_node_timings_prefix
+        )
+
+    def run(
+        self,
+        session_id: str,
+        user_text: str,
+        units: Optional[Dict[str, Any]] = None,
+        emotion_preset: Optional[str] = None,
+    ) -> dict:
+        """对外入口：执行整图，返回 session_id、user_text、response（不含 emotion）。"""
+        init_state = self._init_run_state(session_id, user_text, units)
+        if emotion_preset:
+            init_state['emotion_preset'] = emotion_preset
+        t_wall = time.perf_counter()
+        result = self._app.invoke(init_state)
+        voice_profile = get_active_voice_profile(session_id)
+        if TTS_STREAM_ENABLED and result.get('response'):
+            t_tts = time.perf_counter()
+            tts_streamer = TTSAudioEventStreamer(session_id, result.get('emotion', 'neutral'), voice_profile)
+            tts_streamer.push_final_text(result.get('response', ''))
+            for _ in tts_streamer.iter_until_done():
+                pass
+            _attach_tts_state(result, tts_streamer)
+            result['node_timings'] = list(result.get('node_timings') or []) + timing_chunk('tts_synthesize', t_tts)
+        t_dh = time.perf_counter()
+        result['digital_human'] = _generate_digital_human(result)
+        result['digital_human_video_url'] = str((result.get('digital_human') or {}).get('video_url') or '')
+        result['node_timings'] = list(result.get('node_timings') or []) + timing_chunk('digital_human_http', t_dh)
+        pipeline_wall_ms = (time.perf_counter() - t_wall) * 1000
+        timings = list(result.get('node_timings') or [])
+        timing_md = build_timing_markdown(timings, pipeline_wall_ms)
+        write_node_timing_trace('text', session_id, user_text, pipeline_wall_ms, timing_md)
+        logger.info(
+            'pipeline_wall_ms=%.2f node_timings=%s',
+            pipeline_wall_ms,
+            json.dumps(timings, ensure_ascii=False),
+        )
+        return {
+            'session_id': session_id,
+            'user_text': user_text,
+            'response': result['response'],
+            'tts_audio_url': result.get('tts_audio_url', ''),
+            'tts_audio_urls': result.get('tts_audio_urls', []),
+            'tts_text': result.get('tts_text', ''),
+            'tts_mode': result.get('tts_mode', 'preset'),
+            'tts_segments': result.get('tts_segments', []),
+            'voice_output': result.get('voice_output', ''),
+            'digital_human': result.get('digital_human', {}),
+            'digital_human_video_url': result.get('digital_human_video_url', ''),
+            'risk_level': result.get('risk_level', 'low'),
+            'emotion': result.get('emotion', 'neutral'),
+            'intent': result.get('intent', 'chat'),
+            'slots': result.get('slots', {}),
+            'missing_slots': result.get('missing_slots', []),
+            'units_alerts': result.get('units_alerts', []),
+            'action_result': result.get('action_result', ''),
+            'action_plan': result.get('action_plan', {}),
+            'mcp_context': result.get('mcp_context', ''),
+            'memory_retrieved': result.get('memory_retrieved', {}),
+            'memory_cleanup': result.get('memory_cleanup', {}),
+            'memory_cleanup_status': result.get('memory_cleanup', {}),
+            'pending_clarification': result.get('pending_clarification', {}),
+            'utterance_type': result.get('utterance_type', 'unknown'),
+            'should_write_memory': result.get('should_write_memory', False),
+            'should_execute_action': result.get('should_execute_action', False),
+            'requires_clarification': result.get('requires_clarification', False),
+            'memory_candidates': result.get('memory_candidates', []),
+            'raw_text': result.get('raw_text', user_text),
+            'pending_before': result.get('pending_before', {}),
+            'llm_prompt_summary': result.get('llm_prompt_summary', ''),
+            'llm_raw_output': result.get('llm_raw_output', ''),
+            'intent_result_before_validation': result.get('intent_result_before_validation', {}),
+            'intent_result_after_validation': result.get('intent_result_after_validation', {}),
+            'schema_validation': result.get('schema_validation', {}),
+            'route': result.get('route', []),
+            'clarification_debug': result.get('clarification_debug', {}),
+            'clarification_resolved': result.get('clarification_resolved', False),
+            'clarification_cancelled': result.get('clarification_cancelled', False),
+            'clarification_switched_intent': result.get('clarification_switched_intent', False),
+            'terminal_response': result.get('terminal_response', ''),
+            'turn_id': result.get('turn_id', 0),
+            'next_node': result.get('next_node', ''),
+            'node_timings': timings,
+            'pipeline_wall_ms': round(pipeline_wall_ms, 2),
+        }
+
+
+app = FastAPI(title='LangGraph ChatRobot')
+app.add_middleware(CORSMiddleware, allow_origins=['*'], allow_credentials=True, allow_methods=['*'], allow_headers=['*'])
+_load_voice_profiles()
+chat_graph = ChatGraph()
+_frontend_candidates = [
+    Path(__file__).resolve().parent / 'frontend',
+    Path(__file__).resolve().parents[1] / 'frontend',
+]
+frontend_dir = next((it for it in _frontend_candidates if it.exists()), _frontend_candidates[0])
+app.mount('/static', StaticFiles(directory=str(frontend_dir)), name='static')
+
+
+@app.get('/')
+def index() -> FileResponse:
+    """返回 Web 前端入口页。"""
+    return FileResponse(frontend_dir / 'index.html')
+
+
+@app.get('/health')
+def health() -> dict:
+    """聚合本服务与 LLM/ASR 探活、检索配置、时钟与日志路径，并刷新 status 文件。"""
+    memory_health = chat_graph.memory_health()
+    data = {
+        'chat_api': {'ok': True},
+        'llm': check_service(LLM_URL, 'llm'),
+        'asr': check_service(ASR_URL, 'asr'),
+        'sensevoice_emotion': check_service(SENSEVOICE_EMOTION_URL, 'sensevoice_emotion'),
+        'memory': memory_health,
+        'search': {'provider': 'tavily', 'configured': bool(TAVILY_API_KEY)},
+        'mcp_content': {
+            'provider': 'tavily',
+            'enabled': MCP_CONTENT_SEARCH_ENABLED,
+            'configured': bool(TAVILY_API_KEY),
+            'search_depth': TAVILY_SEARCH_DEPTH,
+            'max_results': TAVILY_MAX_RESULTS,
+        },
+        'clock': {'tz': TZ_NAME, 'now': format_clock_context()},
+        'log_files': {
+            'chat': str(LOG_PATH),
+            'search_pipeline': str(SEARCH_LOG_PATH),
+            'memory_retrieval': str(MEMORY_RETRIEVAL_LOG_PATH),
+            'node_timing': str(NODE_TIMING_LOG_PATH),
+            'llm': '/app/logs/llm_service.log',
+            'asr': '/app/logs/asr_service.log',
+            'sensevoice_emotion': '/app/logs/sensevoice_emotion.log',
+            'status': str(STATUS_PATH),
+        },
+    }
+    write_status(data)
+    return data
+
+
+@app.get('/api/memory/health')
+def api_memory_health() -> dict:
+    health = chat_graph.memory_health()
+    ok = bool(health.get('ok'))
+    return {
+        'ok': ok,
+        'mode': health.get('mode', 'fallback_in_memory'),
+        'degraded': bool(health.get('degraded', not ok)),
+        'reason': health.get('reason', ''),
+        'last_error': health.get('last_error', health.get('reason', '')),
+        'single_user_mode': bool(health.get('single_user_mode', SINGLE_USER_MODE)),
+        'primary_user_id': str(health.get('primary_user_id', PRIMARY_USER_ID) or PRIMARY_USER_ID),
+        'user_id_strategy': health.get('user_id_strategy', 'session_based'),
+        'write_enabled': bool(health.get('write_enabled', False)),
+        'retrieve_enabled': bool(health.get('retrieve_enabled', False)),
+        'redis': health.get('redis', {}),
+        'embedding': health.get('embedding', {}),
+    }
+
+
+@app.get('/api/memory/list')
+def api_memory_list(user_id: str = '', limit: int = 50) -> dict:
+    requested_user_id = requested_or_primary_user_id(user_id)
+    if not requested_user_id:
+        return {'ok': False, 'error': 'user_id is required'}
+    resolved_user_id = resolve_session_id(requested_user_id)
+    items = chat_graph.list_long_term_memories(resolved_user_id, limit=limit)
+    return {'ok': True, 'user_id': requested_user_id, 'resolved_user_id': resolved_user_id, 'count': len(items), 'items': items}
+
+
+@app.post('/api/memory/search')
+def api_memory_search(payload: dict) -> dict:
+    user_id = requested_or_primary_user_id((payload or {}).get('user_id'))
+    query = str((payload or {}).get('query') or '').strip()
+    top_k = int((payload or {}).get('top_k') or 5)
+    if not user_id or not query:
+        return {'ok': False, 'error': 'user_id and query are required'}
+    resolved_user_id = resolve_session_id(user_id)
+    items = chat_graph.search_long_term_memories(resolved_user_id, query, top_k=top_k)
+    return {'ok': True, 'user_id': user_id, 'resolved_user_id': resolved_user_id, 'query': query, 'count': len(items), 'items': items}
+
+
+@app.post('/api/memory/clear')
+def api_memory_clear(payload: dict) -> dict:
+    user_id = requested_or_primary_user_id((payload or {}).get('user_id'))
+    if not user_id:
+        return {'ok': False, 'error': 'user_id is required'}
+    resolved_user_id = resolve_session_id(user_id)
+    result = chat_graph.clear_long_term_memories(resolved_user_id)
+    return {'ok': bool(result.get('ok', False)), 'user_id': user_id, 'resolved_user_id': resolved_user_id, **result}
+
+
+@app.post('/api/memory/cleanup')
+def api_memory_cleanup(payload: dict) -> dict:
+    user_id = requested_or_primary_user_id((payload or {}).get('user_id'))
+    if not user_id:
+        return {'ok': False, 'error': 'user_id is required'}
+    dry_run = bool((payload or {}).get('dry_run', False))
+    limit_raw = (payload or {}).get('limit')
+    try:
+        limit = int(limit_raw) if limit_raw is not None else None
+    except (TypeError, ValueError):
+        limit = None
+    resolved_user_id = resolve_session_id(user_id)
+    result = chat_graph.cleanup_long_term_memories(resolved_user_id, dry_run=dry_run, limit=limit)
+    return {'ok': bool(result.get('ok', False)), 'user_id': user_id, 'resolved_user_id': resolved_user_id, **result}
+
+
+@app.delete('/api/memory/{memory_id}')
+def api_memory_delete(memory_id: str, user_id: str = '') -> dict:
+    requested_user_id = requested_or_primary_user_id(user_id)
+    if not requested_user_id:
+        return {'ok': False, 'error': 'user_id is required'}
+    resolved_user_id = resolve_session_id(requested_user_id)
+    result = chat_graph.delete_long_term_memory(resolved_user_id, memory_id)
+    return {'ok': bool(result.get('ok', False)), 'user_id': requested_user_id, 'resolved_user_id': resolved_user_id, **result}
+
+
+@app.post('/api/memory/write_test')
+def api_memory_write_test(payload: dict) -> dict:
+    user_id = requested_or_primary_user_id((payload or {}).get('user_id'))
+    user_text = str((payload or {}).get('user_text') or '').strip()
+    assistant_text = str((payload or {}).get('assistant_text') or '').strip()
+    context = (payload or {}).get('context') or {}
+    if not user_id or not user_text or not assistant_text:
+        return {'ok': False, 'error': 'user_id, user_text and assistant_text are required'}
+    try:
+        resolved_user_id = resolve_session_id(user_id)
+        result = chat_graph._mem0.write_memory(resolved_user_id, user_text, assistant_text, context=context if isinstance(context, dict) else None)
+        return {
+            'ok': bool(result.get('ok', True)),
+            'user_id': user_id,
+            'resolved_user_id': resolved_user_id,
+            'backend': result.get('backend', chat_graph._memory_backend_mode),
+            'extracted_memories': result.get('extracted_memories', []),
+            'written_memories': result.get('written_memories', []),
+            'errors': result.get('errors', []),
+            **result,
+        }
+    except Exception as exc:
+        logger.exception('memory write test failed: %s', exc)
+        return {'ok': False, 'user_id': user_id, 'error': str(exc)}
+
+
+@app.get('/ops/search-log')
+def ops_search_log(lines: int = 80) -> dict:
+    """返回 search_pipeline.log 尾部若干行，便于运维抽查。"""
+    if not SEARCH_LOG_PATH.exists():
+        return {'ok': False, 'error': 'search log not found'}
+    raw = SEARCH_LOG_PATH.read_text(encoding='utf-8', errors='ignore').splitlines()
+    tail = raw[-max(1, min(lines, 500)) :]
+    return {'ok': True, 'path': str(SEARCH_LOG_PATH), 'tail': tail}
+
+
+@app.get('/ops/memory-retrieval-log')
+def ops_memory_retrieval_log(lines: int = 120) -> dict:
+    """返回 memory_retrieval.log 尾部若干行（记忆检索 query + 命中条）。"""
+    if not MEMORY_RETRIEVAL_LOG_PATH.exists():
+        return {'ok': False, 'error': 'memory retrieval log not found'}
+    raw = MEMORY_RETRIEVAL_LOG_PATH.read_text(encoding='utf-8', errors='ignore').splitlines()
+    tail = raw[-max(1, min(lines, 800)) :]
+    return {'ok': True, 'path': str(MEMORY_RETRIEVAL_LOG_PATH), 'tail': tail}
+
+
+@app.get('/ops/status')
+def ops_status() -> dict:
+    """读取 health 最近一次写入的 JSON 快照。"""
+    if STATUS_PATH.exists():
+        return json.loads(STATUS_PATH.read_text(encoding='utf-8'))
+    return {'error': 'status_not_ready'}
+
+
+def _node_payload_to_state(payload: Dict[str, Any]) -> ChatState:
+    """将节点调试请求转成 ChatState，允许调用方传入已有 state 做单节点替换测试。"""
+    payload = payload or {}
+    state_in = payload.get('state')
+    text = str(payload.get('text') or payload.get('user_text') or '')
+    session_id = resolve_session_id(payload.get('session_id', 'default'))
+    state = chat_graph._init_run_state(session_id, text or '你好', _coerce_units(payload))
+    if isinstance(state_in, dict):
+        state.update(state_in)
+        state['session_id'] = resolve_session_id(state.get('session_id') or session_id)
+        if text:
+            state['user_text'] = text
+    if payload.get('emotion_preset'):
+        state['emotion_preset'] = str(payload.get('emotion_preset'))
+    return state
+
+
+def _node_response(node: str, state: ChatState, update: ChatState) -> dict:
+    merged = merge_chat_state_timings(state, update)
+    return {
+        'ok': True,
+        'node': node,
+        'state': {k: v for k, v in merged.items() if k != 'node_timings'},
+        'node_timings': merged.get('node_timings', []),
+    }
+
+
+@app.get('/api/graph/nodes')
+def graph_nodes() -> dict:
+    """返回流程图节点、当前实现状态和已暴露接口，供后续逐节点补全。"""
+    nodes = []
+    for item in FLOW_NODE_SERVICES:
+        node = dict(item)
+        if node['id'] == 'mcp_content':
+            node['configured'] = bool(TAVILY_API_KEY)
+            node['provider'] = 'tavily'
+            node['enabled'] = MCP_CONTENT_SEARCH_ENABLED
+        if node['id'] in {'asr_transcribe', 'emotion', 'tts_synthesis'}:
+            node['service_url'] = ASR_URL
+        if node['id'] == 'digital_human_http':
+            node['service_url'] = os.getenv('VISION_SERVICE_URL', 'http://vision_service:8003')
+            node['enabled'] = os.getenv('DIGITAL_HUMAN_ENABLED', '0').strip().lower() in ('1', 'true', 'yes')
+        nodes.append(node)
+    return {
+        'ok': True,
+        'flowchart': str(Path(__file__).resolve().parents[1] / 'Langgraph流程图.png'),
+        'nodes': nodes,
+        'missing_or_placeholder': [
+            n for n in nodes
+            if (not n.get('implemented')) or str(n.get('status', '')).startswith(('stub', 'disabled', 'exposed_placeholder'))
+        ],
+    }
+
+
+@app.post('/api/graph/diagnose')
+def graph_diagnose(payload: dict) -> dict:
+    """运行一次文本链路并返回流程图节点耗时，方便定位卡在哪个节点。"""
+    units = _coerce_units(payload)
+    session_id = resolve_session_id(payload.get('session_id', 'default'))
+    text = str(payload.get('text') or payload.get('user_text') or '你好').strip() or '你好'
+    pending_before = chat_graph._pending_clarifications.get(session_id)
+    out = chat_graph.run(session_id, text, units=units)
+    pending_after = chat_graph._pending_clarifications.get(session_id)
+    return {
+        'ok': True,
+        'raw_text': text,
+        'pending_before': pending_before or {},
+        'llm_prompt_summary': out.get('llm_prompt_summary', ''),
+        'llm_raw_output': out.get('llm_raw_output', ''),
+        'intent_result_before_validation': out.get('intent_result_before_validation', {}),
+        'intent_result_after_validation': out.get('intent_result_after_validation', {}),
+        'schema_validation': {
+            'intent_allowed': bool((out.get('schema_validation') or {}).get('intent_allowed', True)),
+            'missing_slots_recomputed': bool((out.get('schema_validation') or {}).get('missing_slots_recomputed', True)),
+        },
+        'route': out.get('route', []),
+        'final_response': out.get('response', ''),
+        'pending_after': pending_after or {},
+        'utterance_type': out.get('utterance_type', 'unknown'),
+        'intent': out.get('intent', 'chat'),
+        'should_write_memory': out.get('should_write_memory', False),
+        'should_execute_action': out.get('should_execute_action', False),
+        'intent_strength': out.get('intent_strength', 'soft'),
+        'is_action_request': out.get('is_action_request', False),
+        'memory_candidate': out.get('memory_candidate', False),
+        'requires_clarification': out.get('requires_clarification', False),
+        'memory_candidates': out.get('memory_candidates', []),
+        'memory_retrieved': out.get('memory_retrieved', {}),
+        'final_slots': out.get('slots', {}),
+        'next_node': out.get('next_node', ''),
+        'pending_clarification': out.get('pending_clarification', {}),
+        **out,
+        'flowchart_timings': aggregate_timings_for_flowchart(out.get('node_timings', [])),
+        'pending_clarification_after': pending_after or {},
+    }
+
+
+@app.post('/api/session/clear')
+def clear_session(payload: dict) -> dict:
+    """清理指定会话的澄清状态、短期记忆和音频分片缓存，用于调试前端对话污染。"""
+    session_id = resolve_session_id(payload.get('session_id', 'default'))
+    chat_graph._pending_clarifications.pop(session_id, None)
+    chat_graph._session_memory.pop(session_id, None)
+    chat_graph._session_turns.pop(session_id, None)
+    clear_audio_session(session_id)
+    return {'ok': True, 'session_id': session_id}
+
+
+@app.post('/api/nodes/{node_name}')
+def run_graph_node(node_name: str, payload: dict) -> dict:
+    """单节点调试接口。传入 text/session_id/units/state，返回该节点更新后的 ChatState。"""
+    aliases = {
+        'normalizer': 'dialect_normalizer',
+        'intent': 'intent_slot',
+        'slot': 'intent_slot',
+        'clarification': 'clarify',
+        'action': 'action_executor',
+        'action_result': 'action_executor',
+        'mcp': 'mcp_content',
+        'search': 'mcp_content',
+        'llm': 'llm_decision_hub',
+        'high_risk': 'high_risk_intervention',
+        'memory': 'memory_retriever',
+        'write_memory': 'memory_writer',
+        'cleanup_memory': 'memory_cleanup',
+        'memory_cleaner': 'memory_cleanup',
+    }
+    node = aliases.get(node_name, node_name)
+    state = _node_payload_to_state(payload or {})
+    if node == 'dialect_normalizer':
+        return _node_response(node, state, chat_graph._node_timed(node, chat_graph._dialect_normalizer_node, state))
+    if node == 'emotion':
+        return _node_response(node, state, chat_graph._node_timed(node, chat_graph._emotion_node, state))
+    if node == 'intent_slot':
+        return _node_response(node, state, chat_graph._node_timed(node, chat_graph._intent_slot_node, state))
+    if node == 'clarify':
+        return _node_response(node, state, chat_graph._node_timed(node, chat_graph._clarify_node, state))
+    if node == 'memory_retriever':
+        return _node_response(node, state, chat_graph._node_timed(node, chat_graph._memory_retriever_node, state))
+    if node == 'units':
+        return _node_response(node, state, chat_graph._node_timed(node, chat_graph._units_node, state))
+    if node == 'action_executor':
+        return _node_response(node, state, chat_graph._node_timed('action', chat_graph._action_node, state))
+    if node == 'mcp_content':
+        return _node_response(node, state, chat_graph._node_timed(node, chat_graph._mcp_content_node, state))
+    if node == 'llm_decision_hub':
+        return _node_response(node, state, chat_graph._node_timed(node, chat_graph._llm_decision_hub_node, state))
+    if node == 'response_generator':
+        return _node_response(node, state, chat_graph._node_timed(node, chat_graph._response_generator_node, state))
+    if node == 'high_risk_intervention':
+        return _node_response(node, state, chat_graph._node_timed(node, chat_graph._high_risk_node, state))
+    if node == 'memory_writer':
+        user_text = state.get('user_text', '')
+        assistant_text = str((payload or {}).get('assistant_text') or state.get('response') or '')
+        if assistant_text:
+            state['response'] = assistant_text
+        return _node_response(node, state, chat_graph._node_timed(node, chat_graph._memory_writer_node, state))
+    if node == 'memory_cleanup':
+        return _node_response(node, state, chat_graph._node_timed(node, chat_graph._memory_cleanup_node, state))
+    if node == 'tts_synthesis':
+        return {
+            'ok': True,
+            'node': node,
+            'implemented': True,
+            'expected_request': {'text': '要合成的回复文本', 'speaker': 'default', 'emotion': 'neutral', 'voice_id': 'optional'},
+            'expected_stream_events': ['tts_segment_queued', 'tts_segment_start', 'audio_meta', 'audio_chunk', 'tts_segment_end'],
+            'service_url': SPEECH_SERVICE_URL,
+            'note': '聊天流中已接入文本分句 + Qwen3-TTS PCM 分片推送；speech_service 同时保留 /tts/synthesize 和 /tts/synthesize_pcm。',
+        }
+    if node == 'digital_human_http':
+        payload_state = dict(state)
+        if not payload_state.get('response'):
+            payload_state['response'] = str((payload or {}).get('text') or payload_state.get('user_text') or '')
+        if (payload or {}).get('audio_url'):
+            payload_state['tts_audio_url'] = str((payload or {}).get('audio_url') or '')
+            payload_state['tts_audio_urls'] = [payload_state['tts_audio_url']]
+        result = _generate_digital_human(payload_state)
+        return {
+            'ok': bool(result.get('ok')),
+            'node': node,
+            'implemented': True,
+            'state': {**payload_state, 'digital_human': result, 'digital_human_video_url': result.get('video_url', '')},
+            'result': result,
+            'expected_request': {'text': '回复文本', 'emotion': 'neutral', 'audio_url': '/audio/example.wav'},
+            'expected_response': {'ok': True, 'video_url': '/outputs/example.mp4'},
+            'service_url': VISION_SERVICE_URL,
+            'note': '已接入 vision_service；模型未启用或不可用时前端会用浏览器 2D 数字人随 TTS 播放。',
+        }
+    return {
+        'ok': False,
+        'error': f'unknown node: {node_name}',
+        'available_nodes': [n['id'] for n in FLOW_NODE_SERVICES],
+    }
+
+
+@app.post('/api/tts/voice/upload')
+async def upload_tts_voice_reference(
+    file: UploadFile = File(...),
+    session_id: str = Form('default'),
+    ref_text: str = Form(''),
+) -> dict:
+    """保存当前会话的 TTS 音色克隆参考音频。"""
+    try:
+        audio_bytes = await file.read()
+        profile = save_voice_profile(
+            session_id,
+            audio_bytes,
+            file.filename or 'reference.wav',
+            file.content_type or '',
+            ref_text=ref_text,
+        )
+        logger.info(
+            'voice clone upload ok session=%s voice_id=%s file=%s bytes=%s duration=%s',
+            profile.get('session_id'),
+            profile.get('voice_id'),
+            profile.get('filename'),
+            profile.get('size_bytes'),
+            profile.get('duration_sec'),
+        )
+        return {'ok': True, **profile}
+    except ValueError as exc:
+        logger.warning('voice clone upload rejected session=%s file=%s err=%s', session_id, file.filename, exc)
+        raise HTTPException(status_code=400, detail=str(exc))
+    except Exception as exc:
+        logger.exception('voice clone upload failed session=%s file=%s: %s', session_id, file.filename, exc)
+        raise HTTPException(status_code=500, detail=str(exc))
+
+
+@app.post('/api/tts/voice/reset')
+def reset_tts_voice(payload: dict | None = None) -> dict:
+    """当前会话切回默认音色，不删除历史参考音频。"""
+    payload = payload or {}
+    return reset_voice_profile(str(payload.get('session_id') or 'default'))
+
+
+@app.get('/api/tts/voice/status')
+def tts_voice_status(session_id: str = 'default') -> dict:
+    """查询当前会话是否启用了音色克隆。"""
+    return get_voice_status(session_id)
+
+
+@app.post('/api/chat/text')
+def chat_text(payload: dict):
+    """文本对话：body 含 session_id、text。"""
+    units = _coerce_units(payload)
+    session_id = resolve_session_id(payload.get('session_id', 'default'))
+    return chat_graph.run(session_id, payload.get('text', '').strip() or '你好', units=units)
+
+
+@app.post('/api/chat/text/stream')
+def chat_text_stream(payload: dict):
+    """文本对话流式：NDJSON。含 type=token 的增量与最后一条 type=done（字段同 chat_text）。"""
+    units = _coerce_units(payload)
+    session_id = resolve_session_id(payload.get('session_id', 'default'))
+    text = payload.get('text', '').strip() or '你好'
+
+    def gen() -> Iterator[str]:
+        for evt in chat_graph.iter_stream_events(session_id, text, units=units):
+            yield json.dumps(evt, ensure_ascii=False) + '\n'
+
+    return StreamingResponse(gen(), media_type='application/x-ndjson; charset=utf-8')
+
+
+@app.post('/api/chat/audio')
+async def chat_audio(file: UploadFile = File(...), session_id: str = Form('default')):
+    """上传音频 → ASR 与 SenseVoice 情绪（默认可并行）→ 与文本链路相同的图推理。"""
+    t_pipeline = time.perf_counter()
+    pre_asr: List[Dict[str, Any]] = []
+    t_upload = time.perf_counter()
+    audio_bytes = await file.read()
+    pre_asr.extend(timing_chunk('asr.upload_read', t_upload))
+    ok_asr, raw_text, err_detail, emotion_preset, asr_emo_chunks = run_asr_and_emotion_for_audio(
+        audio_bytes,
+        CHAT_AUDIO_ASR_EMOTION_PARALLEL,
+        filename=file.filename,
+        content_type=file.content_type,
+        session_id=resolve_session_id(session_id),
+        is_final=True,
+        vad_verify=True,
+    )
+    pre_asr.extend(asr_emo_chunks)
+
+    if ok_asr:
+        t_norm = time.perf_counter()
+        text = normalize_asr_text(raw_text)
+        pre_asr.extend(timing_chunk('asr.normalize', t_norm))
+        if not text.strip():
+            text = f"ASR接口异常：{err_detail or 'empty_transcript'}"
+    else:
+        text = '未检测到有效语音，请重试' if err_detail == 'vad_no_speech' else (f"ASR接口异常：{err_detail}" if err_detail else 'ASR接口异常：unknown')
+
+    out = chat_graph.run(resolve_session_id(session_id), text, emotion_preset=emotion_preset)
+    pipeline_wall_ms = (time.perf_counter() - t_pipeline) * 1000
+    merged = pre_asr + list(out.get('node_timings') or [])
+    out['node_timings'] = merged
+    timing_md = build_timing_markdown(merged, pipeline_wall_ms)
+    write_node_timing_trace('audio', resolve_session_id(session_id), out.get('user_text', ''), pipeline_wall_ms, timing_md)
+    out['pipeline_wall_ms'] = round(pipeline_wall_ms, 2)
+    return out
+
+
+@app.post('/api/chat/audio/stream')
+async def chat_audio_stream(file: UploadFile = File(...), session_id: str = Form('default')):
+    """上传音频 → ASR 与 SenseVoice（默认可并行）→ NDJSON 流；首行可为 transcript。"""
+    t_pipeline = time.perf_counter()
+    pre_asr: List[Dict[str, Any]] = []
+    t_upload = time.perf_counter()
+    audio_bytes = await file.read()
+    pre_asr.extend(timing_chunk('asr.upload_read', t_upload))
+    ok_asr, raw_text, err_detail, emotion_preset, asr_emo_chunks = run_asr_and_emotion_for_audio(
+        audio_bytes,
+        CHAT_AUDIO_ASR_EMOTION_PARALLEL,
+        filename=file.filename,
+        content_type=file.content_type,
+        session_id=resolve_session_id(session_id),
+        is_final=True,
+        vad_verify=True,
+    )
+    pre_asr.extend(asr_emo_chunks)
+
+    if ok_asr:
+        t_norm = time.perf_counter()
+        text = normalize_asr_text(raw_text)
+        pre_asr.extend(timing_chunk('asr.normalize', t_norm))
+        if not text.strip():
+            text = f"ASR接口异常：{err_detail or 'empty_transcript'}"
+    else:
+        text = '未检测到有效语音，请重试' if err_detail == 'vad_no_speech' else (f"ASR接口异常：{err_detail}" if err_detail else 'ASR接口异常：unknown')
+
+    sid = resolve_session_id(session_id)
+
+    def gen() -> Iterator[str]:
+        yield json.dumps({'type': 'transcript', 'user_text': text}, ensure_ascii=False) + '\n'
+        for evt in chat_graph.iter_stream_events(
+            sid,
+            text,
+            extra_node_timings_prefix=pre_asr,
+            trace_source='audio_stream',
+            emotion_preset=emotion_preset,
+        ):
+            if evt.get('type') == 'done':
+                wall = (time.perf_counter() - t_pipeline) * 1000
+                evt = {**evt, 'pipeline_wall_ms': round(wall, 2)}
+            yield json.dumps(evt, ensure_ascii=False) + '\n'
+
+    return StreamingResponse(gen(), media_type='application/x-ndjson; charset=utf-8')
+
+
+@app.post('/api/chat/audio/chunk')
+async def chat_audio_chunk(
+    file: UploadFile = File(...),
+    session_id: str = Form('default'),
+    chunk_id: int = Form(0),
+    is_final: bool = Form(False)
+):
+    """VAD流式支持：接收前端VAD分片的音频chunk，进行ASR并累积transcript。
+    - chunk_id: 分片序号，用于调试
+    - is_final: 是否为最后一个chunk（句子结束），触发完整对话流
+    返回 NDJSON，支持实时transcript更新。目标单次ASR <800ms。
+    """
+    t_start = time.perf_counter()
+    sid = resolve_session_id(session_id)
+    pre_asr: List[Dict[str, Any]] = []
+    logger.info('audio_chunk session=%s chunk=%s final=%s', sid, chunk_id, is_final)
+
+    try:
+        t_upload = time.perf_counter()
+        audio_bytes = await file.read()
+        pre_asr.extend(timing_chunk('asr.upload_read', t_upload))
+
+        # 使用现有ASR管道处理分片（优化短音频，目标<800ms）
+        ok_asr, raw_text, err_detail, emotion_preset, asr_emo_chunks = run_asr_and_emotion_for_audio(
+            audio_bytes,
+            CHAT_AUDIO_ASR_EMOTION_PARALLEL,
+            filename=file.filename,
+            content_type=file.content_type,
+            session_id=sid,
+            chunk_id=chunk_id,
+            is_final=is_final,
+            vad_verify=True,
+        )
+        pre_asr.extend(asr_emo_chunks)
+
+        no_speech = (not ok_asr and err_detail == 'vad_no_speech')
+        if ok_asr:
+            t_norm = time.perf_counter()
+            raw_text = normalize_asr_text(raw_text)
+            pre_asr.extend(timing_chunk('asr.normalize', t_norm))
+            if not raw_text.strip():
+                raw_text = f"ASR接口异常：{err_detail or 'empty_transcript'}"
+        elif no_speech:
+            raw_text = ''
+        else:
+            raw_text = f"ASR接口异常：{err_detail}" if err_detail else 'ASR接口异常：unknown'
+
+        # 合并到session累积文本
+        full_text = merge_incremental_transcript(sid, raw_text, is_final=is_final)
+
+        if is_final:
+            clear_audio_session(sid)  # 清理会话状态
+            if no_speech and not full_text.strip():
+                def gen_no_speech() -> Iterator[str]:
+                    yield json.dumps({
+                        'type': 'transcript',
+                        'user_text': '未检测到有效语音，请重试',
+                        'is_final': True,
+                        'chunk_id': chunk_id,
+                        'no_speech': True,
+                    }, ensure_ascii=False) + '\n'
+
+                return StreamingResponse(gen_no_speech(), media_type='application/x-ndjson; charset=utf-8')
+
+            def gen() -> Iterator[str]:
+                yield json.dumps({
+                    'type': 'transcript',
+                    'user_text': full_text,
+                    'is_final': True,
+                    'chunk_id': chunk_id
+                }, ensure_ascii=False) + '\n'
+
+                for evt in chat_graph.iter_stream_events(
+                    sid,
+                    full_text,
+                    extra_node_timings_prefix=pre_asr,
+                    trace_source='audio_chunk_final',
+                    emotion_preset=emotion_preset,
+                ):
+                    if evt.get('type') == 'done':
+                        wall = (time.perf_counter() - t_start) * 1000
+                        evt = {**evt, 'pipeline_wall_ms': round(wall, 2)}
+                    yield json.dumps(evt, ensure_ascii=False) + '\n'
+            return StreamingResponse(gen(), media_type='application/x-ndjson; charset=utf-8')
+        else:
+            # 非final chunk：返回partial更新给前端VAD实时反馈
+            return {
+                'type': 'partial_transcript',
+                'user_text': full_text,
+                'chunk_id': chunk_id,
+                'is_final': False,
+                'no_speech': no_speech,
+                'asr_ms': round((time.perf_counter() - t_start) * 1000, 2),
+                'node_timings': pre_asr
+            }
+
+    except Exception as e:
+        logger.exception('audio_chunk failed session=%s chunk=%s: %s', sid, chunk_id, e)
+        clear_audio_session(sid)
+        return {
+            'type': 'error',
+            'error': str(e),
+            'user_text': '语音识别异常，请重试'
+        }

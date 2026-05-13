@@ -1,0 +1,39 @@
+FROM nvidia/cuda:12.1.1-cudnn8-devel-ubuntu22.04
+
+ENV DEBIAN_FRONTEND=noninteractive
+ENV CHAT_IN_DOCKER=true
+ENV PYTHONUNBUFFERED=1
+
+RUN apt-get update && apt-get install -y \
+    wget bzip2 curl git ffmpeg libsm6 libxext6 \
+    && rm -rf /var/lib/apt/lists/*
+
+RUN wget https://repo.anaconda.com/miniconda/Miniconda3-latest-Linux-x86_64.sh -O ~/miniconda.sh \
+    && bash ~/miniconda.sh -b -p /opt/conda \
+    && rm ~/miniconda.sh
+ENV PATH=/opt/conda/bin:$PATH
+
+# 显式接受 Anaconda 商业服务条款
+RUN conda tos accept --override-channels --channel https://repo.anaconda.com/pkgs/main && \
+    conda tos accept --override-channels --channel https://repo.anaconda.com/pkgs/r
+RUN conda config --remove channels defaults || true
+# --- 新增：配置 Conda 国内镜像源 ---
+RUN conda config --add channels https://mirrors.tuna.tsinghua.edu.cn/anaconda/pkgs/main/ && \
+    conda config --add channels https://mirrors.tuna.tsinghua.edu.cn/anaconda/pkgs/free/ && \
+    conda config --add channels https://mirrors.tuna.tsinghua.edu.cn/anaconda/cloud/conda-forge/ && \
+    conda config --set show_channel_urls yes
+
+
+WORKDIR /app
+
+COPY environment.yml .
+# 增加 --prune 参数确保环境干净，并增加重试次数
+RUN conda env create -f environment.yml -n speech_env || conda env create -f environment.yml -n speech_env
+
+SHELL ["conda", "run", "-n", "speech_env", "/bin/bash", "-c"]
+
+COPY . /app
+
+EXPOSE 8001
+
+CMD ["conda", "run", "-n", "speech_env", "uvicorn", "main:app", "--host", "0.0.0.0", "--port", "8001"]

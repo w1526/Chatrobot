@@ -1,0 +1,15 @@
+# 基础 Web 框架
+fastapi>=0.100.0
+uvicorn>=0.22.0
+python-multipart>=0.0.6
+requests>=2.31.0
+
+# 逻辑编排与记忆
+langgraph>=0.0.20
+mem0ai>=0.0.12
+sentence-transformers>=2.2.2  # Mem0 本地嵌入模型必须
+redis>=5.0.0                  # 与 redis_service 通信必须
+numpy>=1.24.0
+
+# 其它辅助
+pydantic>=2.0.0

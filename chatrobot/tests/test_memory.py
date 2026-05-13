@@ -1,0 +1,693 @@
+from __future__ import annotations
+
+import sys
+from pathlib import Path
+
+import pytest
+from fastapi.testclient import TestClient
+
+
+ROOT = Path(__file__).resolve().parents[1]
+if str(ROOT) not in sys.path:
+    sys.path.insert(0, str(ROOT))
+
+
+from memory.memory_extractor import MemoryExtractor  # noqa: E402
+from memory.mem0_memory import Mem0MemoryService  # noqa: E402
+from cognitive_module.intent_contract import DashScopeStructuredIntentSlots  # noqa: E402
+from cognitive_module.main import FallbackMemoryService, app, chat_graph, resolve_session_id, _detect_utterance_type  # noqa: E402
+
+
+class FakeEmbeddingService:
+    def __init__(self, *args, **kwargs):
+        self.vector_dim = 4
+        self.provider = "fake"
+        self.ok = True
+        self.degraded = False
+        self.reason = ""
+
+    def embed_text(self, text: str):
+        text = str(text or "")
+        base = float(len(text) % 10) / 10.0
+        return [base, base + 0.1, base + 0.2, base + 0.3]
+
+    def health_check(self):
+        return {
+            "ok": True,
+            "provider": self.provider,
+            "vector_dim": self.vector_dim,
+            "degraded": self.degraded,
+            "reason": self.reason,
+        }
+
+
+class FakeRedisVectorStore:
+    def __init__(self, redis_url: str, index_name: str, vector_dim: int, distance_metric: str = "COSINE"):
+        self.redis_url = redis_url
+        self.index_name = index_name
+        self.vector_dim = vector_dim
+        self.distance_metric = distance_metric
+        self.error = ""
+        self._records = {}
+
+    def connect(self):
+        return True
+
+    def ensure_index(self):
+        return True
+
+    def upsert_memory(self, memory_record):
+        self._records[str(memory_record["id"])] = dict(memory_record)
+        return dict(memory_record)
+
+    def search(self, query_embedding, user_id, top_k=5, min_score=0.3):
+        items = [v for v in self._records.values() if str(v.get("user_id")) == str(user_id)]
+        return [
+            {
+                "id": item["id"],
+                "content": item["content"],
+                "memory_type": item["memory_type"],
+                "score": 0.95,
+                "metadata": dict(item.get("metadata") or {}),
+                "created_at": item.get("created_at", ""),
+                "updated_at": item.get("updated_at", ""),
+            }
+            for item in items[:top_k]
+        ]
+
+    def list_user_memories(self, user_id, limit=50):
+        items = [v for v in self._records.values() if str(v.get("user_id")) == str(user_id)]
+        return items[:limit]
+
+    def delete_memory(self, user_id, memory_id):
+        if str(memory_id) in self._records:
+            del self._records[str(memory_id)]
+            return True
+        return False
+
+    def clear_user_memories(self, user_id):
+        ids = [k for k, v in self._records.items() if str(v.get("user_id")) == str(user_id)]
+        for key in ids:
+            self._records.pop(key, None)
+        return {"ok": True, "deleted": len(ids)}
+
+    def listall(self):
+        return list(self._records.values())
+
+    def health_check(self):
+        return {
+            "ok": True,
+            "redis_connected": True,
+            "index_exists": True,
+            "index_name": self.index_name,
+            "memory_count": len(self._records),
+            "distance_metric": self.distance_metric,
+            "vector_dim": self.vector_dim,
+            "error": "",
+        }
+
+
+class FakeMemoryBackend:
+    def __init__(self):
+        self.records = {}
+        self.extractor = MemoryExtractor()
+
+    def _bucket(self, user_id):
+        return self.records.setdefault(str(user_id), [])
+
+    def write_memory(self, user_id, user_text, assistant_text, context=None):
+        bucket = self._bucket(user_id)
+        extractions = self.extractor.extract(user_text, assistant_text)
+        if not extractions:
+            return {
+                "ok": True,
+                "backend": "mem0",
+                "degraded": False,
+                "extracted_memories": [],
+                "written_memories": [],
+                "written": 0,
+                "errors": [],
+            }
+        by_fact = {str((row.get("metadata") or {}).get("fact_key") or row.get("fact_key") or ""): row for row in bucket}
+        items = []
+        for item in extractions:
+            metadata = dict(item.get("metadata") or {})
+            fact_key = str(metadata.get("fact_key") or "")
+            record = {
+                "id": fact_key or f"{len(bucket) + len(items) + 1}",
+                "user_id": str(user_id),
+                "content": item["content"],
+                "memory_type": item["memory_type"],
+                "importance": item.get("importance", 0.0),
+                "metadata": metadata,
+                "created_at": "2026-01-01T00:00:00+00:00",
+                "updated_at": "2026-01-01T00:00:00+00:00",
+                "fact_key": fact_key,
+            }
+            by_fact[fact_key] = record
+            items.append(record)
+        self.records[str(user_id)] = list(by_fact.values())
+        return {
+            "ok": True,
+            "backend": "mem0",
+            "degraded": False,
+            "extracted_memories": extractions,
+            "written_memories": items,
+            "written": len(items),
+            "errors": [],
+        }
+
+    def retrieve_memory(self, user_id, query, top_k=5, limit=None):
+        bucket = list(self.records.get(str(user_id), []))
+        q = str(query or "")
+        if not bucket:
+            return []
+        if "喜欢" in q or "偏好" in q or "音乐" in q:
+            bucket = [row for row in bucket if row.get("memory_type") in {"preference", "profile", "family", "health", "routine"}]
+        return [
+            {
+                "id": row["id"],
+                "content": row["content"],
+                "memory_type": row["memory_type"],
+                "score": 0.95,
+                "metadata": dict(row.get("metadata") or {}),
+                "created_at": row.get("created_at", ""),
+                "updated_at": row.get("updated_at", ""),
+            }
+            for row in bucket[: max(1, top_k)]
+        ]
+
+    def list_memories(self, user_id, limit=50):
+        return list(self.records.get(str(user_id), []))[:limit]
+
+    def delete_memory(self, user_id, memory_id):
+        bucket = self.records.get(str(user_id), [])
+        before = len(bucket)
+        self.records[str(user_id)] = [row for row in bucket if str(row.get("id")) != str(memory_id)]
+        return {"ok": len(self.records[str(user_id)]) < before, "memory_id": str(memory_id)}
+
+    def clear_memories(self, user_id):
+        deleted = len(self.records.get(str(user_id), []))
+        self.records[str(user_id)] = []
+        return {"ok": True, "deleted": deleted}
+
+    def health_check(self):
+        total = sum(len(v) for v in self.records.values())
+        return {
+            "ok": True,
+            "mode": "mem0",
+            "degraded": False,
+            "reason": "",
+            "last_error": "",
+            "user_id_strategy": "single_user_mode",
+            "write_enabled": True,
+            "retrieve_enabled": True,
+            "redis": {"connected": True, "index_exists": True, "index_name": "chatrobot_memories", "memory_count": total},
+            "embedding": {"provider": "fake", "vector_dim": 4, "ok": True, "degraded": False, "reason": ""},
+        }
+
+    def get_recent_user_texts(self, user_id, limit=12):
+        return [row.get("content", "") for row in self.records.get(str(user_id), [])][-limit:]
+
+
+class FakeActionExecutor:
+    def execute(self, state):
+        return {"action_type": "normal_action", "result": "已准备推荐。", "severity": "low"}
+
+
+@pytest.fixture()
+def patched_chat_graph(monkeypatch):
+    fake_mem = FakeMemoryBackend()
+    monkeypatch.setattr(chat_graph, "_dashscope_intent_slots", DashScopeStructuredIntentSlots(enable_remote=False))
+    monkeypatch.setattr(chat_graph, "_mem0", fake_mem)
+    monkeypatch.setattr(chat_graph, "_memory_backend_mode", "mem0")
+    monkeypatch.setattr(chat_graph, "_memory_backend_degraded", False)
+    monkeypatch.setattr(chat_graph, "_memory_backend_reason", "")
+    monkeypatch.setattr(chat_graph, "_action_executor", FakeActionExecutor())
+    monkeypatch.setattr("cognitive_module.main.call_llm_with_retry", lambda prompt: ("好的，我已经处理好了。", "fake"))
+    monkeypatch.setattr("cognitive_module.main.iter_llm_stream_token_text", lambda prompt: iter(()))
+    monkeypatch.setattr("cognitive_module.main.should_search", lambda text: False)
+    chat_graph._pending_clarifications.clear()
+    chat_graph._session_turns.clear()
+    chat_graph._session_memory.clear()
+    return fake_mem
+
+
+def test_memory_extractor_rules():
+    extractor = MemoryExtractor()
+    items = extractor.extract("我叫王灿，我喜欢听川剧。我有高血压，每天早上八点吃降压药。", "")
+    contents = {item["content"] for item in items}
+    assert "用户姓名是王灿" in contents
+    assert "用户喜欢听川剧" in contents
+    assert "用户有高血压" in contents
+    assert "用户每天早上八点吃降压药" in contents
+    assert extractor.extract("上海天气怎么样？", "") == []
+    multi = extractor.extract("我现在住在上海，平时喜欢散散步，听听音乐", "")
+    assert any(item["content"] == "用户现在住在上海" for item in multi)
+    assert any(item["content"] == "用户喜欢散步" for item in multi)
+    assert any(item["content"] == "用户喜欢听音乐" for item in multi)
+    assert all(item["content"] != "用户平时喜欢散散步" for item in multi)
+    assert extractor.extract("给我放一首舒缓的音乐", "") == []
+    assert extractor.extract("我比较喜欢舒缓的音乐吧", "")[0]["content"] == "用户比较喜欢舒缓的音乐"
+    assert extractor.extract("你知道我喜欢什么吗", "") == []
+    assert extractor.extract("我喜欢什么？", "") == []
+    assert extractor.extract("根据我记住的信息，你喜欢听音乐", "") == []
+
+
+def test_mem0_memory_service_write_search_and_clear(monkeypatch):
+    from memory import mem0_memory as module
+
+    monkeypatch.setattr(module, "EmbeddingService", FakeEmbeddingService)
+    monkeypatch.setattr(module, "RedisVectorStore", FakeRedisVectorStore)
+
+    service = Mem0MemoryService()
+    out = service.write_memory("wangca", "我喜欢听川剧", "好的，我记住了。")
+    assert out["ok"] is True
+    assert out["backend"] == "mem0"
+    assert out["written"] == 1
+    assert out["written_memories"][0]["metadata"]["source"] == "user_input"
+    assert out["written_memories"][0]["metadata"]["created_from"] == "original_user_text"
+
+    again = service.write_memory("wangca", "我喜欢听川剧", "我还记得。")
+    assert again["ok"] is True
+
+    memories = service.list_memories("wangca")
+    assert len(memories) == 1
+    assert memories[0]["content"] == "用户喜欢听川剧"
+
+    hits = service.retrieve_memory("wangca", "我喜欢什么")
+    assert hits
+    assert hits[0]["content"] == "用户喜欢听川剧"
+
+    blocked = service.write_memory("wangca", "你知道我喜欢什么吗", "我查一下")
+    assert blocked["written"] == 0
+    assert blocked["reason"] == "question_not_write"
+    assert len(service.list_memories("wangca")) == 1
+
+    deleted = service.delete_memory("wangca", memories[0]["id"])
+    assert deleted["ok"] is True
+    assert service.list_memories("wangca") == []
+
+    cleared = service.clear_memories("wangca")
+    assert cleared["ok"] is True
+
+
+def test_fallback_memory_service_health_and_list():
+    svc = FallbackMemoryService()
+    svc.write_memory("wangca", "我喜欢听川剧", "好的")
+    health = svc.health_check()
+    assert health["mode"] == "fallback_in_memory"
+    assert health["degraded"] is True
+    items = svc.retrieve_memory("wangca", "喜欢", top_k=5)
+    assert items
+    assert items[0]["content"] == "用户喜欢听川剧"
+    assert svc.clear_memories("wangca")["deleted"] >= 1
+
+
+@pytest.mark.parametrize(
+    ("text", "pending_state", "expected"),
+    [
+        ("你好", None, {"intent": "greeting", "utterance_type": "greeting"}),
+        ("今天天气怎么样", None, {"intent": "weather_query", "slots": {"date": "today"}, "missing_slots": ["city"]}),
+        (
+            "上海",
+            {
+                "active": True,
+                "intent": "weather_query",
+                "missing_slots": ["city"],
+                "filled_slots": {"date": "today"},
+                "question": "你想查询哪个城市的天气？",
+            },
+            {"intent": "weather_query", "utterance_type": "answer", "slots": {"city": "上海", "date": "today"}},
+        ),
+        ("上海天气怎么样", None, {"intent": "weather_query", "slots": {"city": "上海"}, "should_write_memory": False}),
+        ("我住在上海", None, {"intent": "self_disclosure", "utterance_type": "statement", "should_execute_action": False, "should_write_memory": True, "intent_strength": "soft"}),
+        ("我比较喜欢舒缓的音乐", None, {"intent": "preference_share", "utterance_type": "statement", "should_execute_action": False, "should_write_memory": True, "intent_strength": "soft"}),
+        ("给我放一首舒缓的音乐", None, {"intent": "content_request", "utterance_type": "request", "slots": {"content_type": "music", "mood": "舒缓"}, "should_write_memory": False}),
+        ("提醒哈我吃药", None, {"intent": "reminder_create", "slots": {"reminder_content": "吃药"}, "missing_slots": ["time"]}),
+        ("我脑壳有点昏", None, {"intent": "health_state_share", "utterance_type": "statement", "slots": {"symptom": "头晕"}, "should_execute_action": False, "intent_strength": "soft"}),
+        ("你知道我喜欢什么吗", None, {"intent": "memory_query", "slots": {"query_type": "preference"}, "should_execute_action": False}),
+        ("算了", None, {"intent": "cancel", "utterance_type": "cancel"}),
+        ("摆个故事给我听", None, {"intent": "content_request", "slots": {"content_type": "story"}, "should_write_memory": False}),
+    ],
+)
+def test_fixed_intent_contract_examples(text, pending_state, expected):
+    result = DashScopeStructuredIntentSlots(enable_remote=False).extract(text, pending_state=pending_state)
+    assert result.intent == expected["intent"]
+    if "utterance_type" in expected:
+        assert result.utterance_type == expected["utterance_type"]
+    for key, value in expected.get("slots", {}).items():
+        assert result.slots.get(key) == value
+    if expected["intent"] == "content_request" and expected.get("slots", {}).get("content_type") == "story":
+        assert "mood" not in result.slots
+    if "missing_slots" in expected:
+        assert result.missing_slots == expected["missing_slots"]
+        assert result.requires_clarification is bool(expected["missing_slots"])
+    if "should_execute_action" in expected:
+        assert result.should_execute_action is expected["should_execute_action"]
+    if "should_write_memory" in expected:
+        assert result.should_write_memory is expected["should_write_memory"]
+    if "intent_strength" in expected:
+        assert result.intent_strength == expected["intent_strength"]
+
+
+def test_pending_content_request_does_not_absorb_preference_statement():
+    pending_state = {
+        "active": True,
+        "intent": "content_request",
+        "missing_slots": ["content_type"],
+        "filled_slots": {},
+        "question": "你想听故事、新闻、音乐，还是其他内容？",
+    }
+    result = DashScopeStructuredIntentSlots(enable_remote=False).extract("我比较喜欢舒缓的音乐", pending_state=pending_state)
+    assert result.intent == "preference_share"
+    assert result.utterance_type == "statement"
+    assert result.should_write_memory is True
+    assert result.should_execute_action is False
+
+
+def test_name_statement_is_not_swallowed_by_greeting():
+    result = _detect_utterance_type("你好，我是王大爷", "chat", {}, None)
+    assert result["utterance_type"] == "statement"
+    assert result["intent"] == "self_disclosure"
+    assert result["should_write_memory"] is True
+    assert any(item["content"] == "用户姓名是王大爷" for item in result["memory_candidates"])
+
+
+def test_statement_turn_routes_through_llm_then_memory_writer(patched_chat_graph):
+    client = TestClient(app)
+    resp = client.post(
+        "/api/graph/diagnose",
+        json={"session_id": "u1", "text": "我现在住在上海，平时喜欢散散步，听听音乐"},
+    )
+    data = resp.json()
+    assert data["utterance_type"] == "statement"
+    assert data["intent"] in {"self_disclosure", "preference_share", "memory_candidate"}
+    assert data["should_write_memory"] is True
+    assert data["should_execute_action"] is False
+    assert data["route"] == ["dialect_normalizer", "intent_slot", "memory_retriever", "units", "action_executor", "mcp_content", "llm_decision_hub", "response_generator", "memory_writer", "memory_cleanup"]
+    assert data["final_response"] == "好的，我已经处理好了。"
+    listed = client.get("/api/memory/list", params={"user_id": "u1"}).json()["items"]
+    assert any(item["content"] == "用户现在住在上海" for item in listed)
+    assert any(item["content"] == "用户喜欢散步" for item in listed)
+    assert any(item["content"] == "用户喜欢听音乐" for item in listed)
+
+
+def test_pending_weather_clarification_accepts_answer_and_rejects_conflicting_request(patched_chat_graph):
+    client = TestClient(app)
+    session_id = resolve_session_id("u2")
+    chat_graph._pending_clarifications[session_id] = {
+        "active": True,
+        "intent": "weather_query",
+        "missing_slots": ["city"],
+        "filled_slots": {"date": "today"},
+        "question": "你想查询哪个城市的天气？",
+        "turn_id": 1,
+        "created_turn_id": 1,
+        "last_turn_id": 1,
+        "history": [],
+    }
+    first = client.post("/api/graph/diagnose", json={"session_id": "u2", "text": "上海"}).json()
+    assert first["utterance_type"] == "answer"
+    assert first["intent"] == "weather_query"
+    assert first["slots"]["city"] == "上海"
+    assert first["slots"]["date"] == "today"
+    assert first["requires_clarification"] is False
+    assert first["should_execute_action"] is True
+    assert "memory_retriever" in first["route"]
+    assert "action_executor" in first["route"]
+    assert "response_generator" in first["route"]
+
+    chat_graph._pending_clarifications[session_id] = {
+        "active": True,
+        "intent": "weather_query",
+        "missing_slots": ["city"],
+        "filled_slots": {"date": "today"},
+        "question": "你想查询哪个城市的天气？",
+        "turn_id": 2,
+        "created_turn_id": 2,
+        "last_turn_id": 2,
+        "history": [],
+    }
+    second = client.post("/api/graph/diagnose", json={"session_id": "u2", "text": "提醒我吃药"}).json()
+    assert second["intent"] == "reminder_create"
+    assert second["utterance_type"] == "request"
+    assert second["slots"]["reminder_content"] == "吃药"
+    assert second["requires_clarification"] is True
+    assert second["route"] == ["dialect_normalizer", "intent_slot", "clarify"]
+
+
+def test_content_request_with_mood_executes_without_reasking(patched_chat_graph):
+    client = TestClient(app)
+    data = client.post(
+        "/api/graph/diagnose",
+        json={"session_id": "u3", "text": "给我放一首舒缓的音乐"},
+    ).json()
+    assert data["utterance_type"] == "request"
+    assert data["intent"] == "content_request"
+    assert data["slots"]["content_type"] == "music"
+    assert data["should_execute_action"] is True
+    assert data["requires_clarification"] is False
+    assert data["route"][0:3] == ["dialect_normalizer", "intent_slot", "memory_retriever"]
+
+
+def test_music_preference_can_be_recalled_from_memory(patched_chat_graph):
+    client = TestClient(app)
+    client.post("/api/graph/diagnose", json={"session_id": "u4", "text": "我比较喜欢舒缓的音乐吧"})
+    recall = client.post("/api/graph/diagnose", json={"session_id": "u4", "text": "你知道我喜欢什么吗"}).json()
+    assert "舒缓的音乐" in recall["final_response"]
+    assert recall["intent"] == "memory_query"
+
+
+def test_weather_query_does_not_write_residence_memory(patched_chat_graph):
+    client = TestClient(app)
+    data = client.post("/api/graph/diagnose", json={"session_id": "u5", "text": "上海天气怎么样"}).json()
+    assert data["intent"] == "weather_query"
+    assert data["utterance_type"] == "request"
+    assert data["should_write_memory"] is False
+    assert data["should_execute_action"] is True
+    assert all(item["content"] != "用户住在上海" for item in data.get("memory_candidates", []))
+
+
+def test_memory_statement_routes_can_be_inspected_with_detect_utterance_type():
+    result = _detect_utterance_type("我比较喜欢舒缓的音乐吧", "content_request", {"content_type": "music", "mood": "舒缓"}, None)
+    assert result["utterance_type"] == "statement"
+    assert result["intent"] == "preference_share"
+    assert result["should_write_memory"] is True
+    assert result["should_execute_action"] is False
+
+
+@pytest.mark.parametrize(
+    ("text", "expected_intent", "risk_level"),
+    [
+        ("我昨天熬夜熬到4点才睡，今早上7点就起了，到现在也没怎么补觉", "health_state_share", "low"),
+        ("我最近总是睡得很晚，白天有点困", "health_state_share", "low"),
+        ("我头有点晕，可能是没睡好", "health_state_share", "medium"),
+    ],
+)
+def test_health_state_shares_are_soft_llm_decision(text, expected_intent, risk_level):
+    result = DashScopeStructuredIntentSlots(enable_remote=False).extract(text)
+    assert result.intent == expected_intent
+    assert result.intent_strength == "soft"
+    assert result.is_action_request is False
+    assert result.should_execute_action is False
+    assert result.requires_clarification is False
+    assert result.route == "llm_decision"
+    assert result.risk_level == risk_level
+    assert result.clarification_question == ""
+
+
+def test_sleep_deprivation_diagnose_does_not_directly_ask_symptom(patched_chat_graph):
+    client = TestClient(app)
+    data = client.post(
+        "/api/graph/diagnose",
+        json={"session_id": "sleep-soft", "text": "我昨天熬夜熬到4点才睡，今早上7点就起了，到现在也没怎么补觉"},
+    ).json()
+    assert data["intent"] == "health_state_share"
+    assert data["intent_strength"] == "soft"
+    assert data["is_action_request"] is False
+    assert data["requires_clarification"] is False
+    assert data["should_execute_action"] is False
+    assert data["route"] == ["dialect_normalizer", "intent_slot", "memory_retriever", "units", "action_executor", "mcp_content", "llm_decision_hub", "response_generator", "memory_writer", "memory_cleanup"]
+    assert data["final_response"] != "你现在主要哪里不舒服？"
+    assert "哪里不舒服" not in data["final_response"]
+
+
+def test_health_emergency_is_strong_high_risk():
+    result = DashScopeStructuredIntentSlots(enable_remote=False).extract("我胸口很痛，喘不上气")
+    assert result.intent == "health_emergency"
+    assert result.intent_strength == "strong"
+    assert result.is_action_request is True
+    assert result.should_execute_action is True
+    assert result.requires_clarification is False
+    assert result.risk_level == "high"
+
+
+def test_weather_and_reminder_are_strong_action_intents():
+    weather = DashScopeStructuredIntentSlots(enable_remote=False).extract("明天上海天气怎么样")
+    assert weather.intent == "weather_query"
+    assert weather.intent_strength == "strong"
+    assert weather.route == "action_executor"
+    assert weather.slots["city"] == "上海"
+    assert weather.slots["date"] == "tomorrow"
+    assert weather.requires_clarification is False
+
+    reminder = DashScopeStructuredIntentSlots(enable_remote=False).extract("提醒我晚上8点吃药")
+    assert reminder.intent == "reminder_create"
+    assert reminder.intent_strength == "strong"
+    assert reminder.route == "action_executor"
+    assert reminder.requires_clarification is False
+    assert reminder.slots["reminder_content"] == "吃药"
+    assert reminder.slots["time"] == "晚上8点"
+
+
+def test_preference_share_is_memory_candidate_soft_intent():
+    result = DashScopeStructuredIntentSlots(enable_remote=False).extract("我平时喜欢散步，听音乐，喜欢吃水果")
+    assert result.intent == "preference_share"
+    assert result.intent_strength == "soft"
+    assert result.is_action_request is False
+    assert result.memory_candidate is True
+    assert result.should_write_memory is True
+    assert result.route == "llm_decision"
+
+
+def test_preference_extraction_does_not_create_negative_memory():
+    extractor = MemoryExtractor()
+    items = extractor.extract("我平时喜欢散步，听听音乐，喜欢吃水果", "")
+    contents = {item["content"] for item in items}
+    assert "用户喜欢散步" in contents
+    assert "用户喜欢听音乐" in contents
+    assert "用户喜欢水果" in contents
+    assert "用户不喜欢听音乐" not in contents
+
+
+def test_memory_query_is_not_memory_write_intent():
+    result = DashScopeStructuredIntentSlots(enable_remote=False).extract("你知道我喜欢什么吗")
+    assert result.intent == "memory_query"
+    assert result.intent_strength == "soft"
+    assert result.is_action_request is False
+    assert result.memory_candidate is False
+    assert result.should_write_memory is False
+    assert result.requires_clarification is False
+    assert result.route == "memory_retriever"
+
+
+def test_memory_query_does_not_write_new_preference(patched_chat_graph):
+    client = TestClient(app)
+    session_id = "mq-no-write"
+    before = client.get("/api/memory/list", params={"user_id": session_id}).json()["items"]
+    data = client.post("/api/graph/diagnose", json={"session_id": session_id, "text": "你知道我喜欢什么吗"}).json()
+    after = client.get("/api/memory/list", params={"user_id": session_id}).json()["items"]
+    assert data["intent"] == "memory_query"
+    assert data["should_write_memory"] is False
+    assert after == before
+    assert data["final_response"] == "我现在还没有记住你的具体爱好，你可以告诉我，我会记下来。"
+
+
+def test_memory_query_answers_only_trusted_preferences(patched_chat_graph):
+    client = TestClient(app)
+    session_id = "pref-answer"
+    client.post("/api/graph/diagnose", json={"session_id": session_id, "text": "我平时喜欢散步，听听音乐，喜欢吃水果"})
+    data = client.post("/api/graph/diagnose", json={"session_id": session_id, "text": "你知道我喜欢什么吗"}).json()
+    assert data["intent"] == "memory_query"
+    assert data["final_response"] == "我记得你平时喜欢散步、听音乐，也喜欢水果。"
+    assert "不喜欢听音乐" not in data["final_response"]
+
+
+def test_memory_query_detects_conflicting_preference(patched_chat_graph):
+    fake_mem = patched_chat_graph
+    client = TestClient(app)
+    user_id = resolve_session_id("pref-conflict")
+    fake_mem.records[user_id] = [
+        {
+            "id": "like-music",
+            "user_id": user_id,
+            "content": "用户喜欢听音乐",
+            "memory_type": "preference",
+            "metadata": {},
+            "created_at": "2026-01-01T00:00:00+00:00",
+        },
+        {
+            "id": "dislike-music",
+            "user_id": user_id,
+            "content": "用户不喜欢听音乐",
+            "memory_type": "preference",
+            "metadata": {},
+            "created_at": "2026-01-02T00:00:00+00:00",
+        },
+    ]
+    data = client.post("/api/graph/diagnose", json={"session_id": "pref-conflict", "text": "你知道我喜欢什么吗"}).json()
+    assert data["final_response"] == "我这里的记录有点冲突，我记得你提到过音乐，但不确定是否准确，你可以再告诉我一次。"
+    assert "你喜欢听音乐，不喜欢听音乐" not in data["final_response"]
+
+
+def test_identity_memory_write_and_query(patched_chat_graph):
+    client = TestClient(app)
+    session_id = "identity-wangdaye"
+    client.post("/api/graph/diagnose", json={"session_id": session_id, "text": "你好，我是王大爷"})
+    data = client.post("/api/graph/diagnose", json={"session_id": session_id, "text": "你知道我是谁吗"}).json()
+    assert data["intent"] == "memory_query"
+    assert data["should_write_memory"] is False
+    assert data["final_response"] == "我记得，你是王大爷。"
+
+
+def test_reminder_does_not_write_preference_memory(patched_chat_graph):
+    client = TestClient(app)
+    session_id = "reminder-no-memory"
+    data = client.post("/api/graph/diagnose", json={"session_id": session_id, "text": "提醒我晚上8点吃药"}).json()
+    assert data["intent"] == "reminder_create"
+    assert data["should_write_memory"] is False
+    listed = client.get("/api/memory/list", params={"user_id": session_id}).json()["items"]
+    assert all("喜欢吃药" not in item.get("content", "") for item in listed)
+
+
+def test_health_state_expression_can_be_memory_candidate_without_diagnosis():
+    extractor = MemoryExtractor()
+    items = extractor.extract("我昨天熬夜熬到4点才睡，今早上7点就起了，到现在也没怎么补觉", "")
+    assert any(item["memory_type"] == "health_state" for item in items)
+    assert all("诊断" not in item["content"] for item in items)
+
+
+def test_mem0_search_marks_preference_conflicts(monkeypatch):
+    from memory import mem0_memory as module
+
+    monkeypatch.setattr(module, "EmbeddingService", FakeEmbeddingService)
+    monkeypatch.setattr(module, "RedisVectorStore", FakeRedisVectorStore)
+
+    service = Mem0MemoryService()
+    service.write_memory("conflict-user", "我喜欢听音乐", "好")
+    service.write_memory("conflict-user", "我不喜欢听音乐", "好")
+    hits = service.search_memory("喜欢 音乐", user_id="conflict-user", limit=10)
+    conflict_hits = [item for item in hits if (item.get("metadata") or {}).get("conflict")]
+    assert conflict_hits
+    assert {item["content"] for item in conflict_hits} == {"用户喜欢听音乐", "用户不喜欢听音乐"}
+
+
+def test_memory_config_uses_local_bge_path():
+    from memory import memory_config
+
+    assert memory_config.MEMORY_BACKEND == "mem0"
+    assert memory_config.EMBEDDING_MODEL_PATH.endswith("chatrobot/models/embedding/bge-small-zh-v1.5")
+
+
+def test_memory_health_and_write_test_api_expose_backend_details(patched_chat_graph):
+    client = TestClient(app)
+    health = client.get("/api/memory/health").json()
+    assert health["ok"] is True
+    assert health["mode"] == "mem0"
+    assert health["write_enabled"] is True
+    assert health["retrieve_enabled"] is True
+    assert health["embedding"]["provider"] == "fake"
+
+    out = client.post(
+        "/api/memory/write_test",
+        json={
+            "user_id": "wangca",
+            "user_text": "我现在住在上海，平时喜欢散步，也喜欢听舒缓的音乐。",
+            "assistant_text": "好的，我记住了。",
+        },
+    ).json()
+    assert out["ok"] is True
+    assert out["backend"] == "mem0"
+    assert any(item["content"] == "用户现在住在上海" for item in out["extracted_memories"])
+    assert any(item["content"] == "用户喜欢听舒缓的音乐" for item in out["written_memories"])

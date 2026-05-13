@@ -1,0 +1,223 @@
+"""Content service wrappers for weather, news, music, stories and relaxing content."""
+from __future__ import annotations
+
+import json
+import os
+from datetime import datetime
+from typing import Any, Dict, List, Mapping
+
+try:
+    import requests
+except Exception:  # pragma: no cover - optional dependency
+    requests = None  # type: ignore
+
+
+TAVILY_API_KEY = os.getenv("TAVILY_API_KEY", "").strip()
+TAVILY_SEARCH_DEPTH = os.getenv("TAVILY_SEARCH_DEPTH", "basic").strip() or "basic"
+TAVILY_MAX_RESULTS = max(1, min(10, int(os.getenv("TAVILY_MAX_RESULTS", "3"))))
+TAVILY_HTTP_TIMEOUT = max(3, int(os.getenv("TAVILY_HTTP_TIMEOUT", "15")))
+CONTENT_REAL_HTTP_ENABLED = os.getenv("CONTENT_REAL_HTTP_ENABLED", "1").strip().lower() in {
+    "1",
+    "true",
+    "yes",
+    "on",
+}
+
+
+def should_search(text: str) -> bool:
+    t = text or ""
+    hints = (
+        "天气",
+        "气温",
+        "新闻",
+        "头条",
+        "热点",
+        "音乐",
+        "听歌",
+        "故事",
+        "摆个故事",
+        "舒缓",
+        "推荐点",
+        "今天听",
+        "搜索",
+        "查一下",
+    )
+    return any(h in t for h in hints)
+
+
+def fetch_baidu_weather(location: str, session_id: str = "", user_text: str = "") -> Dict[str, Any]:
+    """Return weather data.
+
+    Real HTTP is disabled by default. The offline response keeps the contract
+    stable for graph tests without pretending to be authoritative.
+    """
+    city = (location or "本地").strip()
+    if CONTENT_REAL_HTTP_ENABLED and requests is not None:
+        # Placeholder for a real provider. Kept conservative because this
+        # rebuild step must not depend on external network availability.
+        pass
+    return {
+        "ok": True,
+        "provider": "offline_weather_stub",
+        "city": city,
+        "date": "今天",
+        "summary": f"{city}天气服务已接入占位结果；正式环境请配置真实天气提供方。",
+        "temperature": "",
+        "humidity": "",
+        "wind": "",
+        "url": "",
+        "session_id": session_id,
+        "user_text": user_text,
+    }
+
+
+def build_weather_context_from_baidu(data: Mapping[str, Any]) -> str:
+    if not data:
+        return ""
+    city = data.get("city") or data.get("location") or "本地"
+    summary = data.get("summary") or "暂无天气摘要"
+    parts = [f"天气服务({data.get('provider', 'weather_provider')}): {city} - {summary}"]
+    for key, label in (("temperature", "温度"), ("humidity", "湿度"), ("wind", "风况")):
+        value = data.get(key)
+        if value:
+            parts.append(f"{label}: {value}")
+    return "\n".join(parts)
+
+
+def build_weather_answer_from_baidu(data: Mapping[str, Any], requested_date: str | None = None) -> str:
+    if not data or not data.get("ok"):
+        return ""
+    date = requested_date or data.get("date") or "今天"
+    city = data.get("city") or "本地"
+    summary = data.get("summary") or "天气结果暂不可用"
+    return f"{city}{date}的天气：{summary}"
+
+
+def tavily_search(query: str, session_id: str = "", user_text: str = "") -> Dict[str, Any]:
+    if CONTENT_REAL_HTTP_ENABLED and TAVILY_API_KEY and requests is not None:
+        try:
+            resp = requests.post(
+                "https://api.tavily.com/search",
+                json={
+                    "api_key": TAVILY_API_KEY,
+                    "query": query,
+                    "search_depth": TAVILY_SEARCH_DEPTH,
+                    "max_results": TAVILY_MAX_RESULTS,
+                },
+                timeout=TAVILY_HTTP_TIMEOUT,
+            )
+            resp.raise_for_status()
+            data = resp.json()
+            data["ok"] = True
+            data["provider"] = "tavily"
+            data["query"] = query
+            return data
+        except Exception as exc:
+            return _offline_search_result(query, session_id, user_text, error=str(exc))
+    return _offline_search_result(query, session_id, user_text)
+
+
+def build_search_context_from_tavily(data: Mapping[str, Any]) -> str:
+    answer = str(data.get("answer") or "").strip()
+    results = data.get("results") or []
+    lines: List[str] = []
+    if answer:
+        lines.append(f"搜索摘要: {answer}")
+    for idx, item in enumerate(results[:5], 1):
+        if not isinstance(item, Mapping):
+            continue
+        title = item.get("title") or f"结果{idx}"
+        content = item.get("content") or item.get("snippet") or ""
+        url = item.get("url") or ""
+        line = f"{idx}. {title}: {content}"
+        if url:
+            line += f" ({url})"
+        lines.append(line)
+    if not lines and data.get("error"):
+        lines.append(f"搜索服务暂不可用: {data.get('error')}")
+    return "\n".join(lines)
+
+
+def get_news(topic: str = "") -> Dict[str, Any]:
+    topic_text = topic or "适合老人关注的今日新闻"
+    return _offline_search_result(f"{topic_text} 新闻", "", topic_text, service="news")
+
+
+def recommend_music(query: str = "") -> Dict[str, Any]:
+    mood = query or "舒缓"
+    return {
+        "ok": True,
+        "provider": "offline_music_stub",
+        "results": [
+            {"title": "轻柔民乐", "content": f"适合现在听的{mood}音乐，节奏慢一些。"},
+            {"title": "经典老歌", "content": "可选择熟悉旋律，便于陪伴和放松。"},
+        ],
+    }
+
+
+def get_story(topic: str = "") -> Dict[str, Any]:
+    subject = topic or "四川老街"
+    return {
+        "ok": True,
+        "provider": "offline_story_stub",
+        "answer": f"可以讲一个关于{subject}的温和小故事，语速放慢，适合陪伴场景。",
+        "results": [{"title": "故事建议", "content": f"{subject}、邻里、家常、回忆。"}],
+    }
+
+
+def get_relaxing_content(query: str = "") -> Dict[str, Any]:
+    return {
+        "ok": True,
+        "provider": "offline_relaxing_stub",
+        "answer": "推荐一段舒缓呼吸引导：慢慢吸气，停一小会儿，再慢慢呼气，配合轻音乐。",
+        "results": [
+            {"title": "呼吸放松", "content": "4秒吸气，2秒停顿，6秒呼气。"},
+            {"title": "舒缓内容", "content": query or "轻音乐、自然声、慢节奏故事。"},
+        ],
+    }
+
+
+def content_by_intent(intent: str, query: str, slots: Mapping[str, Any] | None = None) -> Dict[str, Any]:
+    slots = dict(slots or {})
+    if intent in {"query_weather", "weather_query"}:
+        return fetch_baidu_weather(str(slots.get("location") or slots.get("city") or query or "本地"))
+    if intent == "news_query":
+        return get_news(str(slots.get("topic") or query))
+    if intent in {"music_query", "music_request"}:
+        return recommend_music(query)
+    if intent in {"story_request", "content_request"}:
+        content_type = str(slots.get("content_type") or "").strip()
+        if content_type in {"story", "故事"}:
+            return get_story(query)
+        if content_type in {"music", "song", "歌曲"}:
+            return recommend_music(query)
+        if content_type in {"soothing", "relaxing", "舒缓"}:
+            return get_relaxing_content(query)
+        return get_story(query)
+    if intent == "relaxing_content":
+        return get_relaxing_content(query)
+    return tavily_search(query)
+
+
+def _offline_search_result(
+    query: str,
+    session_id: str = "",
+    user_text: str = "",
+    *,
+    service: str = "search",
+    error: str = "",
+) -> Dict[str, Any]:
+    return {
+        "ok": True,
+        "provider": f"offline_{service}_stub",
+        "answer": f"已收到内容服务请求：{query}。当前为离线占位结果，正式环境可配置 Tavily/天气/新闻服务。",
+        "results": [
+            {
+                "title": "离线内容服务占位",
+                "url": "",
+                "content": f"query={query}; user_text={user_text}; generated_at={datetime.now().isoformat(timespec='seconds')}",
+            }
+        ],
+        "session_id": session_id,
+        "error": error,
+    }

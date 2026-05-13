@@ -1,0 +1,171 @@
+services:
+  redis:
+    image: redis/redis-stack-server:latest
+    container_name: chatrobot_rebuild_redis
+    ports:
+      - "${REDIS_PORT:-6379}:6379"
+    volumes:
+      - redis_data:/data
+    healthcheck:
+      test: ["CMD", "redis-cli", "ping"]
+      interval: 10s
+      timeout: 3s
+      retries: 10
+    restart: unless-stopped
+
+  cognitive_service:
+    build:
+      context: ./cognitive_module
+    image: chatrobot-cognitive_service:rebuild
+    container_name: chatrobot_rebuild_cognitive_v2
+    depends_on:
+      - redis
+      - speech_service
+      - llm_service
+      - vision_service
+    environment:
+      REDIS_URL: ${REDIS_URL:-redis://redis:6379/0}
+      SINGLE_USER_MODE: ${SINGLE_USER_MODE:-true}
+      PRIMARY_USER_ID: ${PRIMARY_USER_ID:-wangca}
+      MEMORY_BACKEND: ${MEMORY_BACKEND:-mem0}
+      MEMORY_INDEX_NAME: ${MEMORY_INDEX_NAME:-chatrobot_memories}
+      MEMORY_TOP_K: ${MEMORY_TOP_K:-5}
+      MEMORY_MIN_SCORE: ${MEMORY_MIN_SCORE:-0.45}
+      MEMORY_VECTOR_DIM: ${MEMORY_VECTOR_DIM:-512}
+      MEMORY_DISTANCE_METRIC: ${MEMORY_DISTANCE_METRIC:-COSINE}
+      EMBEDDING_PROVIDER: ${EMBEDDING_PROVIDER:-local_bge}
+      EMBEDDING_MODEL_PATH: ${EMBEDDING_MODEL_PATH:-/models/embedding/bge-small-zh-v1.5}
+      DASHSCOPE_EMBEDDING_MODEL: ${DASHSCOPE_EMBEDDING_MODEL:-text-embedding-v3}
+      DASHSCOPE_API_KEY: ${DASHSCOPE_API_KEY:-}
+      LLM_SERVICE_URL: ${LLM_SERVICE_URL:-http://llm_service:8000}
+      LLM_RESPONSE_MAX_CHARS: ${LLM_RESPONSE_MAX_CHARS:-120}
+      LLM_RESPONSE_MAX_SENTENCES: ${LLM_RESPONSE_MAX_SENTENCES:-3}
+      SPEECH_SERVICE_URL: ${SPEECH_SERVICE_URL:-http://speech_service:8001}
+      ASR_SERVICE_URL: ${ASR_SERVICE_URL:-http://speech_service:8001}
+      VISION_SERVICE_URL: ${VISION_SERVICE_URL:-http://vision_service:8003}
+      DIGITAL_HUMAN_CLIENT_ENABLED: ${DIGITAL_HUMAN_CLIENT_ENABLED:-1}
+      DIGITAL_HUMAN_MODE: ${DIGITAL_HUMAN_MODE:-flashhead_2d}
+      DIGITAL_HUMAN_CLIENT_TIMEOUT: ${DIGITAL_HUMAN_CLIENT_TIMEOUT:-60}
+      MCP_CONTENT_SEARCH_ENABLED: ${MCP_CONTENT_SEARCH_ENABLED:-1}
+      TAVILY_API_KEY: ${TAVILY_API_KEY:-}
+      TAVILY_SEARCH_DEPTH: ${TAVILY_SEARCH_DEPTH:-basic}
+      TAVILY_MAX_RESULTS: ${TAVILY_MAX_RESULTS:-3}
+      TAVILY_HTTP_TIMEOUT: ${TAVILY_HTTP_TIMEOUT:-20}
+      CHATROBOT_MEMORY_REDIS_ENABLED: ${CHATROBOT_MEMORY_REDIS_ENABLED:-1}
+      MEMORY_EMBEDDING_MODEL_PATH: ${MEMORY_EMBEDDING_MODEL_PATH:-/models/embedding/bge-small-zh-v1.5}
+      TTS_SAMPLE_RATE: ${TTS_SAMPLE_RATE:-24000}
+      TTS_STREAM_CHUNK_SIZE: ${TTS_STREAM_CHUNK_SIZE:-8192}
+      TTS_SEGMENT_MIN_CHARS: ${TTS_SEGMENT_MIN_CHARS:-8}
+      TTS_SEGMENT_TARGET_CHARS: ${TTS_SEGMENT_TARGET_CHARS:-45}
+      TTS_SEGMENT_MAX_CHARS: ${TTS_SEGMENT_MAX_CHARS:-80}
+      TTS_FIRST_SEGMENT_MIN_CHARS: ${TTS_FIRST_SEGMENT_MIN_CHARS:-4}
+      TTS_FIRST_SEGMENT_TARGET_CHARS: ${TTS_FIRST_SEGMENT_TARGET_CHARS:-24}
+      TTS_FIRST_SEGMENT_MAX_CHARS: ${TTS_FIRST_SEGMENT_MAX_CHARS:-50}
+      VOICE_CLONE_ENABLED: ${VOICE_CLONE_ENABLED:-1}
+      VOICE_CLONE_DIR: ${VOICE_CLONE_DIR:-/app/data/voice_clone}
+      MAX_REFERENCE_AUDIO_SIZE_MB: ${MAX_REFERENCE_AUDIO_SIZE_MB:-20}
+      MAX_REFERENCE_AUDIO_DURATION_SEC: ${MAX_REFERENCE_AUDIO_DURATION_SEC:-30}
+      MEMORY_CLEANUP_ENABLED: ${MEMORY_CLEANUP_ENABLED:-1}
+      MEMORY_CLEANUP_MAX_SCAN: ${MEMORY_CLEANUP_MAX_SCAN:-200}
+      MEMORY_CLEANUP_MAX_DELETE: ${MEMORY_CLEANUP_MAX_DELETE:-20}
+      MEMORY_CLEANUP_DELETE_CONFLICTS: ${MEMORY_CLEANUP_DELETE_CONFLICTS:-0}
+    volumes:
+      - ./:/app
+      - ${HOST_LOG_DIR:-./logs}:/app/logs
+      - ${HOST_EMBEDDING_MODEL_DIR:-./models/embedding}:/models/embedding:ro
+    ports:
+      - "${COGNITIVE_PORT:-8002}:8002"
+    command: ["uvicorn", "cognitive_module.main:app", "--host", "0.0.0.0", "--port", "8002"]
+    restart: unless-stopped
+
+  speech_service:
+    build:
+      context: ./speech_module
+    image: chatrobot-speech_service:rebuild
+    container_name: chatrobot_rebuild_speech
+    environment:
+      ASR_MODEL_PATH: ${ASR_MODEL_PATH:-/app/models/Qwen3-ASR-0.6B}
+      QWEN_ASR_MODEL_DIR: ${ASR_MODEL_PATH:-/app/models/Qwen3-ASR-0.6B}
+      TTS_MODEL_PATH: ${TTS_MODEL_PATH:-/app/models/Qwen3-TTS}
+      QWEN_TTS_CUSTOM_MODEL_DIR: ${QWEN_TTS_CUSTOM_MODEL_DIR:-/app/models/Qwen3-TTS-12Hz-0.6B-CustomVoice}
+      QWEN_TTS_BASE_MODEL_DIR: ${QWEN_TTS_BASE_MODEL_DIR:-/app/models/Qwen3-TTS-12Hz-0.6B-Base}
+      QWEN_TTS_CODE_DIR: ${QWEN_TTS_CODE_DIR:-/app/models/Qwen3-TTS-src}
+      TTS_DEVICE: ${TTS_DEVICE:-auto}
+      TTS_SAMPLE_RATE: ${TTS_SAMPLE_RATE:-24000}
+      TTS_STREAM_CHUNK_SIZE: ${TTS_STREAM_CHUNK_SIZE:-8192}
+      VOICE_CLONE_ENABLED: ${VOICE_CLONE_ENABLED:-1}
+      SENSEVOICE_MODEL_PATH: ${SENSEVOICE_MODEL_PATH:-/app/models/SenseVoiceSmall}
+      SENSEVOICE_MODEL_DIR: ${SENSEVOICE_MODEL_PATH:-/app/models/SenseVoiceSmall}
+      QWEN_TTS_OUTPUT_DIR: /app/tts_audio
+    volumes:
+      - ./speech_module:/app
+      - ${HOST_SPEECH_MODELS_DIR:-./models/speech}:/app/models:ro
+      - ${HOST_TTS_OUTPUT_DIR:-./record/tts_audio}:/app/tts_audio
+      - ${HOST_LOG_DIR:-./logs}:/app/logs
+    ports:
+      - "${SPEECH_PORT:-8001}:8001"
+    restart: unless-stopped
+
+  llm_service:
+    build:
+      context: ./llm_module
+    image: chatrobot-llm_service:rebuild
+    container_name: chatrobot_rebuild_llm
+    environment:
+      DASHSCOPE_API_KEY: ${DASHSCOPE_API_KEY:-}
+      DASHSCOPE_LLM_MODEL: ${DASHSCOPE_LLM_MODEL:-qwen2.5-32b-instruct}
+      DASHSCOPE_INTENT_MODEL: ${DASHSCOPE_INTENT_MODEL:-qwen3-30b-a3b}
+      LLM_BACKEND: ${LLM_BACKEND:-dashscope}
+      LLM_MODEL_DIR: ${LLM_MODEL_DIR:-/models/llm/Qwen2.5-32B}
+      LLM_MAX_NEW_TOKENS: ${LLM_MAX_NEW_TOKENS:-96}
+      ZHIPU_MAX_TOKENS: ${ZHIPU_MAX_TOKENS:-96}
+      LLM_RESPONSE_MAX_CHARS: ${LLM_RESPONSE_MAX_CHARS:-120}
+      LLM_RESPONSE_MAX_SENTENCES: ${LLM_RESPONSE_MAX_SENTENCES:-3}
+      LLM_TEMPERATURE: ${LLM_TEMPERATURE:-0.6}
+    volumes:
+      - ./llm_module:/app
+      - ${HOST_LLM_MODELS_DIR:-./models/llm}:/models/llm:ro
+      - ${HOST_LOG_DIR:-./logs}:/app/logs
+    ports:
+      - "${LLM_PORT:-8000}:8000"
+    restart: unless-stopped
+
+  vision_service:
+    build:
+      context: ./digital_human_module
+    image: chatrobot-vision_service:rebuild
+    container_name: chatrobot_rebuild_vision
+    environment:
+      DIGITAL_HUMAN_ENABLED: ${DIGITAL_HUMAN_ENABLED:-0}
+      DIGITAL_HUMAN_DEFAULT_MODE: ${DIGITAL_HUMAN_MODE:-flashhead_2d}
+      SOULX_MODEL_PATH: ${SOULX_MODEL_PATH:-/models/digital_human/SoulX-FlashHead}
+      FLASHHEAD_CKPT_DIR: ${SOULX_MODEL_PATH:-/models/digital_human/SoulX-FlashHead}
+      IDOL_MODEL_PATH: ${IDOL_MODEL_PATH:-/models/digital_human/IDOL}
+      IDOL_ROOT: ${IDOL_ROOT:-/models/digital_human/IDOL}
+      EMOTALK_MODEL_PATH: ${EMOTALK_MODEL_PATH:-/models/digital_human/Emotalk}
+      EMOTALK_ROOT: ${EMOTALK_ROOT:-/models/digital_human/Emotalk}
+      DIGITAL_HUMAN_OUTPUT_DIR: /app/digital_human_outputs
+      TTS_AUDIO_DIR: /app/tts_audio
+    volumes:
+      - ./digital_human_module:/app
+      - ${HOST_DIGITAL_HUMAN_MODELS_DIR:-./models/digital_human}:/models/digital_human:ro
+      - ${HOST_DIGITAL_HUMAN_OUTPUT_DIR:-./record/digital_human_outputs}:/app/digital_human_outputs
+      - ${HOST_TTS_OUTPUT_DIR:-./record/tts_audio}:/app/tts_audio:ro
+      - ${HOST_LOG_DIR:-./logs}:/app/logs
+    ports:
+      - "${VISION_PORT:-8003}:8003"
+    restart: unless-stopped
+
+  frontend:
+    build:
+      context: ./frontend
+    image: chatrobot-frontend:rebuild
+    container_name: chatrobot_rebuild_frontend
+    depends_on:
+      - cognitive_service
+    ports:
+      - "${FRONTEND_PORT:-8080}:80"
+    restart: unless-stopped
+
+volumes:
+  redis_data:

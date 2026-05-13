@@ -1,0 +1,47 @@
+2026-05-10 09:09:59,828 [ERROR] torch import failed; speech models disabled: No module named 'torch'
+2026-05-10 14:41:14,102 [ERROR] torch import failed; speech models disabled: No module named 'torch'
+2026-05-11 08:22:07,857 [ERROR] torch import failed; speech models disabled: No module named 'torch'
+2026-05-11 09:59:47,110 [ERROR] torch import failed; speech models disabled: No module named 'torch'
+2026-05-11 10:03:03,848 [ERROR] torch import failed; speech models disabled: No module named 'torch'
+2026-05-12 09:57:30,961 [ERROR] torch import failed; speech models disabled: No module named 'torch'
+2026-05-12 13:09:06,148 [ERROR] torch import failed; speech models disabled: No module named 'torch'
+2026-05-12 13:59:55,425 [INFO] ASR Model loaded: /app/models/Qwen3-ASR-0.6B
+2026-05-12 14:00:06,615 [INFO] SenseVoice Model loaded: /app/models/SenseVoiceSmall
+2026-05-12 14:00:07,385 [INFO] loading Qwen3-TTS custom model from /app/models/Qwen3-TTS-12Hz-0.6B-CustomVoice
+2026-05-12 14:00:25,979 [INFO] Qwen3-TTS custom model loaded
+2026-05-12 14:00:25,980 [INFO] tts.custom.start text_len=3 speaker=Eric language=Chinese emotion=neutral max_new_tokens=256
+2026-05-12 14:00:34,363 [INFO] audio.tts.output_wav {'path': '/app/tts_audio/qwen3_tts_custom_7cc02f39a4eec86f.wav', 'exists': True, 'bytes': 30764, 'codec': 'pcm_s16le', 'sample_rate': 24000, 'channels': 1, 'duration_sec': 0.64, 'prefix': 'qwen3_tts_custom'}
+2026-05-12 14:00:34,363 [INFO] tts.custom.done path=/app/tts_audio/qwen3_tts_custom_7cc02f39a4eec86f.wav url=/audio/qwen3_tts_custom_7cc02f39a4eec86f.wav sample_rate=24000 generate_ms=8280.12 total_ms=8382.84 bytes=30764 text_len=3
+2026-05-12 14:00:34,363 [INFO] Qwen3-TTS warmup done elapsed_ms=27747.84 text_len=3
+2026-05-12 14:01:29,764 [INFO] ASR Model loaded: /app/models/Qwen3-ASR-0.6B
+2026-05-12 14:01:35,971 [INFO] SenseVoice Model loaded: /app/models/SenseVoiceSmall
+2026-05-12 14:02:45,781 [INFO] audio.asr_in.raw_saved {'path': '/tmp/asr_in_8p969nd5/upload.wav', 'exists': True, 'bytes': 30764, 'codec': 'pcm_s16le', 'sample_rate': 24000, 'channels': 1, 'duration_sec': 0.64, 'filename': 'qwen3_tts_custom_7cc02f39a4eec86f.wav', 'content_type': 'application/octet-stream', 'upload_bytes': 30764, 'sha256': 'eba8e2c879a79934'}
+2026-05-12 14:02:45,905 [INFO] audio.asr_in.converted {'path': '/tmp/asr_in_8p969nd5/converted.wav', 'exists': True, 'bytes': 20558, 'codec': 'pcm_s16le', 'sample_rate': 16000, 'channels': 1, 'duration_sec': 0.64, 'source_path': '/tmp/asr_in_8p969nd5/upload.wav', 'convert_ms': 69.7, 'sha256': 'eba8e2c879a79934'}
+2026-05-12 14:02:45,915 [INFO] asr.vad session=system-asr chunk=1 final=True path=/tmp/asr_in_8p969nd5/converted.wav result={'enabled': True, 'frame_ms': 30, 'rms_threshold': 350, 'min_speech_ms': 120, 'min_speech_ratio': 0.08, 'channels': 1, 'sample_width': 2, 'sample_rate': 16000, 'has_speech': True, 'duration_ms': 640.0, 'speech_ms': 390, 'speech_ratio': 0.5909, 'peak': 12311}
+2026-05-12 14:02:45,915 [INFO] asr.start path=/tmp/asr_in_8p969nd5/converted.wav bytes=20558 filename=qwen3_tts_custom_7cc02f39a4eec86f.wav content_type=application/octet-stream
+2026-05-12 14:02:51,843 [INFO] asr.done path=/tmp/asr_in_8p969nd5/converted.wav asr_ms=5927.21 total_ms=6131.20 upload_bytes=30764 text_len=3 text_preview=你好。
+2026-05-12 14:02:59,249 [INFO] audio.asr_in.raw_saved {'path': '/tmp/asr_in_1wya7aky/upload.wav', 'exists': True, 'bytes': 32044, 'codec': 'pcm_s16le', 'sample_rate': 16000, 'channels': 1, 'duration_sec': 1.0, 'filename': 'chatrobot_silence.wav', 'content_type': 'application/octet-stream', 'upload_bytes': 32044, 'sha256': '643f8a8dc8bd9c19'}
+2026-05-12 14:02:59,389 [INFO] audio.asr_in.converted {'path': '/tmp/asr_in_1wya7aky/converted.wav', 'exists': True, 'bytes': 32078, 'codec': 'pcm_s16le', 'sample_rate': 16000, 'channels': 1, 'duration_sec': 1.0, 'source_path': '/tmp/asr_in_1wya7aky/upload.wav', 'convert_ms': 73.97, 'sha256': '643f8a8dc8bd9c19'}
+2026-05-12 14:02:59,401 [INFO] asr.vad session=system-asr chunk=2 final=False path=/tmp/asr_in_1wya7aky/converted.wav result={'enabled': True, 'frame_ms': 30, 'rms_threshold': 350, 'min_speech_ms': 120, 'min_speech_ratio': 0.08, 'channels': 1, 'sample_width': 2, 'sample_rate': 16000, 'has_speech': False, 'duration_ms': 1000.0, 'speech_ms': 0, 'speech_ratio': 0.0, 'peak': 0}
+2026-05-12 15:32:27,444 [INFO] audio.asr_in.raw_saved {'path': '/tmp/asr_in_a2xd3pr6/upload.webm', 'exists': True, 'bytes': 13718, 'codec': 'opus', 'sample_rate': 48000, 'channels': 1, 'duration_sec': 'N/A', 'filename': 'chunk_0.webm', 'content_type': 'audio/webm;codecs=opus', 'upload_bytes': 13718, 'sha256': '0b5e47f3abca1ad5'}
+2026-05-12 15:32:27,569 [INFO] audio.asr_in.converted {'path': '/tmp/asr_in_a2xd3pr6/converted.wav', 'exists': True, 'bytes': 26958, 'codec': 'pcm_s16le', 'sample_rate': 16000, 'channels': 1, 'duration_sec': 0.84, 'source_path': '/tmp/asr_in_a2xd3pr6/upload.webm', 'convert_ms': 68.23, 'sha256': '0b5e47f3abca1ad5'}
+2026-05-12 15:32:27,582 [INFO] asr.vad session=wangca chunk=0 final=False path=/tmp/asr_in_a2xd3pr6/converted.wav result={'enabled': True, 'frame_ms': 30, 'rms_threshold': 350, 'min_speech_ms': 120, 'min_speech_ratio': 0.08, 'channels': 1, 'sample_width': 2, 'sample_rate': 16000, 'has_speech': True, 'duration_ms': 840.0, 'speech_ms': 780, 'speech_ratio': 0.9286, 'peak': 24811}
+2026-05-12 15:32:27,583 [INFO] asr.start path=/tmp/asr_in_a2xd3pr6/converted.wav bytes=26958 filename=chunk_0.webm content_type=audio/webm;codecs=opus
+2026-05-12 15:32:27,657 [INFO] audio.sv_in.raw_saved {'path': '/tmp/sv_in_boyltw6a/upload.wav', 'exists': True, 'bytes': 13718, 'codec': 'opus', 'sample_rate': 48000, 'channels': 1, 'duration_sec': 'N/A', 'filename': 'audio.wav', 'content_type': 'audio/wav', 'upload_bytes': 13718, 'sha256': '0b5e47f3abca1ad5'}
+2026-05-12 15:32:27,788 [INFO] audio.sv_in.converted {'path': '/tmp/sv_in_boyltw6a/converted.wav', 'exists': True, 'bytes': 26958, 'codec': 'pcm_s16le', 'sample_rate': 16000, 'channels': 1, 'duration_sec': 0.84, 'source_path': '/tmp/sv_in_boyltw6a/upload.wav', 'convert_ms': 67.18, 'sha256': '0b5e47f3abca1ad5'}
+2026-05-12 15:32:27,789 [INFO] sensevoice.start path=/tmp/sv_in_boyltw6a/converted.wav bytes=26958 filename=audio.wav content_type=audio/wav
+2026-05-12 15:32:28,276 [INFO] sensevoice.done path=/tmp/sv_in_boyltw6a/converted.wav sv_ms=486.81 total_ms=689.14 raw_preview=<|zh|><|EMO_UNKNOWN|><|Speech|><|woitn|>你什么时候要搬
+2026-05-12 15:32:29,762 [INFO] asr.done path=/tmp/asr_in_a2xd3pr6/converted.wav asr_ms=2178.83 total_ms=2379.19 upload_bytes=13718 text_len=8 text_preview=你什么时候要搬？
+2026-05-12 15:32:29,959 [INFO] audio.asr_in.raw_saved {'path': '/tmp/asr_in_uu_ivpfl/upload.webm', 'exists': True, 'bytes': 25357, 'codec': 'opus', 'sample_rate': 48000, 'channels': 1, 'duration_sec': 'N/A', 'filename': 'chunk_1.webm', 'content_type': 'audio/webm;codecs=opus', 'upload_bytes': 25357, 'sha256': '3c3f1ac612a2c4cd'}
+2026-05-12 15:32:30,070 [INFO] audio.asr_in.converted {'path': '/tmp/asr_in_uu_ivpfl/converted.wav', 'exists': True, 'bytes': 49998, 'codec': 'pcm_s16le', 'sample_rate': 16000, 'channels': 1, 'duration_sec': 1.56, 'source_path': '/tmp/asr_in_uu_ivpfl/upload.webm', 'convert_ms': 58.34, 'sha256': '3c3f1ac612a2c4cd'}
+2026-05-12 15:32:30,092 [INFO] asr.vad session=wangca chunk=1 final=True path=/tmp/asr_in_uu_ivpfl/converted.wav result={'enabled': True, 'frame_ms': 30, 'rms_threshold': 350, 'min_speech_ms': 120, 'min_speech_ratio': 0.08, 'channels': 1, 'sample_width': 2, 'sample_rate': 16000, 'has_speech': True, 'duration_ms': 1560.0, 'speech_ms': 900, 'speech_ratio': 0.5769, 'peak': 24811}
+2026-05-12 15:32:30,093 [INFO] asr.start path=/tmp/asr_in_uu_ivpfl/converted.wav bytes=49998 filename=chunk_1.webm content_type=audio/webm;codecs=opus
+2026-05-12 15:32:30,156 [INFO] audio.sv_in.raw_saved {'path': '/tmp/sv_in_f7aduhq9/upload.wav', 'exists': True, 'bytes': 25357, 'codec': 'opus', 'sample_rate': 48000, 'channels': 1, 'duration_sec': 'N/A', 'filename': 'audio.wav', 'content_type': 'audio/wav', 'upload_bytes': 25357, 'sha256': '3c3f1ac612a2c4cd'}
+2026-05-12 15:32:30,276 [INFO] audio.sv_in.converted {'path': '/tmp/sv_in_f7aduhq9/converted.wav', 'exists': True, 'bytes': 49998, 'codec': 'pcm_s16le', 'sample_rate': 16000, 'channels': 1, 'duration_sec': 1.56, 'source_path': '/tmp/sv_in_f7aduhq9/upload.wav', 'convert_ms': 60.91, 'sha256': '3c3f1ac612a2c4cd'}
+2026-05-12 15:32:30,277 [INFO] sensevoice.start path=/tmp/sv_in_f7aduhq9/converted.wav bytes=49998 filename=audio.wav content_type=audio/wav
+2026-05-12 15:32:30,708 [INFO] sensevoice.done path=/tmp/sv_in_f7aduhq9/converted.wav sv_ms=430.13 total_ms=611.95 raw_preview=<|zh|><|NEUTRAL|><|Speech|><|woitn|>你什么时候要搬啊
+2026-05-12 15:32:32,306 [INFO] asr.done path=/tmp/asr_in_uu_ivpfl/converted.wav asr_ms=2213.17 total_ms=2416.55 upload_bytes=25357 text_len=9 text_preview=你什么时候要搬啊？
+2026-05-12 15:43:58,131 [INFO] ASR Model loaded: /app/models/Qwen3-ASR-0.6B
+2026-05-12 15:44:04,241 [INFO] SenseVoice Model loaded: /app/models/SenseVoiceSmall
+2026-05-13 05:15:39,358 [INFO] ASR Model loaded: /app/models/Qwen3-ASR-0.6B
+2026-05-13 05:15:50,584 [INFO] SenseVoice Model loaded: /app/models/SenseVoiceSmall

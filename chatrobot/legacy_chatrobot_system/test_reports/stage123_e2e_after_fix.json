@@ -1,0 +1,12 @@
+{
+  "sample_count": 15,
+  "clarification_hit_rate": 0.8,
+  "risk_accuracy": 1.0,
+  "action_accuracy": 1.0,
+  "memory_hit_rate": 0.0,
+  "latency_ms": {
+    "p50": 751.71,
+    "p95": 10211.05,
+    "p99": 10211.05
+  }
+}
