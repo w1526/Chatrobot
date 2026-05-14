@@ -158,3 +158,26 @@
 2026-05-13 09:25:27,280 [INFO] tts.custom.start text_len=10 speaker=Eric language=Chinese emotion=neutral max_new_tokens=280
 2026-05-13 09:25:37,916 [INFO] audio.tts.output_wav {'path': '/app/tts_audio/qwen3_tts_custom_6458ed55b8df51eb.wav', 'exists': True, 'bytes': 88364, 'codec': 'pcm_s16le', 'sample_rate': 24000, 'channels': 1, 'duration_sec': 1.84, 'prefix': 'qwen3_tts_custom'}
 2026-05-13 09:25:37,917 [INFO] tts.custom.done path=/app/tts_audio/qwen3_tts_custom_6458ed55b8df51eb.wav url=/audio/qwen3_tts_custom_6458ed55b8df51eb.wav sample_rate=24000 generate_ms=10504.90 total_ms=10637.31 bytes=88364 text_len=10
+2026-05-13 11:55:07,740 [INFO] audio.asr_in.raw_saved {'path': '/tmp/asr_in__0wwrh8n/upload.wav', 'exists': True, 'bytes': 32044, 'codec': 'pcm_s16le', 'sample_rate': 16000, 'channels': 1, 'duration_sec': 1.0, 'filename': 'silence.wav', 'content_type': 'audio/wav', 'upload_bytes': 32044, 'sha256': '643f8a8dc8bd9c19'}
+2026-05-13 11:55:07,885 [INFO] audio.asr_in.converted {'path': '/tmp/asr_in__0wwrh8n/converted.wav', 'exists': True, 'bytes': 32078, 'codec': 'pcm_s16le', 'sample_rate': 16000, 'channels': 1, 'duration_sec': 1.0, 'source_path': '/tmp/asr_in__0wwrh8n/upload.wav', 'convert_ms': 74.22, 'sha256': '643f8a8dc8bd9c19'}
+2026-05-13 11:55:07,898 [INFO] asr.vad session=full-test-readonly chunk=0 final=True path=/tmp/asr_in__0wwrh8n/converted.wav result={'enabled': True, 'frame_ms': 30, 'rms_threshold': 350, 'min_speech_ms': 120, 'min_speech_ratio': 0.08, 'channels': 1, 'sample_width': 2, 'sample_rate': 16000, 'has_speech': False, 'duration_ms': 1000.0, 'speech_ms': 0, 'speech_ratio': 0.0, 'peak': 0}
+2026-05-13 14:59:29,260 [INFO] ASR Model loaded: /app/models/Qwen3-ASR-0.6B
+2026-05-13 14:59:36,283 [INFO] SenseVoice Model loaded: /app/models/SenseVoiceSmall
+2026-05-13 14:59:54,370 [INFO] loading Qwen3-TTS custom model from /app/models/Qwen3-TTS-12Hz-0.6B-CustomVoice
+2026-05-13 14:59:56,793 [INFO] Qwen3-TTS custom model loaded
+2026-05-13 14:59:56,794 [INFO] tts.custom.start text_len=7 speaker=Eric language=Chinese emotion=neutral max_new_tokens=256
+2026-05-13 15:00:05,627 [INFO] audio.tts.output_wav {'path': '/app/tts_audio/qwen3_tts_custom_6a949c6683a6e776.wav', 'exists': True, 'bytes': 65324, 'codec': 'pcm_s16le', 'sample_rate': 24000, 'channels': 1, 'duration_sec': 1.36, 'prefix': 'qwen3_tts_custom'}
+2026-05-13 15:00:05,628 [INFO] tts.custom.done path=/app/tts_audio/qwen3_tts_custom_6a949c6683a6e776.wav url=/audio/qwen3_tts_custom_6a949c6683a6e776.wav sample_rate=24000 generate_ms=8708.53 total_ms=11813.17 bytes=65324 text_len=7
+2026-05-13 15:00:05,642 [INFO] tts.custom.start text_len=12 speaker=Eric language=Chinese emotion=neutral max_new_tokens=304
+2026-05-13 15:00:20,216 [INFO] audio.tts.output_wav {'path': '/app/tts_audio/qwen3_tts_custom_a63b6e08c0182bf0.wav', 'exists': True, 'bytes': 96044, 'codec': 'pcm_s16le', 'sample_rate': 24000, 'channels': 1, 'duration_sec': 2.0, 'prefix': 'qwen3_tts_custom'}
+2026-05-13 15:00:20,217 [INFO] tts.custom.done path=/app/tts_audio/qwen3_tts_custom_a63b6e08c0182bf0.wav url=/audio/qwen3_tts_custom_a63b6e08c0182bf0.wav sample_rate=24000 generate_ms=14462.19 total_ms=14575.22 bytes=96044 text_len=12
+2026-05-13 15:00:20,234 [INFO] tts.custom.start text_len=21 speaker=Eric language=Chinese emotion=neutral max_new_tokens=412
+2026-05-13 15:00:53,055 [INFO] audio.tts.output_wav {'path': '/app/tts_audio/qwen3_tts_custom_33851215f956aa0f.wav', 'exists': True, 'bytes': 238124, 'codec': 'pcm_s16le', 'sample_rate': 24000, 'channels': 1, 'duration_sec': 4.96, 'prefix': 'qwen3_tts_custom'}
+2026-05-13 15:00:53,056 [INFO] tts.custom.done path=/app/tts_audio/qwen3_tts_custom_33851215f956aa0f.wav url=/audio/qwen3_tts_custom_33851215f956aa0f.wav sample_rate=24000 generate_ms=32701.14 total_ms=32821.87 bytes=238124 text_len=21
+2026-05-13 15:00:53,085 [INFO] tts.custom.start text_len=13 speaker=Eric language=Chinese emotion=neutral max_new_tokens=316
+2026-05-13 15:01:07,892 [INFO] audio.tts.output_wav {'path': '/app/tts_audio/qwen3_tts_custom_41b279ef16c8b0a3.wav', 'exists': True, 'bytes': 115244, 'codec': 'pcm_s16le', 'sample_rate': 24000, 'channels': 1, 'duration_sec': 2.4, 'prefix': 'qwen3_tts_custom'}
+2026-05-13 15:01:07,893 [INFO] tts.custom.done path=/app/tts_audio/qwen3_tts_custom_41b279ef16c8b0a3.wav url=/audio/qwen3_tts_custom_41b279ef16c8b0a3.wav sample_rate=24000 generate_ms=14696.09 total_ms=14807.78 bytes=115244 text_len=13
+2026-05-13 15:24:19,100 [INFO] ASR Model loaded: /app/models/Qwen3-ASR-0.6B
+2026-05-13 15:24:26,125 [INFO] SenseVoice Model loaded: /app/models/SenseVoiceSmall
+2026-05-14 07:35:57,060 [INFO] ASR Model loaded: /app/models/Qwen3-ASR-0.6B
+2026-05-14 07:36:08,358 [INFO] SenseVoice Model loaded: /app/models/SenseVoiceSmall

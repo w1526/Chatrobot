@@ -46,6 +46,14 @@ services:
       DIGITAL_HUMAN_CLIENT_ENABLED: ${DIGITAL_HUMAN_CLIENT_ENABLED:-1}
       DIGITAL_HUMAN_MODE: ${DIGITAL_HUMAN_MODE:-flashhead_2d}
       DIGITAL_HUMAN_CLIENT_TIMEOUT: ${DIGITAL_HUMAN_CLIENT_TIMEOUT:-60}
+      DIGITAL_HUMAN_FACE_DIR: /app/digital_human_faces
+      MAX_DIGITAL_HUMAN_FACE_SIZE_MB: ${MAX_DIGITAL_HUMAN_FACE_SIZE_MB:-8}
+      NOTIFICATION_PROVIDER: ${NOTIFICATION_PROVIDER:-mock_provider}
+      NOTIFICATION_AUDIT_LOG_PATH: ${NOTIFICATION_AUDIT_LOG_PATH:-/app/logs/notification_events.jsonl}
+      NOTIFICATION_DEFAULT_CHANNEL: ${NOTIFICATION_DEFAULT_CHANNEL:-send_message}
+      NOTIFICATION_DEFAULT_TARGET: ${NOTIFICATION_DEFAULT_TARGET:-family_and_care_center}
+      NOTIFICATION_WEBHOOK_URL: ${NOTIFICATION_WEBHOOK_URL:-}
+      NOTIFICATION_WEBHOOK_TIMEOUT_SEC: ${NOTIFICATION_WEBHOOK_TIMEOUT_SEC:-5}
       MCP_CONTENT_SEARCH_ENABLED: ${MCP_CONTENT_SEARCH_ENABLED:-1}
       TAVILY_API_KEY: ${TAVILY_API_KEY:-}
       TAVILY_SEARCH_DEPTH: ${TAVILY_SEARCH_DEPTH:-basic}
@@ -84,6 +92,7 @@ services:
       - ./:/app
       - ${HOST_LOG_DIR:-./logs}:/app/logs
       - ${HOST_EMBEDDING_MODEL_DIR:-./models/embedding}:/models/embedding:ro
+      - ${HOST_DIGITAL_HUMAN_FACE_DIR:-./record/digital_human_faces}:/app/digital_human_faces
     ports:
       - "${COGNITIVE_PORT:-8002}:8002"
     command: ["uvicorn", "cognitive_module.main:app", "--host", "0.0.0.0", "--port", "8002"]
@@ -144,23 +153,50 @@ services:
   vision_service:
     build:
       context: ./digital_human_module
+      network: host
+      args:
+        INSTALL_FLASHHEAD_DEPS: ${INSTALL_FLASHHEAD_DEPS:-1}
+        FLASHHEAD_TORCH_VERSION: ${FLASHHEAD_TORCH_VERSION:-2.7.1}
+        FLASHHEAD_TORCHVISION_VERSION: ${FLASHHEAD_TORCHVISION_VERSION:-0.22.1}
+        FLASHHEAD_TORCH_INDEX_URL: ${FLASHHEAD_TORCH_INDEX_URL:-https://download.pytorch.org/whl/cu128}
+        FLASHHEAD_PIP_RETRIES: ${FLASHHEAD_PIP_RETRIES:-10}
+        FLASHHEAD_PIP_TIMEOUT: ${FLASHHEAD_PIP_TIMEOUT:-180}
     image: chatrobot-vision_service:rebuild
     container_name: chatrobot_rebuild_vision
+    runtime: nvidia
+    gpus: ${VISION_GPUS:-all}
     environment:
+      NVIDIA_VISIBLE_DEVICES: ${NVIDIA_VISIBLE_DEVICES:-all}
+      NVIDIA_DRIVER_CAPABILITIES: ${NVIDIA_DRIVER_CAPABILITIES:-compute,utility,video}
       DIGITAL_HUMAN_ENABLED: ${DIGITAL_HUMAN_ENABLED:-0}
       DIGITAL_HUMAN_DEFAULT_MODE: ${DIGITAL_HUMAN_MODE:-flashhead_2d}
+      DIGITAL_HUMAN_ASYNC_ENABLED: ${DIGITAL_HUMAN_ASYNC_ENABLED:-1}
+      DIGITAL_HUMAN_MAX_WORKERS: ${DIGITAL_HUMAN_MAX_WORKERS:-1}
+      DIGITAL_HUMAN_QUEUE_LIMIT: ${DIGITAL_HUMAN_QUEUE_LIMIT:-4}
+      DIGITAL_HUMAN_REALTIME_TARGET_MS: ${DIGITAL_HUMAN_REALTIME_TARGET_MS:-1200}
       SOULX_MODEL_PATH: ${SOULX_MODEL_PATH:-/models/digital_human/SoulX-FlashHead}
+      FLASHHEAD_ROOT: ${FLASHHEAD_ROOT:-/models/digital_human/SoulX-FlashHead-code}
       FLASHHEAD_CKPT_DIR: ${SOULX_MODEL_PATH:-/models/digital_human/SoulX-FlashHead}
+      FLASHHEAD_WAV2VEC_DIR: ${FLASHHEAD_WAV2VEC_DIR:-/models/wav2vec2-base-960h}
+      FLASHHEAD_DEFAULT_IMAGE: ${FLASHHEAD_DEFAULT_IMAGE:-/models/digital_human/SoulX-FlashHead-code/examples/girl.png}
+      FLASHHEAD_MODEL_TYPE: ${FLASHHEAD_MODEL_TYPE:-lite}
+      FLASHHEAD_AUDIO_ENCODE_MODE: ${FLASHHEAD_AUDIO_ENCODE_MODE:-stream}
+      FLASHHEAD_INPROCESS_ENABLED: ${FLASHHEAD_INPROCESS_ENABLED:-1}
+      FLASHHEAD_COMPILE_MODEL: ${FLASHHEAD_COMPILE_MODEL:-0}
+      FLASHHEAD_COMPILE_VAE: ${FLASHHEAD_COMPILE_VAE:-0}
       IDOL_MODEL_PATH: ${IDOL_MODEL_PATH:-/models/digital_human/IDOL}
       IDOL_ROOT: ${IDOL_ROOT:-/models/digital_human/IDOL}
       EMOTALK_MODEL_PATH: ${EMOTALK_MODEL_PATH:-/models/digital_human/Emotalk}
       EMOTALK_ROOT: ${EMOTALK_ROOT:-/models/digital_human/Emotalk}
       DIGITAL_HUMAN_OUTPUT_DIR: /app/digital_human_outputs
       TTS_AUDIO_DIR: /app/tts_audio
+      DIGITAL_HUMAN_FACE_DIR: /app/digital_human_faces
     volumes:
       - ./digital_human_module:/app
       - ${HOST_DIGITAL_HUMAN_MODELS_DIR:-./models/digital_human}:/models/digital_human:ro
+      - ${HOST_WAV2VEC_MODEL_DIR:-./models/wav2vec2-base-960h}:/models/wav2vec2-base-960h:ro
       - ${HOST_DIGITAL_HUMAN_OUTPUT_DIR:-./record/digital_human_outputs}:/app/digital_human_outputs
+      - ${HOST_DIGITAL_HUMAN_FACE_DIR:-./record/digital_human_faces}:/app/digital_human_faces:ro
       - ${HOST_TTS_OUTPUT_DIR:-./record/tts_audio}:/app/tts_audio:ro
       - ${HOST_LOG_DIR:-./logs}:/app/logs
     ports:

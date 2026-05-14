@@ -24,6 +24,7 @@ USE_MODELSCOPE="${USE_MODELSCOPE:-1}"
 USE_HF_MIRROR="${USE_HF_MIRROR:-1}"
 DOWNLOAD_DIGITAL_HUMAN="${DOWNLOAD_DIGITAL_HUMAN:-1}"
 DOWNLOAD_TTS_CODE="${DOWNLOAD_TTS_CODE:-1}"
+DOWNLOAD_FLASHHEAD_CODE="${DOWNLOAD_FLASHHEAD_CODE:-1}"
 INCLUDE_LOCAL_LLM="${INCLUDE_LOCAL_LLM:-0}"
 
 # IDOL and EmoTalk public checkpoint locations vary by implementation.
@@ -159,9 +160,10 @@ download_git_repo() {
   local name="$1"
   local repo_url="$2"
   local dest="$3"
+  local enabled="${4:-${DOWNLOAD_TTS_CODE}}"
 
-  if [[ "${DOWNLOAD_TTS_CODE}" != "1" ]]; then
-    log "SKIP ${name}: DOWNLOAD_TTS_CODE=${DOWNLOAD_TTS_CODE}"
+  if [[ "${enabled}" != "1" ]]; then
+    log "SKIP ${name}: download flag disabled"
     return 0
   fi
   if is_done "${dest}"; then
@@ -294,6 +296,18 @@ main() {
       "${MODEL_ROOT}/digital_human/SoulX-FlashHead" \
       "" \
       "Soul-AILab/SoulX-FlashHead-1_3B"
+
+    download_model \
+      "wav2vec2-base-960h for FlashHead" \
+      "${MODEL_ROOT}/digital_human/wav2vec2-base-960h" \
+      "" \
+      "facebook/wav2vec2-base-960h"
+
+    download_git_repo \
+      "SoulX-FlashHead inference code" \
+      "https://github.com/Soul-AILab/SoulX-FlashHead.git" \
+      "${MODEL_ROOT}/digital_human/SoulX-FlashHead-code" \
+      "${DOWNLOAD_FLASHHEAD_CODE}"
 
     download_optional_hf_repo \
       "IDOL" \

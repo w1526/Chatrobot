@@ -41,7 +41,7 @@
         "ok": true,
         "mock": false,
         "lazy_loaded": true,
-        "custom_voice_loaded": true,
+        "custom_voice_loaded": false,
         "base_clone_loaded": false,
         "custom_voice_model_dir": "/app/models/Qwen3-TTS-12Hz-0.6B-CustomVoice",
         "base_model_dir": "/app/models/Qwen3-TTS-12Hz-0.6B-Base",
@@ -91,7 +91,7 @@
         "ok": true,
         "mock": false,
         "lazy_loaded": true,
-        "custom_voice_loaded": true,
+        "custom_voice_loaded": false,
         "base_clone_loaded": false,
         "custom_voice_model_dir": "/app/models/Qwen3-TTS-12Hz-0.6B-CustomVoice",
         "base_model_dir": "/app/models/Qwen3-TTS-12Hz-0.6B-Base",
@@ -167,7 +167,7 @@
   },
   "clock": {
     "tz": "Asia/Shanghai",
-    "now": "本地 2026-05-13 17:29:53 (Asia/Shanghai)，UTC 2026-05-13 09:29:53"
+    "now": "本地 2026-05-14 15:36:10 (Asia/Shanghai)，UTC 2026-05-14 07:36:10"
   },
   "log_files": {
     "chat": "/app/logs/chat_api.log",
@@ -179,5 +179,5 @@
     "sensevoice_emotion": "/app/logs/sensevoice_emotion.log",
     "status": "/app/runtime/service_status.json"
   },
-  "timestamp": "2026-05-13T09:29:53.770520Z"
+  "timestamp": "2026-05-14T07:36:10.501926Z"
 }

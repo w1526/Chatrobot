@@ -49,6 +49,10 @@ try:
     from tools.clean_memories import select_cleanup_candidates
 except Exception:
     select_cleanup_candidates = None  # type: ignore
+try:
+    from cognitive_module.notification import send_message
+except Exception:
+    from notification import send_message
 
 def _runtime_path(primary: str, fallback: str) -> Path:
     for raw in (primary, fallback):
@@ -127,6 +131,9 @@ VOICE_CLONE_DIR = Path(os.getenv('VOICE_CLONE_DIR', '/app/data/voice_clone'))
 MAX_REFERENCE_AUDIO_SIZE_MB = max(1, int(os.getenv('MAX_REFERENCE_AUDIO_SIZE_MB', '20')))
 MAX_REFERENCE_AUDIO_DURATION_SEC = max(3.0, float(os.getenv('MAX_REFERENCE_AUDIO_DURATION_SEC', '30')))
 VOICE_CLONE_EXTS = {'.wav', '.mp3', '.flac', '.m4a'}
+DIGITAL_HUMAN_FACE_DIR = Path(os.getenv('DIGITAL_HUMAN_FACE_DIR', '/app/digital_human_faces'))
+MAX_DIGITAL_HUMAN_FACE_SIZE_MB = max(1, int(os.getenv('MAX_DIGITAL_HUMAN_FACE_SIZE_MB', '8')))
+DIGITAL_HUMAN_FACE_EXTS = {'.jpg', '.jpeg', '.png', '.webp'}
 # 假设 SenseVoice 情绪识别也将部署在 speech_service 容器中
 SENSEVOICE_EMOTION_URL = os.getenv('SENSEVOICE_EMOTION_URL', 'http://speech_service:8001').strip().rstrip('/')
 try:
@@ -513,6 +520,10 @@ VOICE_PROFILES_PATH = VOICE_CLONE_DIR / 'voice_profiles.json'
 VOICE_PROFILES: Dict[str, Dict[str, Any]] = {}
 SESSION_VOICE_IDS: Dict[str, str] = {}
 VOICE_PROFILE_LOCK = threading.Lock()
+DIGITAL_HUMAN_FACE_PROFILES_PATH = DIGITAL_HUMAN_FACE_DIR / 'face_profiles.json'
+DIGITAL_HUMAN_FACE_PROFILES: Dict[str, Dict[str, Any]] = {}
+SESSION_DIGITAL_HUMAN_FACE_IDS: Dict[str, str] = {}
+DIGITAL_HUMAN_FACE_LOCK = threading.Lock()
 
 
 def _load_voice_profiles() -> None:
@@ -653,6 +664,116 @@ def get_voice_status(session_id: str) -> Dict[str, Any]:
 def get_active_voice_profile(session_id: str) -> Optional[Dict[str, Any]]:
     status = get_voice_status(session_id)
     if status.get('voice_clone_enabled'):
+        return dict(status.get('profile') or {})
+    return None
+
+
+def _load_digital_human_faces() -> None:
+    global DIGITAL_HUMAN_FACE_PROFILES, SESSION_DIGITAL_HUMAN_FACE_IDS
+    try:
+        if DIGITAL_HUMAN_FACE_PROFILES_PATH.exists():
+            data = json.loads(DIGITAL_HUMAN_FACE_PROFILES_PATH.read_text(encoding='utf-8'))
+            DIGITAL_HUMAN_FACE_PROFILES = dict(data.get('profiles') or {})
+            SESSION_DIGITAL_HUMAN_FACE_IDS = {
+                str(k): str(v) for k, v in (data.get('sessions') or {}).items() if v
+            }
+    except Exception as exc:
+        logger.warning('digital human face metadata load failed: %s', exc)
+        DIGITAL_HUMAN_FACE_PROFILES = {}
+        SESSION_DIGITAL_HUMAN_FACE_IDS = {}
+
+
+def _persist_digital_human_faces() -> None:
+    try:
+        DIGITAL_HUMAN_FACE_DIR.mkdir(parents=True, exist_ok=True)
+        payload = {'profiles': DIGITAL_HUMAN_FACE_PROFILES, 'sessions': SESSION_DIGITAL_HUMAN_FACE_IDS}
+        DIGITAL_HUMAN_FACE_PROFILES_PATH.write_text(json.dumps(payload, ensure_ascii=False, indent=2), encoding='utf-8')
+    except Exception as exc:
+        logger.warning('digital human face metadata persist failed: %s', exc)
+
+
+def _detect_image_ext(image_bytes: bytes, filename: str = '') -> str:
+    ext = Path(filename or '').suffix.lower()
+    if ext == '.jpg':
+        ext = '.jpeg'
+    if image_bytes.startswith(b'\xff\xd8\xff'):
+        return '.jpeg'
+    if image_bytes.startswith(b'\x89PNG\r\n\x1a\n'):
+        return '.png'
+    if image_bytes[:4] == b'RIFF' and image_bytes[8:12] == b'WEBP':
+        return '.webp'
+    if ext in DIGITAL_HUMAN_FACE_EXTS:
+        return ext
+    return ''
+
+
+def validate_digital_human_face(filename: str, content_type: str, image_bytes: bytes) -> str:
+    max_bytes = MAX_DIGITAL_HUMAN_FACE_SIZE_MB * 1024 * 1024
+    if not image_bytes:
+        raise ValueError('empty_face_image')
+    if len(image_bytes) > max_bytes:
+        raise ValueError(f'face_image_too_large: max {MAX_DIGITAL_HUMAN_FACE_SIZE_MB}MB')
+    ext = _detect_image_ext(image_bytes, filename)
+    if ext not in DIGITAL_HUMAN_FACE_EXTS:
+        raise ValueError('unsupported_face_image_format: only jpg/png/webp are supported')
+    if content_type and not str(content_type).lower().startswith('image/'):
+        raise ValueError('unsupported_face_image_content_type')
+    return '.jpg' if ext == '.jpeg' else ext
+
+
+def save_digital_human_face_profile(
+    session_id: str,
+    image_bytes: bytes,
+    filename: str,
+    content_type: str = '',
+) -> Dict[str, Any]:
+    sid = resolve_session_id(session_id)
+    ext = validate_digital_human_face(filename, content_type, image_bytes)
+    DIGITAL_HUMAN_FACE_DIR.mkdir(parents=True, exist_ok=True)
+    face_id = f'{sid}_{int(time.time())}_{uuid4().hex[:10]}'
+    path = DIGITAL_HUMAN_FACE_DIR / f'{face_id}{ext}'
+    path.write_bytes(image_bytes)
+    profile = {
+        'face_id': face_id,
+        'session_id': sid,
+        'reference_image_path': str(path),
+        'filename': filename or path.name,
+        'content_type': content_type or f'image/{ext.lstrip(".")}',
+        'size_bytes': len(image_bytes),
+        'uploaded_at': datetime.now(_app_timezone()).isoformat(),
+        'enabled': True,
+        'image_url': f'/api/digital-human/face/file/{face_id}',
+    }
+    with DIGITAL_HUMAN_FACE_LOCK:
+        DIGITAL_HUMAN_FACE_PROFILES[face_id] = profile
+        SESSION_DIGITAL_HUMAN_FACE_IDS[sid] = face_id
+        _persist_digital_human_faces()
+    return dict(profile)
+
+
+def reset_digital_human_face_profile(session_id: str) -> Dict[str, Any]:
+    sid = resolve_session_id(session_id)
+    with DIGITAL_HUMAN_FACE_LOCK:
+        previous = SESSION_DIGITAL_HUMAN_FACE_IDS.pop(sid, '')
+        _persist_digital_human_faces()
+    return {'ok': True, 'session_id': sid, 'custom_face_enabled': False, 'previous_face_id': previous}
+
+
+def get_digital_human_face_status(session_id: str) -> Dict[str, Any]:
+    sid = resolve_session_id(session_id)
+    with DIGITAL_HUMAN_FACE_LOCK:
+        face_id = SESSION_DIGITAL_HUMAN_FACE_IDS.get(sid, '')
+        profile = dict(DIGITAL_HUMAN_FACE_PROFILES.get(face_id, {})) if face_id else {}
+    active = bool(face_id and profile and Path(profile.get('reference_image_path', '')).exists())
+    if not active:
+        return {'ok': True, 'session_id': sid, 'custom_face_enabled': False, 'face_id': '', 'profile': {}}
+    profile['image_url'] = f'/api/digital-human/face/file/{face_id}'
+    return {'ok': True, 'session_id': sid, 'custom_face_enabled': True, 'face_id': face_id, 'profile': profile}
+
+
+def get_active_digital_human_face(session_id: str) -> Optional[Dict[str, Any]]:
+    status = get_digital_human_face_status(session_id)
+    if status.get('custom_face_enabled'):
         return dict(status.get('profile') or {})
     return None
 
@@ -2381,7 +2502,9 @@ class ChatState(TypedDict):
     mcp_search_query: str
     mcp_tool_name: str
     action_plan: Dict[str, Any]
-    action_result: str  # L
+    action_result: Any  # L
+    notification_result: Dict[str, Any]
+    high_risk_notification: Dict[str, Any]
     search_context: str
     high_risk_intervention: bool  # M 高风险干预
     response_draft: str  # O 回复生成草稿
@@ -3717,14 +3840,18 @@ def _generate_digital_human(state: Dict[str, Any]) -> Dict[str, Any]:
     """Call vision_service for 2D digital-human video, with browser avatar fallback."""
     audio_urls = [str(url) for url in (state.get('tts_audio_urls') or []) if str(url or '').strip()]
     audio_url = str(state.get('tts_audio_url') or (audio_urls[0] if audio_urls else '') or '')
+    session_id = str(state.get('session_id') or 'default')
+    face_profile = get_active_digital_human_face(session_id)
     payload = {
         'text': str(state.get('response') or state.get('tts_text') or ''),
         'emotion': str(state.get('emotion') or 'neutral'),
-        'user_id': str(state.get('session_id') or 'default'),
+        'user_id': session_id,
         'mode': DIGITAL_HUMAN_MODE,
         'audio_url': audio_url,
         'audio_urls': audio_urls,
     }
+    if face_profile and face_profile.get('reference_image_path'):
+        payload['image_path'] = str(face_profile.get('reference_image_path') or '')
     if not DIGITAL_HUMAN_CLIENT_ENABLED:
         return {
             'ok': True,
@@ -3732,6 +3859,7 @@ def _generate_digital_human(state: Dict[str, Any]) -> Dict[str, Any]:
             'mode': DIGITAL_HUMAN_MODE,
             'message': '后端数字人视频生成未启用，前端使用 2D 浏览器形象随 TTS 播放。',
             'request': payload,
+            'face_profile': face_profile or {},
             'real_request_sent': False,
             'animation_data': {'talking': bool(audio_urls or audio_url), 'source': 'tts_audio_stream'},
             'video_url': '',
@@ -3745,16 +3873,21 @@ def _generate_digital_human(state: Dict[str, Any]) -> Dict[str, Any]:
         data = resp.json() if resp.headers.get('content-type', '').startswith('application/json') else {}
         video_url = _public_vision_url(str(data.get('video_url') or ''))
         return {
-            'ok': resp.status_code < 400 and str(data.get('status') or '') in {'success', 'disabled', 'unavailable'},
+            'ok': resp.status_code < 400 and str(data.get('status') or '') in {'success', 'queued', 'busy', 'disabled', 'unavailable'},
             'status_code': resp.status_code,
             'status': data.get('status') or ('http_error' if resp.status_code >= 400 else 'unknown'),
             'mode': data.get('mode') or DIGITAL_HUMAN_MODE,
             'message': data.get('message') or '',
+            'task_id': data.get('task_id') or '',
+            'poll_url': data.get('poll_url') or '',
+            'queued': bool(data.get('queued')),
+            'real_time_fallback': bool(data.get('real_time_fallback')),
             'video_url': video_url,
             'output_path': data.get('output_path') or '',
             'animation_data': data.get('animation_data') or {'talking': bool(audio_urls or audio_url)},
             'available': data.get('available') or {},
             'details': data.get('details') or {},
+            'face_profile': face_profile or {},
             'request': payload,
             'real_request_sent': True,
         }
@@ -3767,6 +3900,7 @@ def _generate_digital_human(state: Dict[str, Any]) -> Dict[str, Any]:
             'message': str(exc),
             'video_url': '',
             'request': payload,
+            'face_profile': face_profile or {},
             'real_request_sent': True,
             'animation_data': {'talking': bool(audio_urls or audio_url), 'source': 'tts_audio_stream'},
         }
@@ -4597,9 +4731,48 @@ class ChatGraph:
             state['response'] = state.get('response_draft', '已收到您的请求。')
         return state
 
+    def _send_high_risk_notification(self, state: ChatState, reason: str = '') -> Dict[str, Any]:
+        existing = state.get('notification_result') or {}
+        if isinstance(existing, dict) and existing.get('message_id'):
+            return existing
+        message = reason or '已触发高风险干预流程：建议立即联系家属与护理中心，必要时呼叫120。'
+        result = send_message(
+            channel='send_message',
+            target='family_and_care_center',
+            message=message,
+            metadata={
+                'session_id': state.get('session_id', ''),
+                'user_text': state.get('user_text', ''),
+                'intent': state.get('intent', ''),
+                'risk_level': state.get('risk_level', 'low'),
+                'units_alerts': state.get('units_alerts', []),
+                'notify_targets': (state.get('action_plan') or {}).get('notify_targets', ['家属', '护理中心']),
+                'ack': {'reserved': True},
+                'confirm': {'reserved': True},
+                'escalation': {'reserved': True},
+            },
+        ).to_dict()
+        state['notification_result'] = result
+        state['high_risk_notification'] = result
+        return result
+
     def _high_risk_node(self, state: ChatState) -> ChatState:
         """M: 高风险干预 (通知家属/护理中心)。"""
         state['high_risk_intervention'] = True
+        action_result = state.get('action_result', '')
+        if isinstance(action_result, dict):
+            intervention_text = str(action_result.get('text') or '')
+        else:
+            intervention_text = str(action_result or '')
+        notification_result = self._send_high_risk_notification(state, intervention_text)
+        if isinstance(action_result, dict):
+            action_result['notification_result'] = notification_result
+            state['action_result'] = action_result
+        else:
+            state['action_result'] = {
+                'text': intervention_text or '已触发高风险干预流程：建议立即联系家属与护理中心，必要时呼叫120。',
+                'notification_result': notification_result,
+            }
         if state.get('response'):
             state['response'] += '\n\n【系统高风险干预】已通知护理中心，请保持冷静。'
         return state
@@ -4989,6 +5162,14 @@ class ChatGraph:
         state['action_result'] = plan.get('result', '')
 
         if plan.get('action_type') == 'high_risk_intervention':
+            state['high_risk_intervention'] = True
+            notification_result = self._send_high_risk_notification(state, plan.get('result', ''))
+            plan['notification_result'] = notification_result
+            state['action_plan'] = plan
+            state['action_result'] = {
+                'text': plan.get('result', ''),
+                'notification_result': notification_result,
+            }
             state['response'] = (
                 f"{state.get('response', '')}\n\n"
                 f"【系统干预】{plan.get('result', '')}"
@@ -5044,6 +5225,8 @@ class ChatGraph:
             'risk_level': 'low',
             'action_plan': {},
             'action_result': '',
+            'notification_result': {},
+            'high_risk_notification': {},
             'memory_retrieved': {},
             'memory_context': [],
             'memory_conflicts': [],
@@ -5098,6 +5281,8 @@ class ChatGraph:
             'units_alerts': state.get('units_alerts', []),
             'action_result': state.get('action_result', ''),
             'action_plan': state.get('action_plan', {}),
+            'notification_result': state.get('notification_result', {}),
+            'high_risk_notification': state.get('high_risk_notification', {}),
             'mcp_context': state.get('mcp_context', ''),
             'mcp_request': state.get('mcp_request', {}),
             'mcp_result': state.get('mcp_result', {}),
@@ -5431,6 +5616,8 @@ class ChatGraph:
             'units_alerts': result.get('units_alerts', []),
             'action_result': result.get('action_result', ''),
             'action_plan': result.get('action_plan', {}),
+            'notification_result': result.get('notification_result', {}),
+            'high_risk_notification': result.get('high_risk_notification', {}),
             'mcp_context': result.get('mcp_context', ''),
             'memory_retrieved': result.get('memory_retrieved', {}),
             'memory_cleanup': result.get('memory_cleanup', {}),
@@ -5464,6 +5651,7 @@ class ChatGraph:
 app = FastAPI(title='LangGraph ChatRobot')
 app.add_middleware(CORSMiddleware, allow_origins=['*'], allow_credentials=True, allow_methods=['*'], allow_headers=['*'])
 _load_voice_profiles()
+_load_digital_human_faces()
 chat_graph = ChatGraph()
 _frontend_candidates = [
     Path(__file__).resolve().parent / 'frontend',
@@ -5884,6 +6072,60 @@ def reset_tts_voice(payload: dict | None = None) -> dict:
 def tts_voice_status(session_id: str = 'default') -> dict:
     """查询当前会话是否启用了音色克隆。"""
     return get_voice_status(session_id)
+
+
+@app.post('/api/digital-human/face/upload')
+async def upload_digital_human_face(
+    file: UploadFile = File(...),
+    session_id: str = Form('default'),
+) -> dict:
+    """保存当前会话的 FlashHead 真人参考照片。"""
+    try:
+        image_bytes = await file.read()
+        profile = save_digital_human_face_profile(
+            session_id,
+            image_bytes,
+            file.filename or 'face.jpg',
+            file.content_type or '',
+        )
+        logger.info(
+            'digital human face upload ok session=%s face_id=%s file=%s bytes=%s',
+            profile.get('session_id'),
+            profile.get('face_id'),
+            profile.get('filename'),
+            profile.get('size_bytes'),
+        )
+        return {'ok': True, **profile}
+    except ValueError as exc:
+        logger.warning('digital human face upload rejected session=%s file=%s err=%s', session_id, file.filename, exc)
+        raise HTTPException(status_code=400, detail=str(exc))
+    except Exception as exc:
+        logger.exception('digital human face upload failed session=%s file=%s: %s', session_id, file.filename, exc)
+        raise HTTPException(status_code=500, detail=str(exc))
+
+
+@app.post('/api/digital-human/face/reset')
+def reset_digital_human_face(payload: dict | None = None) -> dict:
+    """当前会话切回默认 FlashHead 参考图，不删除历史照片。"""
+    payload = payload or {}
+    return reset_digital_human_face_profile(str(payload.get('session_id') or 'default'))
+
+
+@app.get('/api/digital-human/face/status')
+def digital_human_face_status(session_id: str = 'default') -> dict:
+    """查询当前会话是否启用了真人参考照片。"""
+    return get_digital_human_face_status(session_id)
+
+
+@app.get('/api/digital-human/face/file/{face_id}')
+def digital_human_face_file(face_id: str) -> FileResponse:
+    """返回当前保存的真人参考照片预览。"""
+    with DIGITAL_HUMAN_FACE_LOCK:
+        profile = dict(DIGITAL_HUMAN_FACE_PROFILES.get(face_id, {}))
+    path = Path(str(profile.get('reference_image_path') or ''))
+    if not profile or not path.exists():
+        raise HTTPException(status_code=404, detail='face_image_not_found')
+    return FileResponse(path, media_type=str(profile.get('content_type') or 'image/jpeg'))
 
 
 @app.post('/api/chat/text')

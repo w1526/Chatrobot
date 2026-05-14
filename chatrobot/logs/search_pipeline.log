@@ -508,7 +508,6 @@ Action result (L): 已通过内容服务完成信息类查询。
   content=Title: 绝不熬夜
 ## 超有效的精力恢复妙招. # 绝不熬夜. ### 艾莉和诺亚 2024-06-21 06:45:30 四川. 回复 转发 赞 收藏  只看楼主. #### 烤面包土豆 2024-06-21 14:32:25 浙江. #### 𝔽𝕠𝕜 (开心) 2024-06-21 14:46:28 广东. #### 苏娜娜 2024-06-21 15:39:11 河北. 昨晚睡了十个小时早上醒了感觉还行，结果不到十一点就精力不行了，中午饭就吃了两口就开始睡觉，午睡了四十分钟，坚持了下午一个小时，然而还有4个小时下班，不知道怎么熬过去. #### 豆友162170012 2024-06-22 00:25:36 浙江. #### 豆友162170012 2024-06-22 14:06:12 浙江. #### 艾莉和诺亚 楼主 2024-06-22 17:12:35 四川. #### 艾莉和诺亚 楼主 2024-06-22 17:13:36 四川. #### 艾莉和诺亚 楼主 2024-06-22 17:14:01 四川. #### 苏娜娜 2024-06-22 17:18:12 河北. 熬夜之后至少需要三天保证11-1点这个时间段是睡着的才能补的过来。我一般10点左右上床 熬夜之后至少需要三天保证11-1点这个时间段是睡着的才能补的过来。我一般10点左右上床  艾莉和诺亚. 我连续两天强迫自己十点前入睡了。昨晚到家九点多，忙里忙活地才在十点前最后一分钟入了睡，希望自己可以早点调整过来，恢复点精力，最起码能保证下一整天来. #### 艾莉和诺亚 楼主 2024-06-22 17:20:31 四川. 我连续两天强迫自己十点前入睡了。昨晚到家九点多，忙里忙活地才在十点前最后一分钟入了睡，希望 我连续两天强迫自己十点前入睡了。昨晚到家九点多，忙里忙活地才在十点前最后一分钟入了睡，希望自己可以早点调整过来，恢复点精力，最起码能保证下一整天来  ...;)  苏娜娜. #### 艾莉和诺亚 楼主 2024-06-22 17:20:53 四川. #### 豆友162170012 2024-06-22 18:09:54 浙江. 熬夜不是一天熬出来的，所以改变也是循序渐进的，加油 熬夜不是一天熬出来的，所以改变也是循序渐进的，加油  艾莉和诺亚. #### 艾莉和诺亚 楼主 2024-06-22 21:48:59 四川. 姐妹我也是，一般熬夜一大阵子。早睡一两天，然后又是熬夜一大阵子。我也是从这两天开始慢慢的纠正。最近为了游泳，买了一个手环，然后发现记录睡眠真的挺好用的，不是广告就是纯纯分享。. #### 慢慢 (滑板教练 前游戏程序员 摄影师) 2024-06-22 23:57:07 湖北. #### 慢慢 (滑板教练 前游戏程序员 摄影师) 2024-06-23
 
-========================================================================
 本地 2026-05-13 17:23:31 (Asia/Shanghai)，UTC 2026-05-13 09:23:31 | utc_iso=2026-05-13T09:23:31.583762+00:00
 [session] wangca
 [user] 我昨天熬夜到四点，今天有点脑壳昏。
@@ -548,3 +547,82 @@ Action result (L): 无需执行外部动作。
 请直接回复用户；体现关心；如果高风险，在回复中包含干预说明。不要输出标签。
 [LLM RESPONSE]
 嬢嬢，熬夜伤身体哦，您今天感觉头昏，可能是昨晚没休息好。以后记得早点休息，身体才会棒棒的。有啥不舒服，及时跟我说哈。
+
+本地 2026-05-13 17:46:09 (Asia/Shanghai)，UTC 2026-05-13 09:46:09 | utc_iso=2026-05-13T09:46:09.707371+00:00
+[session] wangca
+[user] 明儿成都天气咋样？
+[Tavily REQUEST] {"url": "https://api.tavily.com/search", "query": "成都明天天气预报", "search_depth": "basic", "max_results": 3, "include_answer": true, "api_key": "***REDACTED***"}
+[Tavily RESPONSE] status=200 elapsed_ms=7821
+[Tavily answer] Tomorrow in Chengdu, expect partly cloudy skies with a high of 29°C and a low of 22°C. Winds will be light. Rain is unlikely.
+[Tavily result 1] title=【成都天气预报】成都天气预报7天,10天,15天 - 全国天气网
+  url=https://tianqi.so.com/weather/101270101
+  content=# 全国天气网. 当前时间：2026-05-11周一09:49. 成都市气象台2026年04月19日19时05分发布大风蓝色预警信号：预计高新西区（德源街道、合作街道、西园街道）、高新南区（芳草街街道、桂溪街道、石羊街道、肖家河街道、中和街道）、锦江区（春熙路街道、书院街街道、牛市口街道、沙河街道、狮子山街道、成龙路街道、柳江街道、三圣街道、锦官驿街道、东湖街道、锦华路街道）、青羊区（草市街街道、西御河街道、草堂街道、府南街道、光华街道、黄田坝街道、文家街道、少城街道、苏坡街道、金沙街道、蔡桥街道、康河街道）、金牛区（荷花池街道、驷马桥街道、茶店子街道、营门口街道、九里堤街道、西安路街道、抚琴街道、五块石街道、金泉街道、沙河源街道、天回镇街道、西华街道、凤凰山街道）、武侯区（浆洗街街道、红牌楼街道、簇桥街道、望江路街道、玉林街道、火车南站街道、晋阳街道、机投桥街道、金花桥街道、华兴街道、簇锦街道）、成华区（府青路街道、双水碾街道、万年场街道、双桥子街道、猛追湾街道、跳蹬河街道、二仙桥街道、保和街道、青龙街道、龙潭街道、白莲池街道）、东部新区（草池街道、丹景街道、董家埂镇、福田街道、高明镇、海螺镇、贾家街道、芦葭镇、三岔街道、石盘街道、石板凳街道、武庙镇、养马街道、玉成街道、壮溪镇）、青白江区（大弯街道、大同街道、弥牟镇、城厢镇、姚渡镇、清泉镇、福洪镇）未来12小时内将受大风影响，平均风力可达6级以上或者阵风7级以上，大风影响时伴有分散雷电和短时强降雨等强对流天气，请注意防范。. ### 空气质量. ### 主要污染物. ### 明日天气信息. ### 最差空气质量排行榜. 天气热，建议着短裙、短裤、短薄外套、T恤等夏季服装。. 限行时间：6:00-22:00（工作日）。限行范围：绕城高速G4201（不...
+[Tavily result 2] title=成都 - 百度
+  url=https://weathernew.pae.baidu.com/weathernew/pc?query=%E5%9B%9B%E5%B7%9D%E6%88%90%E9%83%BD%E5%A4%A9%E6%B0%94&srcid=4982
+  content=成都 今天：多云 19°~29°C 东北风2级. 05月13日 周三 农历三月廿七. 19°. 56 ... 未来40天天气预报. 周日; 周一; 周二; 周三; 周四; 周五; 周六. 今天. 19 ~ 29°C. 多云. 东北
+[Tavily result 3] title=成都天气预报,成都7天天气预报,成都15天天气预报,成都天气查询
+  url=https://www.weather.com.cn/weather15d/101270101.shtml
+  content=# 天气资讯. # 周边地区 *|* 周边景点 *2026-05-10 18:00更新*. # 重大天气事件. ## 北方晴热持续高温范围将扩大 南方明起迎新一轮降雨过程. 今天（5月10日）至13日，北方晴热天气在线，大部地区气温将超30℃，刷新今年以来气温新高。明天起，南方新一轮强降雨、强对流过程来袭。. ## 北方大部迎强势升温 华北黄淮多地将现今年首个高温天. ## 南方强降雨带南落至广东海南等地 北方炎热升级. ## 南方降雨降温齐登场 江西广东等地局地有暴雨. ## 全国大部降水增多 冷空气将自北向南制造降温. 今天南方新一轮降水过程来袭，同时北方降水范围也会扩大。随着冷空气南下、降水增多，各地气温将自北向南逐渐下跌。. ## 五一假期最后一天全国大部晴朗升温 明夜起南方新一轮降水来袭. 今天（5月5日），全国大部晴朗天气居多，维持升温模式，长江以北气温还将大面积创今年以来新高。明天夜间起，南方新一轮降水过程上线。. ## 五一假期最后两天我国降水较少 中东部多地将现今年首个30℃. 五一假期最后两天（5月4日至5日），我国大部降水较少，利于假期返程，华南部分地区降雨频繁，公众雨天出行留意交通安全。. ## 南方降雨范围缩减局地有大暴雨 中东部明起快速升温. 今天（5月3日），南方降雨范围缩减，公众雨天出行留意交通安全。明后天，我国中东部大部降水较少，随着降雨停歇，各地快速升温。. ## 南方降雨进入最强时段 中东部气温先降后升波动明显. 今明天（5月2日至3日），南方多地降雨连连，其中今天雨势更强、影响范围更大。受阴雨和冷空气影响，我国中东部多地将迎来降温。. ## 五一假期开场大范围降水来袭 南北方气温明显下滑. 今起三天，大范围降水来袭，江南、华南中北部等地明天降雨最强。在冷空气和降水的影响下，南北方气温将出现波动，最高气温降至较常年同期偏低状态。. ## 北方暖热升级多地将冲击30℃ 五一假期新一轮大范围降雨来袭. 明天起新一轮降水过程发展，青藏高原、西北地区东部、黄淮南部及南方地区自西向东有大范围降雨，5月2日至3日南方降雨强势。同时，假期期间南北方气温多波动。. ## 南方强降雨减弱多地迎雨水间歇期 华北东北气温将创新高. 今天（4月29日）南方降雨减弱，明后天南方多地将进入降雨间歇期。华北、东北不少地方最高气温将创今年以来新高。. ## 南方强降雨持续湿凉感上线 北方多地迎大回暖. 今明两天（4月28日至29日），南方仍有大范围降雨，多地降温明显，湿凉感上线。而在北方，大部地区晴朗天气居多，华北、东北多地将迎来大回暖。. # 雷达图. # 联播天气预报. # 更多>>高清图集. # >> 生活旅游. ### 景点推荐. #### 景区天气气温 旅游指数. # 气象产品. # 天气预报电话查询. # 手机查询. ### 网站服务. #
+
+本地 2026-05-13 22:59:51 (Asia/Shanghai)，UTC 2026-05-13 14:59:51 | utc_iso=2026-05-13T14:59:51.411423+00:00
+[session] wangca
+[user] 今天上海天气如何
+[Tavily REQUEST] {"url": "https://api.tavily.com/search", "query": "上海今天天气预报", "search_depth": "basic", "max_results": 3, "include_answer": true, "api_key": "***REDACTED***"}
+[Tavily RESPONSE] status=200 elapsed_ms=2662
+[Tavily answer] Today in Shanghai, expect a high of 31°C and a low of 24°C with mostly cloudy skies and a southeast wind at 3-4级. The weather will be warm and suitable for light summer clothing.
+[Tavily result 1] title=今天上海市天气_今日天气预报 - 墨迹天气
+  url=https://tianqi.moji.com/today/china/shanghai/shanghai
+  content=上海市今天实况：24度阴，湿度：74%，东北风：2级。白天：29度,阴。 夜间：阴，21度，天气较热，墨迹天气建议您选择短袖上衣加七分裤的搭配，针织衫是进出空调房的必备单品。
+[Tavily result 2] title=上海天气预报,上海7天天气预报,上海15天天气预报,上海天气查询
+  url=https://www.weather.com.cn/weather/101020100.shtml
+  content=[首页](http://www.weather.com.cn/). [预报](http://www.weather.com.cn/forecast/). [预警](http://www.weather.com.cn/alarm/). [雷达](http://www.weather.com.cn/radar/index2021.shtml). [云图](http://www.weather.com.cn/satellite/). [天气地图](http://www.weather.com.cn/radar/). [专业产品](http://products.weather.com.cn/yb.html?page=YB&type=YB_TQQS_3D). [资讯](http://news.weather.com.cn/). [视频](http://www.weather.com.cn/video/). [节气](http://www.weather.com.cn/life/). [台风路径](http://typhoon.weather.com.cn/). [空间天气](http://www.weather.com.cn/space/). [图片](http://p.weather.com.cn/). [专题](http://www.weather.com.cn/zt/). [环境](http://www.weather.com.cn/air/). [旅游](http://www.weather.com.cn/trip/). [碳中和](http://www.weather.com.cn/climate/). [气象科普](http://www.weather.com.cn/science/). [一带一路](http://www.weather.com.cn/beltroad/). [产创平台](http://www.weatherdt.com/). [全国](http://www.weather.com.cn/forecast/)>. * [8-15天](/weather15d/101020100.shtml). * [雷达图](http://products.weather.com.cn/product/radar1/index/procode/JC_RADAR_AZ9210_JB_V3.shtml). ### 蓝天预报综合天气现象、能见度、空气质量等因子，预测未来一周的天空状况。. *11时**14时**17时**20时**23时**02时**05时**08时*. *31℃**31℃**30℃**24℃**24℃**21℃**20℃**24℃*. *西北风**北风**东风**东风**东风**东风**东风**东风*. *<3级**<3级**<3级**<3级
+[Tavily result 3] title=上海 - 百度
+  url=https://weathernew.pae.baidu.com/weathernew/pc?query=%E4%B8%8A%E6%B5%B7%E5%A4%A9%E6%B0%94&srcid=4982&forecast=long_day_forecast
+  content=今天. 20 ~ 31°C 阴. 东南风3级. 优 · 14. 19 ~ 28°C 阴. 东南风3级. 良 · 15. 19 ~ 27°C 阴. 东南风4级. 良 · 16. 20 ~ 26°C 多云. 东南风4级. 优 · 17. 20 ~ 27°C 阴.
+
+本地 2026-05-13 22:59:53 (Asia/Shanghai)，UTC 2026-05-13 14:59:53 | utc_iso=2026-05-13T14:59:53.797882+00:00
+[session] wangca
+[user] 今天上海天气如何
+[Tavily REQUEST] {"url": "https://api.tavily.com/search", "query": "今天上海天气如何\n（时间上下文：本地 2026-05-13 22:59:51 (Asia/Shanghai)，UTC 2026-05-13 14:59:51）", "search_depth": "basic", "max_results": 3, "include_answer": true, "api_key": "***REDACTED***"}
+[Tavily RESPONSE] status=200 elapsed_ms=2356
+[Tavily answer] Today in Shanghai, it is sunny with a high of 30°C and a low of 25°C. Wind is from the southeast at 3-7 m/s. No precipitation expected.
+[Tavily result 1] title=上海天气预报,上海7天天气预报,上海15天天气预报,上海天气查询
+  url=https://www.weather.com.cn/weather/101020100.shtml
+  content=[首页](http://www.weather.com.cn/). [预报](http://www.weather.com.cn/forecast/). [预警](http://www.weather.com.cn/alarm/). [雷达](http://www.weather.com.cn/radar/index2021.shtml). [云图](http://www.weather.com.cn/satellite/). [天气地图](http://www.weather.com.cn/radar/). [专业产品](http://products.weather.com.cn/yb.html?page=YB&type=YB_TQQS_3D). [资讯](http://news.weather.com.cn/). [视频](http://www.weather.com.cn/video/). [节气](http://www.weather.com.cn/life/). [台风路径](http://typhoon.weather.com.cn/). [空间天气](http://www.weather.com.cn/space/). [图片](http://p.weather.com.cn/). [专题](http://www.weather.com.cn/zt/). [环境](http://www.weather.com.cn/air/). [旅游](http://www.weather.com.cn/trip/). [碳中和](http://www.weather.com.cn/climate/). [气象科普](http://www.weather.com.cn/science/). [一带一路](http://www.weather.com.cn/beltroad/). [产创平台](http://www.weatherdt.com/). [全国](http://www.weather.com.cn/forecast/)>. * [8-15天](/weather15d/101020100.shtml). * [雷达图](http://products.weather.com.cn/product/radar1/index/procode/JC_RADAR_AZ9210_JB_V3.shtml). ### 蓝天预报综合天气现象、能见度、空气质量等因子，预测未来一周的天空状况。. *11时**14时**17时**20时**23时**02时**05时**08时*. *31℃**31℃**30℃**24℃**24℃**21℃**20℃**24℃*. *西北风**北风**东风**东风**东风**东风**东风**东风*. *<3级**<3级**<3级**<3级
+[Tavily result 2] title=上海 - 中国气象局-天气预报-城市预报
+  url=https://weather.cma.cn/web/weather/58367.html
+  content=7天天气预报（2026/05/13 12:00发布）. | 时间 | 14:00 | 17:00 | 20:00 | 23:00 | 02:00 | 05:00 | 08:00 | 11:00 |. | 气温 | 29.3℃ | 28.2℃ | 24.7℃ | 22.9℃ | 21.9℃ | 21.7℃ | 24.7℃ | 26.9℃ |. | 降水 | 无降水 | 无降水 | 无降水 | 无降水 | 无降水 | 无降水 | 无降水 | 无降水 |. | 风速 | 3.3m/s | 3.1m/s | 2.8m/s | 7.4m/s | 7.4m/s | 7.4m/s | 7.9m/s | 3.3m/s |. | 气压 | 1006.8hPa | 1005.8hPa | 1007.4hPa | 1008.3hPa | 1007.3hPa | 1008.1hPa | 1009.8hPa | 1010.9hPa |. | 降水 | 无降水 | 无降水 | 无降水 | 无降水 | 无降水 | 2.3mm | 2.3mm | 2.3mm |. | 风向 | 东南风 | 东南风 | 东南风 | 东南风 | 东南风 | 东南风 | 西南风 | 西南风 |. 江南等地有较强降水和强对流天气 内蒙古新疆等地有大风天气 江淮南部江南北部等地将有较强降水和强对流天气 北方及西南地区仍有大风天气 江汉江淮等地将有较强降水和强对流天气 北方及西南地区仍有大风天气 江淮江汉等地将有较强降水和强对流天气 北方及西南地区仍有大风天气 江南江淮等地将有较强降水 北方地区有大风和雨雪天气 北方地区有大风和雨雪天气 江南华南等地将有较强降水 北方地区有大风沙尘雨雪 江南华南等地将有较强降水 北方地区有大风沙尘雨雪 江南华南等地有强降水及强对流天气 清明假期北方多大风 江南华南有强降雨和强对流天气 北方地区有大风沙尘雨雪 贵州江南华南等地有强降水及强对流天气.
+[Tavily result 3] title=Shanghai天气状况：气温 | 30天预报
+  url=https://www.aqi.in/weather/cn/china/shanghai/shanghai
+  content=![Image 249: China flag](https://flagcdn.com/w160/cn.webp)Aksu, Xinjiang 34 °C * * * ![Image 250: sunny](https://www.aqi.in/media/weather-icons/sunny.svg)Sunny * * * ![Image 251: Humidity Icon](https://airquality.aqi.in/public/sensors-meta-json-v2/sensor-icons/humidity.svg)5% ![Image 252: UV Icon](https://airquality.aqi.in/public/sensors-meta-json-v2/sensor-icons/uv-index.svg)0.8 * * * 16.2 kmph/S](https://www.aqi.in/weather/cn/china/xinjiang/aksu "View more details")[6. ![Image 253: China flag](https://flagcdn.com/w160/cn.webp)Kashgar, Xinjiang 33 °C * * * ![Image 254: sunny](https://www.aqi.in/media/weather-icons/sunny.svg)Sunny * * * ![Image 255: Humidity Icon](https://airquality.aqi.in/public/sensors-meta-json-v2/sensor-icons/humidity.svg)8% ![Image 256: UV Icon](https://airquality.aqi.in/public/sensors-meta-json-v2/sensor-icons/uv-index.svg)2.8 * * * 13.3 kmph/ESE](https://www.aqi.in/weather/cn/china/xinjiang/kashgar "View more details")[7. ![Image 257: China flag](https://flagcdn.com/w160/cn.webp)Urumqi, Xinjiang 32 °C * * * ![Image 258: sunny](https://www.aqi.in/media/weather-icons/sunny.svg)Sunny * * * ![Image 259: Humidity Icon](https://airquality.aqi.in/public/sensors-met
+
+========================================================================
+本地 2026-05-13 23:01:07 (Asia/Shanghai)，UTC 2026-05-13 15:01:07 | utc_iso=2026-05-13T15:01:07.922146+00:00
+[session] wangca
+[user] 今天上海天气如何
+[effective_user] 今天上海天气如何
+[LLM] ok stream
+[LLM PROMPT]
+当前系统时间：本地 2026-05-13 22:59:51 (Asia/Shanghai)，UTC 2026-05-13 14:59:51
+你是一个面向老年用户的耐心、共情助手（四川方言用户）。
+请给出简洁、温和、可执行的建议，优先使用 normalized_text 和检索/MCP 结果。
+融合所有上游：memory_retriever、情绪识别、Units异常、action_result、MCP内容服务。
+若有高风险，优先干预文案。
+方言归一化后文本 (C): 查询上海今天的天气
+用户情绪(内部参考，不要直接说出): neutral
+回复风格与情感支持: 保持耐心、尊重，用语简单清楚。
+当前意图: weather_query
+已提取槽位: {"city": "上海", "date": "today"}
+Units风险等级: low，异常: 无
+记忆检索 (E): 摘要: 暂无长期记忆命中。
+MCP/检索参考 (N): 摘要: Today in Shanghai, expect a high of 31°C and a low of 24°C with mostly cloudy skies and a southeast wind at 3-4级. The weather will be warm and suitable for light summer clothing.
+
+1. 今天上海市天气_今日天气预报 - 墨迹天气
+   上海市今天实况：24度阴，湿度：74%，东北风：2级。白天：29度,阴。 夜间：阴，21度，天气较热，墨迹天气建议您选择短袖上衣加七分裤的搭配，针织衫是进出空调房的必备单品。
+   来源: https://tianqi.moji.com/today/china/shanghai/shanghai
+
+2. 上海天气预报,上海7天天气预报,上海15天天气预报,上海天气查询
+   [首页](http://www.weather.com.cn/). [预报](http://www.weather.com.cn/forecast/). [预警](http://www.weather.com.cn/alarm/). [雷达](http://www.weather.com.cn/radar/index2021.shtml). [云图](http://www.weather.com.cn/satellite/). [天气地图](http://www.weather.com.cn/radar/). [专业产品](http://products.weather.com.cn/yb.html?page=YB&type=YB_TQQS_3D). [资讯](http://news.weather.com.cn/). [视频](http://www.weather.com.cn/video/). [节气](http://www.weather.com.cn/life/). [台风路径](http://typhoon.weather.com.cn/). [空间天气](http://www.weather.com.cn/space/). [图片](http://p.weather.com.cn/). [专题](http://www.weather.com.cn/zt/). [环境](http://www.weather.com.cn/air/). [旅游](http://www.weather.com.cn/trip/). [碳中和](http://www.weather.com.cn/climate/). [气象科普](http://www.weather.com.cn/science/). [一带一路](http://www.weather.com.cn/beltroad/). [产创平台](http://www.weatherdt.com/). [全国](http://www.weather.com.cn/forecast/)>. * [8-15天](/weather15d/101020100.shtml). * [雷达图](http://products.weather.com.cn/product/radar1/index/procode/JC_RADAR_AZ9210_JB_V3.shtml). ### 蓝天预报综合天气现象、能见度、空气质量等因子，预测未来一周的天空状况。. *11时**14时**17时**20时**23时**02时**05时**08时*. *31℃**31℃**30℃**24℃**24℃**21℃**20℃**24℃*. *西北风**北风**东风**东风**东风**东风**东风**东风*. *<3级**<3级**<3级**<3级**<3级**<3级**<3级**<3级*. 建议穿短衫、短裤等清凉夏季服装。](javascript:void(0)). 适合穿T恤、短薄外套等夏季服装。](javascript:void(0)). 适合穿T恤、短薄外套等夏季服装。](javascript:void(0)). 适合穿T恤、短薄外套等夏季服装。](javascript:void(0)). 适合穿T恤、短薄外套等夏季服装。](javascript:void(0)). 适合穿T恤、短薄外套等夏季服装。](javascript:void(0)). ## 整点天气实况. 最高气温: 30.8℃ , 最低气温: 20.7℃. *(h)* **℃** **(μg/m³)** **(%)** **(mm)** **(级)**. 降水量：某一时段内的未经蒸发、渗透、流失的降水，在水平面上积累的深度，以毫米（mm）为单位。. 优 良 轻度 中度 重度 严重. # [天气资讯](http://news.weather.com.cn). :   [广东明后天雨势较强 珠三角等局地有大暴雨或特大暴雨并伴强对流](http://news.weather.com.cn/2026/05/4631882.shtml). :   [512防灾减灾日：认识身边的应急避难场所](http://p.weather.com.cn/2026/05/4631187.shtml). :   [湖南今明天降雨将发展增强 株洲等局地有大暴雨阵风可达9级](http://news.weather.com.cn/2026/05/4631251.shtml). :   [本周两轮降雨过程将接连来袭 周末雨带将贯穿南北](http://news.weather.com.cn/2026/05/4631236.shtml). :   [江西永新：初夏时节插秧忙 田园风光美如画](http://p.weather.com.cn/2026/05/4631092.shtml). *34/20°C*](http://www.weather.com.cn/weather1d/101191101.shtml#around2). *33/21°C*](http://www.weather.com.cn/weather1d/101190401.shtml#around2). *33/20°C*](http://www.weather.com.cn/weather1d/101190201.shtml#around2). *33/20°C*](http://www.weather.com.cn/weather1d/101210401.shtml#around2). *32/22°C*](http://www.weather.com.cn/weather1d/101210501.shtml#around2). *30/20°C*](http://www.weather.com.cn/weather1d/101210201.shtml#around2). *32/17°C*](http://www.weather.com.cn/weather1d/101190501.shtml#around2). *32/21°C*](http://www.weather.com.cn/weather1d/101210301.shtml#around2). *32/19°C*](http://www.weather.com.cn/weather1d/101190408.shtml#around2). *29/18°C*](http://www.weather.com.cn/weather1d/101190507.shtml#around2). *25/18°C*](http://www.weather.com.cn/weather1d/101211101.shtml#around2). *29/16°C*](http://www.weather.com.cn/weather1d/101190803.shtml#around2). *31/19°C*](http://www.weather.com.cn/weather1d/10102010009A.shtml#around2). *31/19°C*](http://www.weather.com.cn/weather1d/10102010005A.shtml#around2). *31/19°C*](http://www.weather.com.cn/weather1d/10102010006A.shtml#around2). *31/19°C*](http://www.weather.com.cn/weather1d/10102010007A.shtml#around2). *31/19°C*](http://www.weather.com.cn/weather1d/10102010008A.shtml#around2). *31/19°C*](http://www.weather.com.cn/weather1d/10102010012A.shtml#around2). *30/19°C*](http://www.weather.com.cn/weather1d/10102010002A.shtml#around2). *31/19°C*](http://www.weather.com.cn/weather1d/10102010013A.shtml#around2). *31/19°C*](http://www.weather.com.cn/weather1d/10102010003A.shtml#around2). *31/19°C*](http://www.weather.com.cn/weather1d/10102010004A.shtml#around2). *31/19°C*](http://www.weather.com.cn/weather1d/10102010010A.shtml#around2). *31/19°C*](http://www.weather.com.cn/weather1d/10102010011A.shtml#around2). # [高清图集](http://p.weather.com.cn/). [**北京晨曦初露 天空被橙色朝霞点亮**](http://p.weather.com.cn/2026/05/4630938.shtml). [**河南汝州金鸡菊热烈盛放 金黄一片**](http://p.weather.com.cn/2026/05/4630648.shtml). [**山东威海出现大雾天气 城市朦胧出行受影响**](http://p.weather.com.cn/2026/05/4631178.shtml). [**山东威海上空出现“乳状云” 好似棉花糖**](http://p.weather.com.cn/2026/05/4630687.shtml). [**512防灾减灾日：认识身边的应急避难场所**](http://p.weather.com.cn/2026/05/4631187.shtml). # [重大天气事件](http://www.weather.com.cn/index/jqzdtqsj/index.shtml). 今天（5月12日）中东部热力升级，多地气温将刷新今年以来新高，明后天河北、山东、河南等地还会出现35°C及以上的高温天气。](http://www.weather.com.cn/index/2026/05/4630832.shtml). 今起四天北方晴热天气持续，高温天气逐步增多，多地将迎来今年首个高温日。南方从今天起开启新一轮较强降雨和强对流天气。](http://www.weather.com.cn/index/2026/05/4629474.shtml). 今天（5月10日）至13日，北方晴热天气在线，大部地区气温将超30℃，刷新今年以来气温新高。明天起，南方新一轮强降雨、强对流过程来袭。](http://www.weather.com.cn/index/2026/05/4628141.shtml). 今明天，南方降雨将短暂收敛，北方在晴空暖阳助力下，气温开启强势冲高模式。](http://www.weather.com.cn/index/2026/05/4626544.shtml). 随着冷空气快速向南推进，今天南方降雨范围收缩，北方在阳光加持之下，气温进入反弹模式。](http://www.weather.com.cn/index/2026/05/4625049.shtml). 今天南方强降雨仍将持续，在冷空气和降水共同影响下，今明天南方将自北向南陆续出现降温，多地凉热反差大。](http://www.weather.com.cn/index/2026/05/4623606.shtml). 今天南方新一轮降水过程来袭，同时北方降水范围也会扩大。随着冷空气南下、降水增多，各地气温将自北向南逐渐下跌。](http://www.weather.com.cn/index/2026/05/4623396.shtml). 今天（5月5日），全国大部晴朗天气居多，维持升温模式，长江以北气温还将大面积创今年以来新高。明天夜间起，南方新一轮降水过程上线。](http://www.weather.com.cn/index/20
+...[prompt truncated]
+[LLM RESPONSE]
+今天上海天气预报是阴天，气温在20到31°C之间，东南风3级左右。出门记得穿短袖，带上遮阳伞哦。

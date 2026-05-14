@@ -628,6 +628,15 @@
       align-items: center;
       gap: 8px;
       justify-content: flex-end;
+      max-width: 640px;
+    }
+
+    .voice-compact-controls {
+      display: flex;
+      align-items: center;
+      gap: 8px;
+      flex-wrap: wrap;
+      justify-content: flex-end;
     }
 
     .voice-compact input[type='file'] {
@@ -649,6 +658,28 @@
       border: 1px solid #e5e7eb;
       background: #fff;
       color: #111827;
+    }
+
+    .voice-clone-script {
+      flex-basis: 100%;
+      margin: 0;
+      padding: 8px 10px;
+      border: 1px solid #e5e7eb;
+      border-radius: 8px;
+      background: #f9fafb;
+      color: #374151;
+      font-size: 0.78rem;
+      line-height: 1.55;
+      text-align: left;
+      word-break: break-word;
+    }
+
+    .voice-script-label {
+      display: block;
+      margin-bottom: 3px;
+      color: #6b7280;
+      font-size: 0.72rem;
+      font-weight: 700;
     }
 
     .voice-status {
@@ -766,7 +797,29 @@
       display: none;
     }
 
+    .avatar-face-preview {
+      width: 112px;
+      height: 112px;
+      object-fit: cover;
+      border-radius: 22px;
+      border: 1px solid #e5e7eb;
+      background: #111827;
+      display: none;
+    }
+
+    .digital-human-stage.has-face:not(.has-video) .avatar-shell {
+      display: none;
+    }
+
+    .digital-human-stage.has-face:not(.has-video) .avatar-face-preview {
+      display: block;
+    }
+
     .digital-human-stage.has-video .avatar-shell {
+      display: none;
+    }
+
+    .digital-human-stage.has-video .avatar-face-preview {
       display: none;
     }
 
@@ -801,6 +854,36 @@
       color: #4b5563;
       font-size: 0.72rem;
       font-weight: 700;
+    }
+
+    .digital-human-controls {
+      margin-top: 8px;
+      display: flex;
+      flex-wrap: wrap;
+      gap: 8px;
+      align-items: center;
+    }
+
+    .digital-human-controls input[type='file'] {
+      max-width: 190px;
+      font-size: 0.76rem;
+      color: #4b5563;
+    }
+
+    .digital-human-controls button {
+      border: 1px solid #d1d5db;
+      border-radius: 8px;
+      background: #fff;
+      color: #111827;
+      font-size: 0.78rem;
+      font-weight: 700;
+      padding: 7px 10px;
+      cursor: pointer;
+    }
+
+    .digital-human-controls button:disabled {
+      cursor: not-allowed;
+      opacity: 0.55;
     }
 
     #chat {
@@ -1129,6 +1212,10 @@
       }
       .voice-compact {
         justify-content: flex-start;
+        max-width: 100%;
+      }
+      .voice-compact-controls {
+        justify-content: flex-start;
       }
       .composer {
         left: 12px;
@@ -1196,11 +1283,17 @@
         </div>
         <div class="header-actions">
           <div class="voice-panel voice-compact" aria-label="音色克隆设置">
-            <span id="voiceStatus" class="voice-status" aria-live="polite">音色：默认</span>
-            <input id="voiceFileInput" type="file" accept=".wav,.mp3,.flac,.m4a,audio/wav,audio/mpeg,audio/flac,audio/mp4" />
-            <input id="voiceRefText" type="text" autocomplete="off" placeholder="参考文字，可选" />
-            <button type="button" id="uploadVoiceBtn">上传</button>
-            <button type="button" id="resetVoiceBtn">默认</button>
+            <div class="voice-compact-controls">
+              <span id="voiceStatus" class="voice-status" aria-live="polite">音色：默认</span>
+              <input id="voiceFileInput" type="file" accept=".wav,.mp3,.flac,.m4a,audio/wav,audio/mpeg,audio/flac,audio/mp4" />
+              <input id="voiceRefText" type="text" autocomplete="off" placeholder="参考文字，可选" />
+              <button type="button" id="uploadVoiceBtn">上传</button>
+              <button type="button" id="resetVoiceBtn">默认</button>
+            </div>
+            <p class="voice-clone-script">
+              <span class="voice-script-label">音色克隆朗读文本（约 20-30 秒）</span>
+              <span id="voiceCloneScript">您好，我正在录制一段用于音色克隆的参考声音。今天的天气不错，窗外有微风，也有温暖的阳光。请用自然、稳定、清晰的语速朗读这段文字，保持音量均匀，停顿不要太长。希望接下来生成的语音，能听起来亲切、真实，也更像我平时说话的样子。</span>
+            </p>
           </div>
         </div>
       </header>
@@ -1213,6 +1306,7 @@
             <span class="avatar-mouth"></span>
           </div>
         </div>
+        <img id="digitalHumanFacePreview" class="avatar-face-preview" alt="" />
         <video id="digitalHumanVideo" class="avatar-video" muted playsinline controls></video>
         <div class="digital-human-copy">
           <h2>2D 数字人</h2>
@@ -1220,6 +1314,12 @@
           <div class="digital-human-meta">
             <span id="digitalHumanMode" class="dh-pill">browser_2d</span>
             <span id="digitalHumanVideoStatus" class="dh-pill">无视频</span>
+            <span id="digitalHumanFaceStatus" class="dh-pill">默认脸</span>
+          </div>
+          <div class="digital-human-controls" aria-label="真人照片设置">
+            <input id="digitalHumanFaceInput" type="file" accept=".jpg,.jpeg,.png,.webp,image/jpeg,image/png,image/webp" />
+            <button type="button" id="uploadDigitalHumanFaceBtn">上传照片</button>
+            <button type="button" id="resetDigitalHumanFaceBtn">默认形象</button>
           </div>
         </div>
       </section>
@@ -1352,6 +1452,7 @@
     const voiceStatus = document.getElementById('voiceStatus');
     const voiceFileInput = document.getElementById('voiceFileInput');
     const voiceRefText = document.getElementById('voiceRefText');
+    const voiceCloneScript = document.getElementById('voiceCloneScript');
     const uploadVoiceBtn = document.getElementById('uploadVoiceBtn');
     const resetVoiceBtn = document.getElementById('resetVoiceBtn');
     const backendStatus = document.getElementById('backendStatus');
@@ -1359,10 +1460,15 @@
     const newChatBtn = document.getElementById('newChatBtn');
     const digitalHumanStage = document.getElementById('digitalHumanStage');
     const avatarShell = document.getElementById('avatarShell');
+    const digitalHumanFacePreview = document.getElementById('digitalHumanFacePreview');
     const digitalHumanVideo = document.getElementById('digitalHumanVideo');
     const digitalHumanStatus = document.getElementById('digitalHumanStatus');
     const digitalHumanMode = document.getElementById('digitalHumanMode');
     const digitalHumanVideoStatus = document.getElementById('digitalHumanVideoStatus');
+    const digitalHumanFaceStatus = document.getElementById('digitalHumanFaceStatus');
+    const digitalHumanFaceInput = document.getElementById('digitalHumanFaceInput');
+    const uploadDigitalHumanFaceBtn = document.getElementById('uploadDigitalHumanFaceBtn');
+    const resetDigitalHumanFaceBtn = document.getElementById('resetDigitalHumanFaceBtn');
     const statusCards = {};
     document.querySelectorAll('[data-status-card]').forEach((el) => {
       statusCards[el.dataset.statusCard] = el;
@@ -1480,6 +1586,70 @@
       }
     }
 
+    function applyDigitalHumanFace(profile) {
+      const data = profile || {};
+      const imageUrl = data.image_url || '';
+      if (imageUrl && digitalHumanFacePreview && digitalHumanStage) {
+        digitalHumanFacePreview.src = imageUrl + (imageUrl.includes('?') ? '&' : '?') + 't=' + Date.now();
+        digitalHumanStage.classList.add('has-face');
+        if (digitalHumanFaceStatus) digitalHumanFaceStatus.textContent = '真人照片';
+        updateDigitalHumanStatus('idle', '真人参考照片已启用，下一次回复会用这张脸生成 FlashHead 视频。', digitalHumanMode ? digitalHumanMode.textContent : 'flashhead_2d');
+        return;
+      }
+      if (digitalHumanFacePreview) digitalHumanFacePreview.removeAttribute('src');
+      if (digitalHumanStage) digitalHumanStage.classList.remove('has-face');
+      if (digitalHumanFaceStatus) digitalHumanFaceStatus.textContent = '默认脸';
+    }
+
+    async function refreshDigitalHumanFaceStatus() {
+      try {
+        const resp = await fetch('/api/digital-human/face/status?session_id=' + encodeURIComponent(sessionId));
+        const data = await resp.json().catch(() => ({}));
+        applyDigitalHumanFace(data.custom_face_enabled ? data.profile : null);
+      } catch (err) {
+        if (digitalHumanFaceStatus) digitalHumanFaceStatus.textContent = '照片未知';
+      }
+    }
+
+    async function uploadDigitalHumanFace() {
+      const file = digitalHumanFaceInput && digitalHumanFaceInput.files && digitalHumanFaceInput.files[0];
+      if (!file) {
+        updateDigitalHumanStatus('idle', '请选择一张 JPG、PNG 或 WEBP 照片。');
+        return;
+      }
+      if (uploadDigitalHumanFaceBtn) uploadDigitalHumanFaceBtn.disabled = true;
+      try {
+        const form = new FormData();
+        form.append('file', file);
+        form.append('session_id', sessionId);
+        const resp = await fetch('/api/digital-human/face/upload', { method: 'POST', body: form });
+        const data = await resp.json().catch(() => ({}));
+        if (!resp.ok || !data.ok) throw new Error(data.detail || data.message || 'upload_failed');
+        applyDigitalHumanFace(data);
+      } catch (err) {
+        updateDigitalHumanStatus('idle', '照片上传失败：' + ((err && err.message) || String(err)));
+      } finally {
+        if (uploadDigitalHumanFaceBtn) uploadDigitalHumanFaceBtn.disabled = false;
+      }
+    }
+
+    async function resetDigitalHumanFace() {
+      if (resetDigitalHumanFaceBtn) resetDigitalHumanFaceBtn.disabled = true;
+      try {
+        await fetch('/api/digital-human/face/reset', {
+          method: 'POST',
+          headers: { 'Content-Type': 'application/json' },
+          body: JSON.stringify({ session_id: sessionId }),
+        });
+        applyDigitalHumanFace(null);
+        updateDigitalHumanStatus('idle', '已切回默认参考图。', 'browser_2d');
+      } catch (err) {
+        updateDigitalHumanStatus('idle', '切回默认形象失败：' + ((err && err.message) || String(err)));
+      } finally {
+        if (resetDigitalHumanFaceBtn) resetDigitalHumanFaceBtn.disabled = false;
+      }
+    }
+
     function setDigitalHumanSpeaking(active) {
       if (!avatarShell) return;
       avatarShell.classList.toggle('speaking', !!active);
@@ -1511,8 +1681,47 @@
       if (digitalHumanStage) digitalHumanStage.classList.remove('has-video');
       const status = data.status || 'browser_fallback';
       const okState = status === 'error' ? 'error' : 'success';
-      updateDigitalHumanStatus('idle', data.message || '浏览器 2D 数字人已随 TTS 音频工作。', mode);
+      if (status === 'queued' && data.task_id) {
+        updateDigitalHumanStatus('speaking', data.message || 'FlashHead 视频后台生成中，当前使用实时 2D 口型。', mode);
+        pollDigitalHumanTask(data.task_id, data.poll_url || `/vision/tasks/${data.task_id}`);
+      } else {
+        updateDigitalHumanStatus('idle', data.message || '浏览器 2D 数字人已随 TTS 音频工作。', mode);
+      }
       setStatusCard('digitalHuman', okState, status, data);
+    }
+
+    const digitalHumanPolls = new Set();
+
+    async function pollDigitalHumanTask(taskId, pollUrl) {
+      if (!taskId || digitalHumanPolls.has(taskId)) return;
+      digitalHumanPolls.add(taskId);
+      const url = pollUrl || `/vision/tasks/${taskId}`;
+      const maxAttempts = 90;
+      for (let attempt = 0; attempt < maxAttempts; attempt += 1) {
+        await new Promise((resolve) => setTimeout(resolve, attempt < 8 ? 1500 : 3000));
+        try {
+          const resp = await fetch(url);
+          const data = await resp.json().catch(() => ({}));
+          if (data.status === 'success' && data.video_url) {
+            digitalHumanPolls.delete(taskId);
+            applyDigitalHumanResult(Object.assign({}, data.result || {}, data));
+            return;
+          }
+          if (data.status === 'failed' || data.status === 'not_found') {
+            digitalHumanPolls.delete(taskId);
+            setStatusCard('digitalHuman', 'error', data.status, data.message || data);
+            updateDigitalHumanStatus('idle', data.message || 'FlashHead 视频生成失败，继续使用浏览器 2D 形象。');
+            return;
+          }
+          setStatusCard('digitalHuman', 'processing', data.status || '生成中', data.message || data);
+        } catch (err) {
+          digitalHumanPolls.delete(taskId);
+          setStatusCard('digitalHuman', 'error', '轮询失败', (err && err.message) || String(err));
+          return;
+        }
+      }
+      digitalHumanPolls.delete(taskId);
+      setStatusCard('digitalHuman', 'waiting', '后台生成中', 'FlashHead 视频仍在生成，当前保持浏览器 2D 实时口型。');
     }
 
     resetDebugPanel();
@@ -1538,6 +1747,7 @@
           localStorage.setItem(SESSION_KEY, sessionId);
           renderSessionMeta(true, sessionId);
           refreshVoiceStatus();
+          refreshDigitalHumanFaceStatus();
           return;
         }
       } catch (err) {
@@ -1545,6 +1755,7 @@
       }
       renderSessionMeta(false);
       refreshVoiceStatus();
+      refreshDigitalHumanFaceStatus();
     }
 
     renderSessionMeta(false);
@@ -1652,7 +1863,8 @@
       const form = new FormData();
       form.append('file', file, file.name);
       form.append('session_id', sessionId);
-      form.append('ref_text', (voiceRefText && voiceRefText.value) || '');
+      const refText = (voiceRefText && voiceRefText.value.trim()) || (voiceCloneScript && voiceCloneScript.textContent.trim()) || '';
+      form.append('ref_text', refText);
       uploadVoiceBtn.disabled = true;
       setVoiceStatus('音色：上传中...', false);
       setStatusCard('tts', 'processing', '上传音色', '正在保存参考音频并绑定当前会话');
@@ -1696,7 +1908,10 @@
 
     if (uploadVoiceBtn) uploadVoiceBtn.onclick = uploadVoiceReference;
     if (resetVoiceBtn) resetVoiceBtn.onclick = resetVoiceReference;
+    if (uploadDigitalHumanFaceBtn) uploadDigitalHumanFaceBtn.onclick = uploadDigitalHumanFace;
+    if (resetDigitalHumanFaceBtn) resetDigitalHumanFaceBtn.onclick = resetDigitalHumanFace;
     refreshVoiceStatus();
+    refreshDigitalHumanFaceStatus();
 
     function base64ToArrayBuffer(b64) {
       const bin = atob(b64 || '');
@@ -2078,6 +2293,7 @@
         if (digitalHumanVideo) digitalHumanVideo.removeAttribute('src');
         if (digitalHumanStage) digitalHumanStage.classList.remove('has-video');
         updateDigitalHumanStatus('idle', '浏览器 2D 形象已就绪，收到 TTS 音频时会同步口型动画。', 'browser_2d');
+        refreshDigitalHumanFaceStatus();
         setMicState('idle', '语音输入');
       };
     }

@@ -10,9 +10,15 @@ from __future__ import annotations
 import logging
 import os
 import subprocess
+import sys
+import threading
 import time
 import uuid
 import wave
+import importlib.util
+import traceback
+from collections import deque
+from concurrent.futures import ThreadPoolExecutor
 from pathlib import Path
 from typing import Any, Dict, List, Optional
 
@@ -39,6 +45,11 @@ def _env_bool(name: str, default: str = '0') -> bool:
 DIGITAL_HUMAN_ENABLED = _env_bool('DIGITAL_HUMAN_ENABLED', '0')
 DIGITAL_HUMAN_DEFAULT_MODE = os.getenv('DIGITAL_HUMAN_DEFAULT_MODE', 'flashhead_2d')
 DIGITAL_HUMAN_TIMEOUT = int(os.getenv('DIGITAL_HUMAN_TIMEOUT', '1800'))
+DIGITAL_HUMAN_ASYNC_ENABLED = _env_bool('DIGITAL_HUMAN_ASYNC_ENABLED', '1')
+DIGITAL_HUMAN_MAX_WORKERS = max(1, int(os.getenv('DIGITAL_HUMAN_MAX_WORKERS', '1')))
+DIGITAL_HUMAN_QUEUE_LIMIT = max(1, int(os.getenv('DIGITAL_HUMAN_QUEUE_LIMIT', '4')))
+DIGITAL_HUMAN_REALTIME_TARGET_MS = max(100, int(os.getenv('DIGITAL_HUMAN_REALTIME_TARGET_MS', '1200')))
+FLASHHEAD_INPROCESS_ENABLED = _env_bool('FLASHHEAD_INPROCESS_ENABLED', '1')
 
 OUTPUT_DIR = Path(os.getenv('DIGITAL_HUMAN_OUTPUT_DIR', '/app/digital_human_outputs'))
 TTS_AUDIO_DIR = Path(os.getenv('TTS_AUDIO_DIR', '/app/tts_audio'))
@@ -62,6 +73,151 @@ EMOTALK_CKPT_PATH = Path(os.getenv('EMOTALK_CKPT_PATH', '/app/models/EmoTalk/pre
 
 app = FastAPI(title='Vision & Digital Human Service')
 app.mount('/outputs', StaticFiles(directory=str(OUTPUT_DIR)), name='digital_human_outputs')
+
+_TASK_LOCK = threading.Lock()
+_TASKS: Dict[str, Dict[str, Any]] = {}
+_EXECUTOR = ThreadPoolExecutor(max_workers=DIGITAL_HUMAN_MAX_WORKERS)
+_FLASHHEAD_RUN_LOCK = threading.Lock()
+_FLASHHEAD_API: Dict[str, Any] | None = None
+_FLASHHEAD_PIPELINES: Dict[str, Dict[str, Any]] = {}
+
+
+def _has_file(path: Path, *names: str) -> bool:
+    return path.exists() and any((path / name).exists() for name in names)
+
+
+def _has_large_file(path: Path, min_bytes: int, *names: str) -> bool:
+    if not path.exists():
+        return False
+    for name in names:
+        candidate = path / name
+        if candidate.exists() and candidate.stat().st_size >= min_bytes:
+            return True
+    return False
+
+
+def _flashhead_ckpt_ready() -> bool:
+    return _has_file(FLASHHEAD_CKPT_DIR, 'model_index.json') and (
+        (FLASHHEAD_CKPT_DIR / 'Model_Lite' / 'diffusion_pytorch_model.safetensors').exists()
+        or (FLASHHEAD_CKPT_DIR / 'Model_Pro' / 'diffusion_pytorch_model.safetensors').exists()
+    )
+
+
+def _wav2vec_ready() -> bool:
+    return _has_file(FLASHHEAD_WAV2VEC_DIR, 'config.json') and (
+        _has_large_file(FLASHHEAD_WAV2VEC_DIR, 300 * 1024 * 1024, 'pytorch_model.bin', 'model.safetensors')
+    )
+
+
+def _torch_gpu_status() -> Dict[str, Any]:
+    status: Dict[str, Any] = {
+        'nvidia_visible_devices': os.getenv('NVIDIA_VISIBLE_DEVICES', ''),
+        'cuda_visible_devices': os.getenv('CUDA_VISIBLE_DEVICES', ''),
+        'torch_found': importlib.util.find_spec('torch') is not None,
+        'cuda_available': False,
+        'device_count': 0,
+        'devices': [],
+    }
+    if not status['torch_found']:
+        return status
+    try:
+        import torch
+
+        status['torch_version'] = getattr(torch, '__version__', '')
+        status['torch_cuda_version'] = getattr(torch.version, 'cuda', '')
+        status['cuda_available'] = bool(torch.cuda.is_available())
+        status['device_count'] = int(torch.cuda.device_count()) if status['cuda_available'] else 0
+        status['devices'] = [
+            {
+                'index': index,
+                'name': torch.cuda.get_device_name(index),
+                'capability': '.'.join(str(part) for part in torch.cuda.get_device_capability(index)),
+            }
+            for index in range(status['device_count'])
+        ]
+    except Exception as exc:
+        status['error'] = str(exc)
+    return status
+
+
+def _gpu_ready() -> bool:
+    status = _torch_gpu_status()
+    return bool(status.get('cuda_available') and status.get('device_count'))
+
+
+def _flashhead_api() -> Dict[str, Any]:
+    global _FLASHHEAD_API
+    if _FLASHHEAD_API is not None:
+        return _FLASHHEAD_API
+
+    original_cwd = os.getcwd()
+    if str(FLASHHEAD_ROOT) not in sys.path:
+        sys.path.insert(0, str(FLASHHEAD_ROOT))
+    try:
+        os.chdir(str(FLASHHEAD_ROOT))
+        from flash_head.inference import get_audio_embedding, get_base_data, get_infer_params, get_pipeline, run_pipeline
+        from generate_video import save_video
+    finally:
+        os.chdir(original_cwd)
+
+    _FLASHHEAD_API = {
+        'get_audio_embedding': get_audio_embedding,
+        'get_base_data': get_base_data,
+        'get_infer_params': get_infer_params,
+        'get_pipeline': get_pipeline,
+        'run_pipeline': run_pipeline,
+        'save_video': save_video,
+    }
+    return _FLASHHEAD_API
+
+
+def _flashhead_pipeline_key(model_type: str, image_path: Path) -> str:
+    return '|'.join([
+        str(FLASHHEAD_CKPT_DIR),
+        str(FLASHHEAD_WAV2VEC_DIR),
+        model_type,
+        str(image_path),
+        str(image_path.stat().st_mtime_ns if image_path.exists() else 0),
+    ])
+
+
+def _get_flashhead_pipeline(model_type: str, image_path: Path) -> Dict[str, Any]:
+    key = _flashhead_pipeline_key(model_type, image_path)
+    cached = _FLASHHEAD_PIPELINES.get(key)
+    if cached:
+        cached['cache_hit'] = True
+        return cached
+
+    api = _flashhead_api()
+    original_cwd = os.getcwd()
+    started_at = time.time()
+    try:
+        os.chdir(str(FLASHHEAD_ROOT))
+        pipeline = api['get_pipeline'](
+            world_size=1,
+            ckpt_dir=str(FLASHHEAD_CKPT_DIR),
+            wav2vec_dir=str(FLASHHEAD_WAV2VEC_DIR),
+            model_type=model_type,
+        )
+        api['get_base_data'](
+            pipeline,
+            cond_image_path_or_dir=str(image_path),
+            base_seed=42,
+            use_face_crop=False,
+        )
+        infer_params = api['get_infer_params']()
+    finally:
+        os.chdir(original_cwd)
+
+    cached = {
+        'pipeline': pipeline,
+        'infer_params': infer_params,
+        'cache_hit': False,
+        'loaded_at': time.time(),
+        'load_elapsed_sec': round(time.time() - started_at, 3),
+    }
+    _FLASHHEAD_PIPELINES[key] = cached
+    return cached
 
 
 class VisionRequest(BaseModel):
@@ -97,6 +253,10 @@ class VisionResponse(BaseModel):
     message: str
     mode: str = ''
     enabled: bool = False
+    task_id: str | None = None
+    poll_url: str | None = None
+    queued: bool = False
+    real_time_fallback: bool = False
     available: Dict[str, Any] | None = None
     image_url: str | None = None
     video_url: str | None = None
@@ -109,11 +269,21 @@ def _component_status() -> Dict[str, Any]:
     flashhead_entry = FLASHHEAD_ROOT / 'generate_video.py'
     idol_entry = IDOL_ROOT / 'run_demo.py'
     emotalk_entry = EMOTALK_ROOT / EMOTALK_ENTRY
+    dependency_modules = ['torch', 'torchvision', 'xformers', 'xfuser', 'diffusers', 'transformers', 'cv2', 'librosa', 'mediapipe', 'decord']
+    gpu = _torch_gpu_status()
     return {
         'enabled': DIGITAL_HUMAN_ENABLED,
+        'async_enabled': DIGITAL_HUMAN_ASYNC_ENABLED,
+        'max_workers': DIGITAL_HUMAN_MAX_WORKERS,
+        'queue_limit': DIGITAL_HUMAN_QUEUE_LIMIT,
+        'real_time_target_ms': DIGITAL_HUMAN_REALTIME_TARGET_MS,
+        'flashhead_inprocess_enabled': FLASHHEAD_INPROCESS_ENABLED,
+        'flashhead_pipeline_cache_size': len(_FLASHHEAD_PIPELINES),
         'default_mode': DIGITAL_HUMAN_DEFAULT_MODE,
         'output_dir': str(OUTPUT_DIR),
         'tts_audio_dir': str(TTS_AUDIO_DIR),
+        'dependencies': {name: importlib.util.find_spec(name) is not None for name in dependency_modules},
+        'gpu': gpu,
         'models': {
             'soulx_flashhead_2d': {
                 'name': 'SoulX-FlashHead',
@@ -122,11 +292,12 @@ def _component_status() -> Dict[str, Any]:
                 'repo_found': FLASHHEAD_ROOT.exists(),
                 'entry_found': flashhead_entry.exists(),
                 'ckpt_dir': str(FLASHHEAD_CKPT_DIR),
-                'ckpt_found': FLASHHEAD_CKPT_DIR.exists(),
+                'ckpt_found': _flashhead_ckpt_ready(),
                 'wav2vec_dir': str(FLASHHEAD_WAV2VEC_DIR),
-                'wav2vec_found': FLASHHEAD_WAV2VEC_DIR.exists(),
+                'wav2vec_found': _wav2vec_ready(),
                 'default_image': str(FLASHHEAD_DEFAULT_IMAGE),
                 'default_image_found': FLASHHEAD_DEFAULT_IMAGE.exists(),
+                'gpu_found': bool(gpu.get('cuda_available') and gpu.get('device_count')),
             },
             'idol_3d_clone': {
                 'name': 'IDOL',
@@ -148,6 +319,104 @@ def _component_status() -> Dict[str, Any]:
             },
         },
     }
+
+
+def _task_snapshot(task_id: str) -> Dict[str, Any]:
+    with _TASK_LOCK:
+        return dict(_TASKS.get(task_id) or {})
+
+
+def _count_active_tasks() -> int:
+    with _TASK_LOCK:
+        return sum(1 for item in _TASKS.values() if item.get('status') in {'queued', 'running'})
+
+
+def _put_task(task_id: str, item: Dict[str, Any]) -> None:
+    with _TASK_LOCK:
+        _TASKS[task_id] = dict(item)
+
+
+def _patch_task(task_id: str, **updates: Any) -> None:
+    with _TASK_LOCK:
+        item = dict(_TASKS.get(task_id) or {})
+        item.update(updates)
+        _TASKS[task_id] = item
+
+
+def _queue_response(mode: str, task_id: str, req: VisionRequest) -> VisionResponse:
+    return VisionResponse(
+        status='queued',
+        message='FlashHead 真实视频推理已进入后台任务；前端先使用浏览器 2D 口型保证实时交互，视频完成后自动切换。',
+        mode=mode,
+        enabled=True,
+        task_id=task_id,
+        poll_url=f'/vision/tasks/{task_id}',
+        queued=True,
+        real_time_fallback=True,
+        available=_component_status(),
+        animation_data={
+            'talking': bool(req.audio_url or req.audio_urls or req.audio_path),
+            'source': 'browser_realtime_fallback',
+            'target_ms': DIGITAL_HUMAN_REALTIME_TARGET_MS,
+        },
+    )
+
+
+def _run_flashhead_task(task_id: str, req: VisionRequest) -> None:
+    _patch_task(task_id, status='running', started_at=time.time())
+    try:
+        result = _clone_2d_sync(req)
+        payload = result.dict() if hasattr(result, 'dict') else dict(result)
+        _patch_task(
+            task_id,
+            status='success' if payload.get('status') == 'success' else 'failed',
+            finished_at=time.time(),
+            result=payload,
+            video_url=payload.get('video_url') or '',
+            message=payload.get('message') or '',
+        )
+    except Exception as exc:
+        logger.exception('FlashHead task failed task_id=%s: %s', task_id, exc)
+        _patch_task(task_id, status='failed', finished_at=time.time(), message=str(exc), result={'status': 'error', 'message': str(exc)})
+
+
+def _submit_flashhead_task(req: VisionRequest, mode: str) -> VisionResponse:
+    entry = FLASHHEAD_ROOT / 'generate_video.py'
+    image_path = Path(req.image_path) if req.image_path else FLASHHEAD_DEFAULT_IMAGE
+    if not entry.exists():
+        return _unavailable_response(mode, 'SoulX-FlashHead 代码入口不存在。')
+    if not _flashhead_ckpt_ready() or not _wav2vec_ready():
+        return _unavailable_response(mode, 'SoulX-FlashHead 权重或 wav2vec2 目录未挂载。')
+    if not _gpu_ready():
+        return _unavailable_response(mode, 'SoulX-FlashHead 需要可用 NVIDIA GPU/CUDA，当前容器内 torch.cuda 不可用。')
+    if not image_path.exists():
+        return _unavailable_response(mode, 'SoulX-FlashHead 需要可访问的参考图片。', {'image_path': str(image_path)})
+    if not _resolve_audio_path(req.audio_path, req.audio_url, req.audio_urls):
+        return _unavailable_response(mode, 'SoulX-FlashHead 需要 TTS/语音音频文件，当前请求未提供可解析音频。')
+    if _count_active_tasks() >= DIGITAL_HUMAN_QUEUE_LIMIT:
+        return VisionResponse(
+            status='busy',
+            message='FlashHead 推理队列已满，前端继续使用浏览器 2D 数字人实时口型。',
+            mode=mode,
+            enabled=True,
+            real_time_fallback=True,
+            available=_component_status(),
+            animation_data={'talking': bool(req.audio_url or req.audio_urls or req.audio_path), 'source': 'browser_realtime_fallback'},
+        )
+    task_id = uuid.uuid4().hex
+    _put_task(
+        task_id,
+        {
+            'task_id': task_id,
+            'status': 'queued',
+            'mode': mode,
+            'created_at': time.time(),
+            'message': 'queued',
+            'video_url': '',
+        },
+    )
+    _EXECUTOR.submit(_run_flashhead_task, task_id, req.copy(deep=True))
+    return _queue_response(mode, task_id, req)
 
 
 def _disabled_response(mode: str) -> VisionResponse:
@@ -263,42 +532,92 @@ def _output_file(suffix: str) -> Path:
     return OUTPUT_DIR / f'{uuid.uuid4().hex}{suffix}'
 
 
-@app.get('/health')
-async def health() -> Dict[str, Any]:
-    components = _component_status()
+def _run_flashhead_inprocess(audio_path: Path, image_path: Path, output_path: Path, model_type: str) -> Dict[str, Any]:
+    import librosa
+    import numpy as np
+    import torch
+
+    started_at = time.time()
+    api = _flashhead_api()
+
+    with _FLASHHEAD_RUN_LOCK:
+        pipeline_record = _get_flashhead_pipeline(model_type, image_path)
+        pipeline = pipeline_record['pipeline']
+        infer_params = dict(pipeline_record['infer_params'])
+
+        sample_rate = int(infer_params['sample_rate'])
+        tgt_fps = int(infer_params['tgt_fps'])
+        cached_audio_duration = int(infer_params['cached_audio_duration'])
+        frame_num = int(infer_params['frame_num'])
+        motion_frames_num = int(infer_params['motion_frames_num'])
+        slice_len = frame_num - motion_frames_num
+
+        speech, _ = librosa.load(str(audio_path), sr=sample_rate, mono=True)
+        speech_slice_len = slice_len * sample_rate // tgt_fps
+        generated_list = []
+        chunk_timings: List[Dict[str, Any]] = []
+
+        if FLASHHEAD_AUDIO_ENCODE_MODE == 'once':
+            speech_frame_num = frame_num * sample_rate // tgt_fps
+            remainder = (len(speech) - speech_frame_num) % speech_slice_len
+            if remainder > 0:
+                speech = np.concatenate([speech, np.zeros(speech_slice_len - remainder, dtype=speech.dtype)])
+            audio_embedding_all = api['get_audio_embedding'](pipeline, speech)
+            chunk_count = max(0, (audio_embedding_all.shape[1] - frame_num) // slice_len)
+            audio_chunks = [
+                audio_embedding_all[:, i * slice_len: i * slice_len + frame_num].contiguous()
+                for i in range(chunk_count)
+            ]
+            for chunk_idx, audio_embedding in enumerate(audio_chunks):
+                torch.cuda.synchronize()
+                chunk_started_at = time.time()
+                video = api['run_pipeline'](pipeline, audio_embedding)
+                if chunk_idx != 0:
+                    video = video[motion_frames_num:]
+                torch.cuda.synchronize()
+                generated_list.append(video.cpu())
+                chunk_timings.append({'chunk': chunk_idx, 'elapsed_sec': round(time.time() - chunk_started_at, 3)})
+        else:
+            cached_audio_length_sum = sample_rate * cached_audio_duration
+            audio_end_idx = cached_audio_duration * tgt_fps
+            audio_start_idx = audio_end_idx - frame_num
+            audio_dq = deque([0.0] * cached_audio_length_sum, maxlen=cached_audio_length_sum)
+
+            remainder = len(speech) % speech_slice_len
+            if remainder > 0:
+                speech = np.concatenate([speech, np.zeros(speech_slice_len - remainder, dtype=speech.dtype)])
+            speech_chunks = speech.reshape(-1, speech_slice_len)
+
+            for chunk_idx, speech_chunk in enumerate(speech_chunks):
+                torch.cuda.synchronize()
+                chunk_started_at = time.time()
+                audio_dq.extend(speech_chunk.tolist())
+                audio_array = np.array(audio_dq)
+                audio_embedding = api['get_audio_embedding'](pipeline, audio_array, audio_start_idx, audio_end_idx)
+                video = api['run_pipeline'](pipeline, audio_embedding)
+                video = video[motion_frames_num:]
+                torch.cuda.synchronize()
+                generated_list.append(video.cpu())
+                chunk_timings.append({'chunk': chunk_idx, 'elapsed_sec': round(time.time() - chunk_started_at, 3)})
+
+        if not generated_list:
+            raise RuntimeError('FlashHead did not generate any video chunks.')
+
+        api['save_video'](generated_list, str(output_path), str(audio_path), fps=tgt_fps)
+
     return {
-        'status': 'healthy',
-        'service': 'vision',
-        'enabled': DIGITAL_HUMAN_ENABLED,
-        'models': ['SoulX-FlashHead', 'IDOL', 'Emotalk'],
-        'components': components,
+        'returncode': 0,
+        'elapsed_sec': round(time.time() - started_at, 3),
+        'engine': 'inprocess_cached_pipeline',
+        'pipeline_cache_hit': bool(pipeline_record.get('cache_hit')),
+        'pipeline_load_elapsed_sec': pipeline_record.get('load_elapsed_sec', 0),
+        'audio_duration_sec': round(len(speech) / sample_rate, 3),
+        'chunk_timings': chunk_timings,
+        'output_path': str(output_path),
     }
 
 
-@app.post('/vision/generate', response_model=VisionResponse)
-async def generate_digital_human(req: VisionRequest) -> VisionResponse:
-    """Default chatbot entrypoint.
-
-    The main chat chain sends text/emotion plus the TTS audio URL. When enabled,
-    the default mode currently routes to SoulX-FlashHead because it can generate
-    a talking 2D avatar video from a reference image and speech audio.
-    """
-    mode = req.mode or DIGITAL_HUMAN_DEFAULT_MODE
-    logger.info('digital_human generate mode=%s user=%s text=%s', mode, req.user_id, req.text[:80])
-    if not DIGITAL_HUMAN_ENABLED:
-        return _disabled_response(mode)
-    if mode in {'flashhead_2d', 'soulx_flashhead', '2d_clone'}:
-        return await clone_2d(req)
-    if mode in {'idol_3d', 'idol_3d_clone', '3d_clone'}:
-        return await clone_3d(IdolRequest(input_path=req.image_path, timeout_sec=req.timeout_sec))
-    if mode in {'emotalk', 'emotalk_3d_drive', '3d_drive'}:
-        audio = _resolve_audio_path(req.audio_path, req.audio_url, req.audio_urls)
-        return await drive_3d(EmotalkRequest(audio_path=str(audio or ''), timeout_sec=req.timeout_sec))
-    return _unavailable_response(mode, f'未知数字人模式：{mode}')
-
-
-@app.post('/vision/clone2d', response_model=VisionResponse)
-async def clone_2d(req: VisionRequest) -> VisionResponse:
+def _clone_2d_sync(req: VisionRequest) -> VisionResponse:
     mode = 'soulx_flashhead_2d'
     if not DIGITAL_HUMAN_ENABLED:
         return _disabled_response(mode)
@@ -306,8 +625,10 @@ async def clone_2d(req: VisionRequest) -> VisionResponse:
     entry = FLASHHEAD_ROOT / 'generate_video.py'
     if not entry.exists():
         return _unavailable_response(mode, 'SoulX-FlashHead 代码入口不存在。')
-    if not FLASHHEAD_CKPT_DIR.exists() or not FLASHHEAD_WAV2VEC_DIR.exists():
+    if not _flashhead_ckpt_ready() or not _wav2vec_ready():
         return _unavailable_response(mode, 'SoulX-FlashHead 权重或 wav2vec2 目录未挂载。')
+    if not _gpu_ready():
+        return _unavailable_response(mode, 'SoulX-FlashHead 需要可用 NVIDIA GPU/CUDA，当前容器内 torch.cuda 不可用。')
 
     image_path = Path(req.image_path) if req.image_path else FLASHHEAD_DEFAULT_IMAGE
     audio_path = _resolve_audio_path(req.audio_path, req.audio_url, req.audio_urls)
@@ -318,8 +639,30 @@ async def clone_2d(req: VisionRequest) -> VisionResponse:
 
     output_path = _output_file('.mp4')
     model_type = req.model_type or FLASHHEAD_MODEL_TYPE
+    if FLASHHEAD_INPROCESS_ENABLED:
+        try:
+            result = _run_flashhead_inprocess(audio_path, image_path, output_path, model_type)
+        except Exception as exc:
+            logger.exception('SoulX-FlashHead in-process inference failed: %s', exc)
+            return _unavailable_response(
+                mode,
+                f'SoulX-FlashHead 推理失败：{exc}',
+                {'engine': 'inprocess_cached_pipeline', 'traceback_tail': traceback.format_exc()[-2000:]},
+            )
+        return VisionResponse(
+            status='success',
+            message='SoulX-FlashHead 2D 数字人视频生成成功。',
+            mode=mode,
+            enabled=True,
+            available=_component_status(),
+            video_url=f'/outputs/{output_path.name}',
+            output_path=str(output_path),
+            animation_data={'expression': req.emotion, 'talking': True},
+            details=result,
+        )
+
     cmd = [
-        'python',
+        sys.executable,
         str(entry),
         '--ckpt_dir',
         str(FLASHHEAD_CKPT_DIR),
@@ -355,6 +698,73 @@ async def clone_2d(req: VisionRequest) -> VisionResponse:
         animation_data={'expression': req.emotion, 'talking': True},
         details=result,
     )
+
+
+@app.get('/health')
+async def health() -> Dict[str, Any]:
+    components = _component_status()
+    return {
+        'status': 'healthy',
+        'service': 'vision',
+        'enabled': DIGITAL_HUMAN_ENABLED,
+        'models': ['SoulX-FlashHead', 'IDOL', 'Emotalk'],
+        'components': components,
+    }
+
+
+@app.post('/vision/generate', response_model=VisionResponse)
+async def generate_digital_human(req: VisionRequest) -> VisionResponse:
+    """Default chatbot entrypoint.
+
+    The main chat chain sends text/emotion plus the TTS audio URL. When enabled,
+    the default mode currently routes to SoulX-FlashHead because it can generate
+    a talking 2D avatar video from a reference image and speech audio.
+    """
+    mode = req.mode or DIGITAL_HUMAN_DEFAULT_MODE
+    logger.info('digital_human generate mode=%s user=%s text=%s', mode, req.user_id, req.text[:80])
+    if not DIGITAL_HUMAN_ENABLED:
+        return _disabled_response(mode)
+    if mode in {'flashhead_2d', 'soulx_flashhead', '2d_clone'}:
+        if DIGITAL_HUMAN_ASYNC_ENABLED:
+            return _submit_flashhead_task(req, mode)
+        return await clone_2d(req)
+    if mode in {'idol_3d', 'idol_3d_clone', '3d_clone'}:
+        return await clone_3d(IdolRequest(input_path=req.image_path, timeout_sec=req.timeout_sec))
+    if mode in {'emotalk', 'emotalk_3d_drive', '3d_drive'}:
+        audio = _resolve_audio_path(req.audio_path, req.audio_url, req.audio_urls)
+        return await drive_3d(EmotalkRequest(audio_path=str(audio or ''), timeout_sec=req.timeout_sec))
+    return _unavailable_response(mode, f'未知数字人模式：{mode}')
+
+
+@app.get('/vision/tasks/{task_id}')
+async def get_vision_task(task_id: str) -> Dict[str, Any]:
+    task = _task_snapshot(task_id)
+    if not task:
+        return {
+            'ok': False,
+            'status': 'not_found',
+            'task_id': task_id,
+            'message': '数字人任务不存在或已清理。',
+        }
+    result = dict(task.get('result') or {})
+    status = str(task.get('status') or 'unknown')
+    return {
+        'ok': status == 'success',
+        'task_id': task_id,
+        'status': status,
+        'mode': task.get('mode') or '',
+        'message': task.get('message') or result.get('message') or '',
+        'video_url': task.get('video_url') or result.get('video_url') or '',
+        'result': result,
+        'created_at': task.get('created_at'),
+        'started_at': task.get('started_at'),
+        'finished_at': task.get('finished_at'),
+    }
+
+
+@app.post('/vision/clone2d', response_model=VisionResponse)
+async def clone_2d(req: VisionRequest) -> VisionResponse:
+    return _clone_2d_sync(req)
 
 
 @app.post('/vision/clone3d', response_model=VisionResponse)
