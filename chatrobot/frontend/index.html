@@ -1623,8 +1623,14 @@
         form.append('file', file);
         form.append('session_id', sessionId);
         const resp = await fetch('/api/digital-human/face/upload', { method: 'POST', body: form });
-        const data = await resp.json().catch(() => ({}));
-        if (!resp.ok || !data.ok) throw new Error(data.detail || data.message || 'upload_failed');
+        const contentType = resp.headers.get('content-type') || '';
+        const data = contentType.includes('application/json') ? await resp.json().catch(() => ({})) : {};
+        if (!resp.ok || !data.ok) {
+          let message = data.detail || data.message || '';
+          if (!message && resp.status === 413) message = '图片超过上传限制，请换一张 8MB 以内的照片';
+          if (!message && resp.status) message = 'HTTP ' + resp.status;
+          throw new Error(message || '上传失败');
+        }
         applyDigitalHumanFace(data);
       } catch (err) {
         updateDigitalHumanStatus('idle', '照片上传失败：' + ((err && err.message) || String(err)));

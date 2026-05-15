@@ -7,6 +7,10 @@ cd "$ROOT_DIR"
 PROJECT_NAME="${COMPOSE_PROJECT_NAME:-chatrobot_rebuild}"
 export COMPOSE_PROJECT_NAME="$PROJECT_NAME"
 
+# Demo switch: set to 1/on/开 to enable TTS, or 0/off/关 to skip TTS synthesis.
+# Leave empty to use $TTS_ENABLED from the shell or .env, then default to enabled.
+CHATROBOT_TTS_ENABLED="${CHATROBOT_TTS_ENABLED:-}"
+
 log() {
   printf '[chatrobot:start] %s\n' "$*"
 }
@@ -27,6 +31,33 @@ port_owned_by_container() {
   local port="$1"
   local container="$2"
   docker ps --filter "name=^/${container}$" --format '{{.Ports}}' 2>/dev/null | grep -Eq "(:|\\])${port}->"
+}
+
+normalize_bool() {
+  local raw
+  raw="$(printf '%s' "${1:-}" | tr '[:upper:]' '[:lower:]')"
+  case "$raw" in
+    1|true|yes|on|open|enable|enabled|kai|开)
+      printf '1'
+      ;;
+    0|false|no|off|close|closed|disable|disabled|guan|关)
+      printf '0'
+      ;;
+    *)
+      die "Invalid boolean value '$1'. Use 1/0, on/off, true/false, or 开/关."
+      ;;
+  esac
+}
+
+env_file_value() {
+  local name="$1"
+  local line
+  if [[ ! -f ".env" ]]; then
+    return 1
+  fi
+  line="$(grep -E "^${name}=" .env | tail -n 1 || true)"
+  [[ -n "$line" ]] || return 1
+  printf '%s' "${line#*=}"
 }
 
 choose_port() {
@@ -87,6 +118,24 @@ if [[ ! -f ".env" ]]; then
 fi
 
 mkdir -p logs record/tts_audio record/digital_human_outputs .runtime
+
+if [[ -z "${CHATROBOT_TTS_ENABLED}" ]]; then
+  CHATROBOT_TTS_ENABLED="${TTS_ENABLED:-$(env_file_value TTS_ENABLED || true)}"
+fi
+CHATROBOT_TTS_ENABLED="${CHATROBOT_TTS_ENABLED:-1}"
+CHATROBOT_TTS_ENABLED="$(normalize_bool "$CHATROBOT_TTS_ENABLED")"
+export CHATROBOT_TTS_ENABLED
+export TTS_ENABLED="$CHATROBOT_TTS_ENABLED"
+export TTS_STREAM_ENABLED="$CHATROBOT_TTS_ENABLED"
+if [[ "$CHATROBOT_TTS_ENABLED" == "0" ]]; then
+  export ENABLE_TTS_QUICK_ACK=0
+  export QWEN_TTS_PRELOAD=0
+  export QWEN_TTS_WARMUP=0
+  log "TTS is disabled for this startup. Set CHATROBOT_TTS_ENABLED=1 in start_chatrobot.sh or the shell to enable it."
+else
+  export ENABLE_TTS_QUICK_ACK="${ENABLE_TTS_QUICK_ACK:-1}"
+  log "TTS is enabled for this startup. Set CHATROBOT_TTS_ENABLED=0 to skip synthesis during demos."
+fi
 
 choose_port REDIS_PORT 6379 16379 chatrobot_rebuild_redis
 choose_port LLM_PORT 8000 18000 chatrobot_rebuild_llm

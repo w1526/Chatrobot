@@ -14,8 +14,17 @@ if str(ROOT) not in sys.path:
 
 from memory.memory_extractor import MemoryExtractor  # noqa: E402
 from memory.mem0_memory import Mem0MemoryService  # noqa: E402
-from cognitive_module.intent_contract import DashScopeStructuredIntentSlots  # noqa: E402
-from cognitive_module.main import FallbackMemoryService, app, chat_graph, resolve_session_id, _detect_utterance_type  # noqa: E402
+from cognitive_module.intent_contract import DashScopeStructuredIntentSlots, validate_intent_payload  # noqa: E402
+from cognitive_module.main import (  # noqa: E402
+    FallbackMemoryService,
+    app,
+    chat_graph,
+    resolve_session_id,
+    _detect_utterance_type,
+    clear_audio_session,
+    merge_incremental_transcript,
+)
+from tools.units import UnitsAnomalyDetector  # noqa: E402
 
 
 class FakeEmbeddingService:
@@ -321,11 +330,14 @@ def test_fallback_memory_service_health_and_list():
             {"intent": "weather_query", "utterance_type": "answer", "slots": {"city": "上海", "date": "today"}},
         ),
         ("上海天气怎么样", None, {"intent": "weather_query", "slots": {"city": "上海"}, "should_write_memory": False}),
+        ("你跟我说的是哪个地方的天气啊？", None, {"intent": "chat", "utterance_type": "request", "should_execute_action": False}),
+        ("明儿会不会下雨", None, {"intent": "weather_query", "slots": {"date": "tomorrow"}, "missing_slots": ["city"]}),
         ("我住在上海", None, {"intent": "self_disclosure", "utterance_type": "statement", "should_execute_action": False, "should_write_memory": True, "intent_strength": "soft"}),
         ("我比较喜欢舒缓的音乐", None, {"intent": "preference_share", "utterance_type": "statement", "should_execute_action": False, "should_write_memory": True, "intent_strength": "soft"}),
         ("给我放一首舒缓的音乐", None, {"intent": "content_request", "utterance_type": "request", "slots": {"content_type": "music", "mood": "舒缓"}, "should_write_memory": False}),
         ("提醒哈我吃药", None, {"intent": "reminder_create", "slots": {"reminder_content": "吃药"}, "missing_slots": ["time"]}),
         ("我脑壳有点昏", None, {"intent": "health_state_share", "utterance_type": "statement", "slots": {"symptom": "头晕"}, "should_execute_action": False, "intent_strength": "soft"}),
+        ("我头晕怎么办", None, {"intent": "health_consult", "utterance_type": "request", "slots": {"symptom": "头晕"}, "should_execute_action": True}),
         ("你知道我喜欢什么吗", None, {"intent": "memory_query", "slots": {"query_type": "preference"}, "should_execute_action": False}),
         ("算了", None, {"intent": "cancel", "utterance_type": "cancel"}),
         ("摆个故事给我听", None, {"intent": "content_request", "slots": {"content_type": "story"}, "should_write_memory": False}),
@@ -351,6 +363,117 @@ def test_fixed_intent_contract_examples(text, pending_state, expected):
         assert result.intent_strength == expected["intent_strength"]
 
 
+@pytest.mark.parametrize(
+    "text",
+    [
+        "你刚才说让我什么时候提醒？",
+        "你说要提醒我做什么事情？",
+        "你问我想听什么内容是什么意思？",
+        "你刚才说放什么音乐？",
+        "你问我哪里不舒服是什么意思？",
+        "你说我有什么症状？",
+    ],
+)
+def test_action_meta_questions_do_not_trigger_tools_or_memory(text):
+    result = DashScopeStructuredIntentSlots(enable_remote=False).extract(text)
+    assert result.intent == "chat"
+    assert result.should_execute_action is False
+    assert result.should_write_memory is False
+    assert result.missing_slots == []
+    assert result.slots == {}
+
+
+def test_model_payload_is_trusted_for_intent_and_slots():
+    result = validate_intent_payload(
+        "你跟我说的是哪个地方的天气啊？",
+        {
+            "intent": "weather_query",
+            "confidence": 0.95,
+            "utterance_type": "request",
+            "slots": {"city": "哪个地方"},
+        },
+        source="dashscope",
+    )
+    assert result.intent == "weather_query"
+    assert result.slots == {"city": "哪个地方"}
+    assert result.should_execute_action is True
+    assert result.schema_validation["model_trusted_for_intent_slots"] is True
+    assert result.schema_validation["used_rule_fallback"] is False
+
+
+def test_model_missing_required_slots_routes_to_clarification():
+    result = validate_intent_payload(
+        "今天天气怎么样",
+        {
+            "intent": "weather_query",
+            "confidence": 0.92,
+            "utterance_type": "request",
+            "slots": {"date": "today"},
+        },
+        source="dashscope",
+    )
+    assert result.intent == "weather_query"
+    assert result.slots == {"date": "today"}
+    assert result.missing_slots == ["city"]
+    assert result.route == "clarification"
+    assert result.requires_clarification is True
+
+
+def test_incremental_asr_final_replaces_contained_partial():
+    sid = "asr-merge-contained"
+    clear_audio_session(sid)
+    assert merge_incremental_transcript(sid, "你好，今天。", is_final=False) == "你好，今天。"
+    assert merge_incremental_transcript(sid, "你好，今天天气怎么样？", is_final=True) == "你好，今天天气怎么样？"
+    clear_audio_session(sid)
+
+
+def test_incremental_asr_still_appends_distinct_segments():
+    sid = "asr-merge-distinct"
+    clear_audio_session(sid)
+    assert merge_incremental_transcript(sid, "帮我查天气", is_final=False) == "帮我查天气"
+    assert merge_incremental_transcript(sid, "明天去医院", is_final=True) == "帮我查天气 明天去医院"
+    clear_audio_session(sid)
+
+
+def test_audio_chunk_partial_skips_qwen_asr(monkeypatch):
+    def fail_asr(*args, **kwargs):
+        raise AssertionError("partial chunk should not call Qwen3-ASR")
+
+    monkeypatch.setattr("cognitive_module.main.run_asr_and_emotion_for_audio", fail_asr)
+    client = TestClient(app)
+    resp = client.post(
+        "/api/chat/audio/chunk",
+        data={"session_id": "partial-skip", "chunk_id": "0", "is_final": "false"},
+        files={"file": ("chunk_0.webm", b"fake-audio-bytes", "audio/webm")},
+    )
+    data = resp.json()
+    assert resp.status_code == 200
+    assert data["type"] == "partial_transcript"
+    assert data["user_text"] == ""
+    assert data["asr_skipped"] is True
+    assert any(item["node"] == "asr.partial_skipped" for item in data["node_timings"])
+
+
+def test_units_node_produces_context_without_overriding_text_risk():
+    state = chat_graph._init_run_state(
+        "units-node-user",
+        "你好",
+        {"heart_rate": 142, "respiration": 33, "body_temp": 39.2},
+    )
+    state["risk_level"] = "low"
+    original_detector = chat_graph._units_detector
+    chat_graph._units_detector = UnitsAnomalyDetector(model_path="/tmp/not-found-units.pth")
+    try:
+        out = chat_graph._units_node(state)
+    finally:
+        chat_graph._units_detector = original_detector
+
+    sensor_risk = out["sensor_risk_context"]["final_sensor_risk"]
+    assert sensor_risk["risk_level"] == "high"
+    assert out["risk_level"] == "low"
+    assert out["units_result"]["anomaly_score"] >= 0
+
+
 def test_pending_content_request_does_not_absorb_preference_statement():
     pending_state = {
         "active": True,
@@ -369,9 +492,9 @@ def test_pending_content_request_does_not_absorb_preference_statement():
 def test_name_statement_is_not_swallowed_by_greeting():
     result = _detect_utterance_type("你好，我是王大爷", "chat", {}, None)
     assert result["utterance_type"] == "statement"
-    assert result["intent"] == "self_disclosure"
-    assert result["should_write_memory"] is True
-    assert any(item["content"] == "用户姓名是王大爷" for item in result["memory_candidates"])
+    assert result["intent"] == "chat"
+    assert result["should_write_memory"] is False
+    assert result["memory_candidates"] == []
 
 
 def test_statement_turn_routes_through_llm_then_memory_writer(patched_chat_graph):
@@ -472,8 +595,8 @@ def test_weather_query_does_not_write_residence_memory(patched_chat_graph):
 def test_memory_statement_routes_can_be_inspected_with_detect_utterance_type():
     result = _detect_utterance_type("我比较喜欢舒缓的音乐吧", "content_request", {"content_type": "music", "mood": "舒缓"}, None)
     assert result["utterance_type"] == "statement"
-    assert result["intent"] == "preference_share"
-    assert result["should_write_memory"] is True
+    assert result["intent"] == "content_request"
+    assert result["should_write_memory"] is False
     assert result["should_execute_action"] is False
 
 

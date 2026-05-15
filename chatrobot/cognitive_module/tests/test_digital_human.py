@@ -18,6 +18,17 @@ class FakeResponse:
 
 
 class DigitalHumanIntegrationTest(unittest.TestCase):
+    def test_face_upload_accepts_octet_stream_jpeg(self):
+        image_bytes = b"\xff\xd8\xff\xe0" + b"jpeg-bytes" + b"\xff\xd9"
+
+        ext = main.validate_digital_human_face(
+            "微信图片_20260515_105.jpg",
+            "application/octet-stream",
+            image_bytes,
+        )
+
+        self.assertEqual(ext, ".jpg")
+
     def test_browser_fallback_when_client_disabled(self):
         old_enabled = main.DIGITAL_HUMAN_CLIENT_ENABLED
         try:

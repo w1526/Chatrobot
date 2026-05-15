@@ -36,6 +36,47 @@ class ResponseLengthConfigTest(unittest.TestCase):
         self.assertIn("2 句以内", prompt)
         self.assertIn("约 90 个中文字符以内", prompt)
 
+    def test_story_prompt_uses_longer_story_length_policy(self):
+        prompt = main.chat_graph._build_prompt(
+            {
+                "session_id": "u1",
+                "emotion": "neutral",
+                "normalized_text": "给我讲个适合老人听的小故事，轻松一点",
+                "intent": "content_request",
+                "slots": {"content_type": "story"},
+                "risk_level": "low",
+                "units_alerts": [],
+                "memory_retrieved": [],
+                "mcp_context": "",
+                "action_result": "无",
+            },
+            "2026-05-13 12:00:00",
+            "",
+            "给我讲个适合老人听的小故事，轻松一点",
+            "给我讲个适合老人听的小故事，轻松一点",
+        )
+
+        self.assertIn("这是讲故事请求", prompt)
+        self.assertIn("约 350-600 个中文字符", prompt)
+        self.assertIn("不要只给故事简介", prompt)
+
+    def test_story_memory_window_filters_previous_generated_story(self):
+        window = main.chat_graph._compose_memory_window(
+            "story-unit",
+            "给我讲个适合老人听的小故事",
+            [
+                "用户: 给我讲个适合老人听的小故事",
+                "助手: 好的，我给您讲个轻松的小故事。从前有个小镇，每天都有温暖的阳光和友好的邻居。",
+                "用户: 我喜欢花",
+                "助手: 我记住了，您喜欢花。",
+            ],
+            trace_phase="unit",
+        )
+
+        joined = "\n".join(window)
+        self.assertNotIn("从前有个小镇", joined)
+        self.assertIn("我喜欢花", joined)
+
 
 if __name__ == "__main__":
     unittest.main()

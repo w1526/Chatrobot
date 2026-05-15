@@ -50,6 +50,10 @@ try:
 except Exception:
     select_cleanup_candidates = None  # type: ignore
 try:
+    from tools.units import UnitsAnomalyDetector as SensorUnitsAnomalyDetector
+except Exception:
+    SensorUnitsAnomalyDetector = None  # type: ignore
+try:
     from cognitive_module.notification import send_message
 except Exception:
     from notification import send_message
@@ -116,15 +120,16 @@ TTS_SAMPLE_RATE = max(8000, int(os.getenv('TTS_SAMPLE_RATE', '24000')))
 TTS_STREAM_CHUNK_SIZE = max(1024, int(os.getenv('TTS_STREAM_CHUNK_SIZE', '8192')))
 TTS_SEGMENT_MIN_CHARS = max(1, int(os.getenv('TTS_SEGMENT_MIN_CHARS', '8')))
 TTS_SEGMENT_MAX_CHARS = max(12, int(os.getenv('TTS_SEGMENT_MAX_CHARS', '80')))
-TTS_STREAM_ENABLED = os.getenv('TTS_STREAM_ENABLED', '1').strip().lower() in ('1', 'true', 'yes', 'on')
+TTS_ENABLED = os.getenv('TTS_ENABLED', os.getenv('CHATROBOT_TTS_ENABLED', '1')).strip().lower() in ('1', 'true', 'yes', 'on', '开')
+TTS_STREAM_ENABLED = TTS_ENABLED and os.getenv('TTS_STREAM_ENABLED', '1').strip().lower() in ('1', 'true', 'yes', 'on', '开')
 ENABLE_TTS_CACHE = os.getenv('ENABLE_TTS_CACHE', '1').strip().lower() in ('1', 'true', 'yes', 'on')
 TTS_CACHE_MAX_ITEMS = max(8, min(1024, int(os.getenv('TTS_CACHE_MAX_ITEMS', '128'))))
 TTS_SPEAK_SUMMARY_ONLY = os.getenv('TTS_SPEAK_SUMMARY_ONLY', '1').strip().lower() in ('1', 'true', 'yes', 'on')
 TTS_SPEAK_MAX_CHARS = max(40, min(260, int(os.getenv('TTS_SPEAK_MAX_CHARS', '100'))))
-ENABLE_TTS_QUICK_ACK = os.getenv('ENABLE_TTS_QUICK_ACK', '1').strip().lower() in ('1', 'true', 'yes', 'on')
+ENABLE_TTS_QUICK_ACK = TTS_ENABLED and os.getenv('ENABLE_TTS_QUICK_ACK', '1').strip().lower() in ('1', 'true', 'yes', 'on', '开')
 TTS_QUICK_ACK_USE_CACHE = os.getenv('TTS_QUICK_ACK_USE_CACHE', '1').strip().lower() in ('1', 'true', 'yes', 'on')
 TTS_QUICK_ACK_MAX_CHARS = max(4, min(20, int(os.getenv('TTS_QUICK_ACK_MAX_CHARS', '20'))))
-VOICE_CLONE_ENABLED = os.getenv('VOICE_CLONE_ENABLED', '1').strip().lower() in ('1', 'true', 'yes', 'on')
+VOICE_CLONE_ENABLED = TTS_ENABLED and os.getenv('VOICE_CLONE_ENABLED', '1').strip().lower() in ('1', 'true', 'yes', 'on', '开')
 ENABLE_VOICE_PROFILE_CACHE = os.getenv('ENABLE_VOICE_PROFILE_CACHE', '1').strip().lower() in ('1', 'true', 'yes', 'on')
 VOICE_PROFILE_CACHE_MAX_ITEMS = max(1, min(128, int(os.getenv('VOICE_PROFILE_CACHE_MAX_ITEMS', '32'))))
 VOICE_CLONE_DIR = Path(os.getenv('VOICE_CLONE_DIR', '/app/data/voice_clone'))
@@ -716,7 +721,8 @@ def validate_digital_human_face(filename: str, content_type: str, image_bytes: b
     ext = _detect_image_ext(image_bytes, filename)
     if ext not in DIGITAL_HUMAN_FACE_EXTS:
         raise ValueError('unsupported_face_image_format: only jpg/png/webp are supported')
-    if content_type and not str(content_type).lower().startswith('image/'):
+    normalized_content_type = str(content_type or '').lower().split(';', 1)[0].strip()
+    if normalized_content_type and not normalized_content_type.startswith('image/') and normalized_content_type not in {'application/octet-stream', 'binary/octet-stream'}:
         raise ValueError('unsupported_face_image_content_type')
     return '.jpg' if ext == '.jpeg' else ext
 
@@ -2492,7 +2498,10 @@ class ChatState(TypedDict):
     turn_id: int
     next_node: str
     units: Dict[str, Any]
+    units_result: Dict[str, Any]
     units_alerts: List[str]
+    units_model: Dict[str, Any]
+    sensor_risk_context: Dict[str, Any]
     risk_level: str
     memory_retrieved: Dict[str, Any]  # E memory_retriever 输出
     memory_cleanup: Dict[str, Any]
@@ -2796,6 +2805,10 @@ def normalize_asr_text(text: str) -> str:
     return t.strip()
 
 
+def _compact_transcript_for_overlap(text: str) -> str:
+    return re.sub(r'[\s，。！？；：、,.!?;:]+', '', str(text or '')).strip()
+
+
 def merge_incremental_transcript(session_id: str, new_text: str, is_final: bool = False) -> str:
     """VAD流式支持：累积ASR分片文本，返回当前完整user_text。"""
     sid = resolve_session_id(session_id)
@@ -2807,12 +2820,20 @@ def merge_incremental_transcript(session_id: str, new_text: str, is_final: bool 
             return sess.get('accum_text', new_text)
 
         if new_text and new_text.strip():
-            # 简单去重合并（避免重复短语）
             current = sess.get('accum_text', '').strip()
-            if not current or not new_text.strip().startswith(current[-min(20, len(current)):]):
-                sess['accum_text'] = (current + ' ' + new_text.strip()).strip()
+            clean_new = new_text.strip()
+            compact_current = _compact_transcript_for_overlap(current)
+            compact_new = _compact_transcript_for_overlap(clean_new)
+            # 前端 final blob 是累积音频时，final ASR 通常已经包含 partial 文本。
+            # 此时用 final 替换 partial，避免“你好，今天。 你好，今天天气怎么样？”。
+            if current and compact_current and compact_new.startswith(compact_current):
+                sess['accum_text'] = clean_new
+            elif current and compact_new and compact_current.endswith(compact_new):
+                pass
+            elif not current:
+                sess['accum_text'] = clean_new
             else:
-                sess['accum_text'] = new_text.strip()
+                sess['accum_text'] = (current + ' ' + new_text.strip()).strip()
 
         sess['chunks'].append(new_text)
         if is_final:
@@ -3243,6 +3264,42 @@ def get_tts_speak_policy(intent: str, risk_level: str = 'low', content_type: str
     return {'name': 'fallback', 'max_chars': 50, 'min_chars': 30, 'protect_safety': False}
 
 
+def get_response_length_instruction(intent: str, slots: Optional[Dict[str, Any]] = None, user_text: str = '') -> str:
+    """Return intent-aware response length guidance for the LLM prompt."""
+    slots = slots or {}
+    content_type = str(slots.get('content_type') or '').strip().lower()
+    raw = str(user_text or '')
+    if intent == 'content_request' and content_type == 'story':
+        return (
+            '回复长度控制：这是讲故事请求，请讲一个完整、轻松、适合老人听的小故事，'
+            '约 350-600 个中文字符，分成 5-8 个短自然段或短句群；'
+            '有开头、经过和温暖结尾，不要只给故事简介。'
+        )
+    if intent == 'content_request' and content_type == 'joke':
+        return '回复长度控制：这是笑话/段子请求，可以用 120-220 个中文字符讲完整，结尾轻松，不要解释太多。'
+    if '故事' in raw or '讲个' in raw or '摆个' in raw:
+        return (
+            '回复长度控制：用户想听故事，请讲一个完整小故事，约 300-500 个中文字符；'
+            '保持句子短、节奏慢，适合语音播报。'
+        )
+    return (
+        f"回复长度控制：默认用 {LLM_RESPONSE_MAX_SENTENCES} 句以内、约 {LLM_RESPONSE_MAX_CHARS} 个中文字符以内；"
+        '语音播报优先，避免长篇解释。除非用户明确要求详细步骤、长故事、故事或完整清单，否则不要展开。'
+    )
+
+
+def _looks_like_story_request_text(text: str) -> bool:
+    raw = str(text or '')
+    return any(marker in raw for marker in ('故事', '讲个', '讲一个', '摆个', '摆一个'))
+
+
+def _looks_like_generated_story_memory_line(text: str) -> bool:
+    raw = str(text or '')
+    if not raw.startswith('助手:'):
+        return False
+    return any(marker in raw for marker in ('故事', '从前', '小镇', '邻居', '希望您喜欢'))
+
+
 def _cut_at_natural_boundary(text: str, max_chars: int) -> str:
     clean = re.sub(r'\s+', ' ', str(text or '')).strip()
     if len(clean) <= max_chars:
@@ -3521,6 +3578,7 @@ class TTSAudioEventStreamer:
         self.metrics: Dict[str, Any] = {
             'streaming_mode': 'sentence_pseudo_streaming',
             'true_model_streaming': False,
+            'tts_enabled': TTS_ENABLED,
             'tts_cache_enabled': ENABLE_TTS_CACHE,
             'tts_speak_summary_only': TTS_SPEAK_SUMMARY_ONLY,
             'tts_speak_max_chars': TTS_SPEAK_MAX_CHARS,
@@ -3918,7 +3976,7 @@ class ChatGraph:
             )
         logger.info('intent+slots backend: dashscope model=%s', INTENT_LLM_MODEL)
         self._clarification = ClarificationService()
-        self._units_detector = UnitsAnomalyDetector()
+        self._units_detector = SensorUnitsAnomalyDetector() if SensorUnitsAnomalyDetector is not None else UnitsAnomalyDetector()
         self._action_executor = ActionExecutor()
         self._session_memory: Dict[str, List[str]] = {}
         self._pending_clarifications: Dict[str, Dict[str, Any]] = {}
@@ -4555,7 +4613,10 @@ class ChatGraph:
             should_write = False
         try:
             if user_text and assistant_text and not state.get('memory_written'):
-                self._append_short_memory(session_id, short_memory, user_text, assistant_text)
+                memory_assistant_text = assistant_text
+                if state.get('intent') == 'content_request' and _looks_like_story_request_text(user_text):
+                    memory_assistant_text = '已按用户要求讲过一个故事；下次讲故事时需要重新创作，不要复述上一版。'
+                self._append_short_memory(session_id, short_memory, user_text, memory_assistant_text)
                 if should_write:
                     self._write_memory_maybe_async(
                         session_id,
@@ -4814,15 +4875,24 @@ class ChatGraph:
         return ''
 
     def _units_node(self, state: ChatState) -> ChatState:
-        """Units 异常检测节点：写入风险等级与异常列表。"""
+        """UniTS 异常检测节点：只输出后台传感器风险上下文，交给 LLM 决策中枢融合。"""
         units = state.get('units', {}) or {}
-        detected = self._units_detector.detect(units)
+        try:
+            detected = self._units_detector.detect(units, session_id=str(state.get('session_id') or 'default'))
+        except TypeError:
+            detected = self._units_detector.detect(units)
         state['units_alerts'] = detected.get('alerts', [])
-        detected_risk = detected.get('risk_level', 'low')
-        if canonicalize_intent(state.get('intent')) == 'health_emergency' or state.get('risk_level') == 'high':
-            state['risk_level'] = 'high'
-        else:
-            state['risk_level'] = detected_risk
+        state['units_result'] = detected.get('units_result') or detected
+        state['units_model'] = detected.get('model', {})
+        state['sensor_risk_context'] = detected.get('sensor_risk_context') or {
+            'final_sensor_risk': {
+                'risk_level': detected.get('risk_level', 'normal'),
+                'confidence': 0.0,
+                'summary': '未接入结构化传感器风险上下文。',
+            },
+            'rule_detection': {'triggered': bool(detected.get('alerts')), 'reasons': detected.get('alerts', []), 'risk_level': detected.get('risk_level', 'normal')},
+            'units_detection': detected.get('units_result') or {},
+        }
         return state
 
     def _respond_prepare_before_llm(
@@ -4957,6 +5027,8 @@ class ChatGraph:
         """组合长期记忆 + 短期记忆窗口，统一长度限制。"""
         long_memory = self._flatten_memory_text(self._mem0.retrieve_memory(session_id, query_text, top_k=self._memory_top_k))
         recent_memory = short_memory[-4:]
+        if _looks_like_story_request_text(query_text):
+            recent_memory = [item for item in recent_memory if not _looks_like_generated_story_memory_line(item)]
         merged = (long_memory + recent_memory)[-6:]
         write_memory_retrieval_log(session_id, trace_phase, query_text, long_memory, merged)
         return merged
@@ -5018,6 +5090,15 @@ class ChatGraph:
             memory_str,
         )
         mcp_str = state.get('mcp_context', search_context) or '无'
+        sensor_risk_context = state.get('sensor_risk_context') or {}
+        sensor_risk_str = json.dumps(sensor_risk_context, ensure_ascii=False)
+        if len(sensor_risk_str) > 1200:
+            sensor_risk_str = sensor_risk_str[:1200] + '...'
+        length_instruction = get_response_length_instruction(
+            str(state.get('intent', 'chat')),
+            state.get('slots', {}) if isinstance(state.get('slots'), dict) else {},
+            effective_user_text or user_text,
+        )
         return (
             f"当前系统时间：{clock}\n"
             '你是一个面向老年用户的耐心、共情助手（四川方言用户）。\n'
@@ -5029,14 +5110,13 @@ class ChatGraph:
             f"回复风格与情感支持: {style}\n"
             f"当前意图: {state.get('intent', 'chat')}\n"
             f"已提取槽位: {json.dumps(state.get('slots', {}), ensure_ascii=False)}\n"
-            f"Units风险等级: {state.get('risk_level', 'low')}，异常: {', '.join(state.get('units_alerts', []) or ['无'])}\n"
+            f"UniTS传感器风险上下文(I，仅供内部决策，不要逐字段复述): {sensor_risk_str or '无'}\n"
             f"记忆检索 (E): {memory_str or '无'}\n"
             f"MCP/检索参考 (N): {mcp_str}\n"
             f"Action result (L): {state.get('action_result', '无')}\n"
             f"用户原始输入: {user_text}\n"
             f"系统补全任务: {effective_user_text}\n"
-            f"回复长度控制：默认用 {LLM_RESPONSE_MAX_SENTENCES} 句以内、约 {LLM_RESPONSE_MAX_CHARS} 个中文字符以内；"
-            '语音播报优先，避免长篇解释。除非用户明确要求详细步骤、长故事或完整清单，否则不要展开。\n'
+            f"{length_instruction}\n"
             '记忆使用规则：只能使用记忆检索中明确存在的信息；记忆为空时自然说明目前还没记住这方面信息；'
             '若记忆标记冲突，需请用户确认，不要输出互相矛盾的结论；健康状态记忆只用于关怀提醒，不能作医疗诊断。\n'
             '请直接回复用户；体现关心；如果高风险，在回复中包含干预说明。不要输出标签。'
@@ -5221,7 +5301,10 @@ class ChatGraph:
             'turn_id': 0,
             'next_node': 'memory_retriever',
             'units': units or {},
+            'units_result': {},
             'units_alerts': [],
+            'units_model': {},
+            'sensor_risk_context': {},
             'risk_level': 'low',
             'action_plan': {},
             'action_result': '',
@@ -5278,7 +5361,10 @@ class ChatGraph:
             'intent': state.get('intent', 'chat'),
             'slots': state.get('slots', {}),
             'missing_slots': state.get('missing_slots', []),
+            'units_result': state.get('units_result', {}),
             'units_alerts': state.get('units_alerts', []),
+            'units_model': state.get('units_model', {}),
+            'sensor_risk_context': state.get('sensor_risk_context', {}),
             'action_result': state.get('action_result', ''),
             'action_plan': state.get('action_plan', {}),
             'notification_result': state.get('notification_result', {}),
@@ -5613,7 +5699,10 @@ class ChatGraph:
             'intent': result.get('intent', 'chat'),
             'slots': result.get('slots', {}),
             'missing_slots': result.get('missing_slots', []),
+            'units_result': result.get('units_result', {}),
             'units_alerts': result.get('units_alerts', []),
+            'units_model': result.get('units_model', {}),
+            'sensor_risk_context': result.get('sensor_risk_context', {}),
             'action_result': result.get('action_result', ''),
             'action_plan': result.get('action_plan', {}),
             'notification_result': result.get('notification_result', {}),
@@ -6028,6 +6117,35 @@ def run_graph_node(node_name: str, payload: dict) -> dict:
     }
 
 
+@app.post('/api/sensors/units/ingest')
+def ingest_units_sensor_data(payload: dict) -> dict:
+    """External edge-sensor ingress for UniTS risk context without triggering chat/actions."""
+    payload = payload or {}
+    session_id = resolve_session_id(payload.get('session_id', 'default'))
+    units_payload = payload.get('units') if isinstance(payload.get('units'), dict) else {
+        key: value
+        for key, value in payload.items()
+        if key not in {'session_id', 'user_id', 'metadata'}
+    }
+    t0 = time.perf_counter()
+    try:
+        detected = chat_graph._units_detector.detect(units_payload, session_id=session_id)
+    except TypeError:
+        detected = chat_graph._units_detector.detect(units_payload)
+    return {
+        'ok': True,
+        'session_id': session_id,
+        'node': 'units',
+        'sensor_risk_context': detected.get('sensor_risk_context', {}),
+        'units_result': detected.get('units_result') or detected,
+        'units_model': detected.get('model', {}),
+        'units_alerts': detected.get('alerts', []),
+        'risk_level': detected.get('risk_level', 'normal'),
+        'metadata': payload.get('metadata') if isinstance(payload.get('metadata'), dict) else {},
+        'elapsed_ms': round((time.perf_counter() - t0) * 1000, 2),
+    }
+
+
 @app.post('/api/tts/voice/upload')
 async def upload_tts_voice_reference(
     file: UploadFile = File(...),
@@ -6257,7 +6375,21 @@ async def chat_audio_chunk(
         audio_bytes = await file.read()
         pre_asr.extend(timing_chunk('asr.upload_read', t_upload))
 
-        # 使用现有ASR管道处理分片（优化短音频，目标<800ms）
+        if not is_final:
+            # 非 final VAD 片段只用于前端录音状态反馈；Qwen3-ASR 只跑 final，
+            # 避免 partial 反复识别造成高延迟和重复转写污染。
+            return {
+                'type': 'partial_transcript',
+                'user_text': '',
+                'chunk_id': chunk_id,
+                'is_final': False,
+                'no_speech': False,
+                'asr_skipped': True,
+                'asr_ms': round((time.perf_counter() - t_start) * 1000, 2),
+                'node_timings': pre_asr + [{'node': 'asr.partial_skipped', 'elapsed_ms': 0.0}],
+            }
+
+        # final chunk 才调用 Qwen3-ASR，并触发完整对话链路。
         ok_asr, raw_text, err_detail, emotion_preset, asr_emo_chunks = run_asr_and_emotion_for_audio(
             audio_bytes,
             CHAT_AUDIO_ASR_EMOTION_PARALLEL,
@@ -6319,17 +6451,6 @@ async def chat_audio_chunk(
                         evt = {**evt, 'pipeline_wall_ms': round(wall, 2)}
                     yield json.dumps(evt, ensure_ascii=False) + '\n'
             return StreamingResponse(gen(), media_type='application/x-ndjson; charset=utf-8')
-        else:
-            # 非final chunk：返回partial更新给前端VAD实时反馈
-            return {
-                'type': 'partial_transcript',
-                'user_text': full_text,
-                'chunk_id': chunk_id,
-                'is_final': False,
-                'no_speech': no_speech,
-                'asr_ms': round((time.perf_counter() - t_start) * 1000, 2),
-                'node_timings': pre_asr
-            }
 
     except Exception as e:
         logger.exception('audio_chunk failed session=%s chunk=%s: %s', sid, chunk_id, e)

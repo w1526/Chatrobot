@@ -24,3 +24,24 @@
 2026-05-14 07:22:14,101 [INFO] digital_human generate mode=flashhead_2d user=wca text=两秒音频真实FlashHead推理
 2026-05-14 07:43:05,745 [INFO] digital_human generate mode=flashhead_2d user=wangca text=照片数字人测试
 2026-05-14 07:43:12,486 [INFO] generated new fontManager
+2026-05-15 02:53:13,279 [INFO] digital_human generate mode=flashhead_2d user=wangca text=你好！今天天气不错，是晴天，阳光很好哦。出去走走心情也会好呢。
+2026-05-15 02:54:54,201 [INFO] digital_human generate mode=flashhead_2d user=wangca text=嬢嬢，你说的是哪个地方的天气哦？今天天气多云，可能会有点雷阵雨，出门记得带伞哈。
+2026-05-15 05:06:07,637 [INFO] digital_human generate mode=flashhead_2d user=wangca text=你想查询哪个城市的天气？
+2026-05-15 05:32:18,669 [INFO] digital_human generate mode=flashhead_2d user=wangca text=你想查询哪个城市的天气？
+2026-05-15 05:37:33,440 [INFO] digital_human generate mode=flashhead_2d user=wangca text=我记得你平时喜欢听音乐、散步，也喜欢些水果。
+2026-05-15 05:38:56,627 [INFO] digital_human generate mode=flashhead_2d user=wangca text=嬢嬢，您住的地方今天天气晴朗，气温大约18.3℃，有点微风。出门记得穿件薄外套哦。有需要更详细的天气信息，可以查一下当地天气预报。
+2026-05-15 05:39:25,880 [INFO] digital_human generate mode=flashhead_2d user=wangca text=嬢嬢/大爷，我现在还没记到你住哪儿哦。保护好个人地址很重要，只有信任的人才需要知道哈。有啥子我可以帮到你的没？
+2026-05-15 12:45:22,872 [INFO] digital_human generate mode=flashhead_2d user=wangca text=你好，找我摆龙门阵正合适哦。听说有个节目叫“百龙门诊”，专门聊天解闷，你可以试试看。有啥子新鲜事儿也可以跟我分享哈。
+2026-05-15 12:46:22,061 [INFO] digital_human generate mode=flashhead_2d user=wangca text=你想查询哪个城市的天气？
+2026-05-15 12:46:36,428 [INFO] digital_human generate mode=flashhead_2d user=wangca text=上海明天天气预计部分多云，最高温度31°C，最低温度20°C。记得穿轻便的衣服哦。有啥其他想了解的不？
+2026-05-15 12:46:51,444 [INFO] digital_human generate mode=flashhead_2d user=wangca text=今天上海天气多云，气温在20到27°C之间，适合出去走走。记得穿轻薄衣服，带上太阳伞哦。
+2026-05-15 12:47:25,043 [INFO] digital_human generate mode=flashhead_2d user=wangca text=哎呀，听到你今天心情不好，我也挺担心你的。要不你试试给老朋友打个电话，聊聊天，或者看看电视散散心？别太孤单了，有啥事儿可以跟我说说。
+2026-05-15 12:47:38,056 [INFO] digital_human generate mode=flashhead_2d user=wangca text=您感觉胸口闷和喘气不舒服，要注意休息哦。最近熬夜和睡眠不足可能会影响身体，尽量早点休息。如果症状持续，最好及时就医检查。
+2026-05-15 12:48:07,394 [INFO] digital_human generate mode=flashhead_2d user=wangca text=好的，我这就给您讲个轻松的小故事。从前有个小镇，每天都有温暖的阳光和友好的邻居，大家互相帮助，生活得很幸福。您喜欢这样的故事吗？
+2026-05-15 12:48:24,461 [INFO] digital_human generate mode=flashhead_2d user=wangca text=好嘞，防诈骗最重要的是不轻信陌生电话和信息，不随便透露个人信息，遇到可疑情况多问问子女或朋友意见。记住了嘛？有啥不懂的再问我哈。
+2026-05-15 12:49:50,974 [INFO] digital_human generate mode=flashhead_2d user=wangca text=好的，我给您讲个轻松的小故事。从前有个小镇，每天都有温暖的阳光和友好的邻居，大家互相帮助，生活得很幸福。希望您喜欢这个故事。
+2026-05-15 12:50:06,109 [INFO] digital_human generate mode=flashhead_2d user=wangca text=好的，我给您讲个轻松的小故事。从前有个小镇，每天都有温暖的阳光和友好的邻居，大家互相帮助，生活得很幸福。希望您喜欢这个故事。
+2026-05-15 12:51:54,041 [INFO] digital_human generate mode=flashhead_2d user=wangca text=好的，我给您讲个轻松的故事吧。从前有个小镇，每天都有温暖的阳光和友好的邻居，大家互相帮助，生活得很幸福。希望您喜欢这个故事。
+2026-05-15 13:05:36,786 [INFO] digital_human generate mode=flashhead_2d user=wangca text=哎呀，嬢嬢，你好啊！你现在觉得有点无聊是吧？咱们可以聊聊你年轻时候的故事，或者你喜欢的老电影，咋样？
+2026-05-15 13:06:44,622 [INFO] digital_human generate mode=flashhead_2d user=wangca text=你想查询哪个城市的天气？
+2026-05-15 13:06:57,989 [INFO] digital_human generate mode=flashhead_2d user=wangca text=嬢嬢，今天上海天气不错哦，白天最高27°C，晚上最低20°C，有点东南风，记得穿得轻薄些哈。有啥想聊的不？咱们继续聊哈。

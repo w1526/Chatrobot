@@ -1,0 +1,19 @@
+{
+  "profiles": {
+    "wangca_1778821461_0386e129da": {
+      "voice_id": "wangca_1778821461_0386e129da",
+      "session_id": "wangca",
+      "reference_audio_path": "/app/data/voice_clone/wangca_1778821461_0386e129da.mp3",
+      "filename": "标准录音 1(1).mp3",
+      "content_type": "audio/mpeg",
+      "size_bytes": 999207,
+      "duration_sec": null,
+      "ref_text": "您好，我正在录制一段用于音色克隆的参考声音。今天的天气不错，窗外有微风，也有温暖的阳光。请用自然、稳定、清晰的语速朗读这段文字，保持音量均匀，停顿不要太长。希望接下来生成的语音，能听起来亲切、真实，也更像我平时说话的样子。",
+      "uploaded_at": "2026-05-15T13:04:21.098793+08:00",
+      "enabled": true
+    }
+  },
+  "sessions": {
+    "wangca": "wangca_1778821461_0386e129da"
+  }
+}

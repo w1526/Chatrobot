@@ -554,6 +554,8 @@ def _normalize_music_mood_text(text: str) -> str:
 
 def _normalize_content_type_text(text: str) -> str:
     raw = str(text or "").strip()
+    if _looks_like_action_meta_question(raw, "content_request"):
+        return ""
     if any(k in raw for k in ("故事", "摆个", "摆故事")):
         return "story"
     if any(k in raw for k in ("新闻", "头条", "资讯")):
@@ -693,6 +695,40 @@ def _looks_like_question_text(text: str) -> bool:
     return bool(raw) and ("?" in raw or "？" in raw or bool(re.search(r"(什么|哪里|哪儿|哪|怎么|如何|多少|几|为什么|咋|吗|呢|记得)", raw)))
 
 
+def _looks_like_action_meta_question(text: str, intent: str = "") -> bool:
+    raw = str(text or "").strip()
+    if not raw or not _looks_like_question_text(raw):
+        return False
+    if not re.search(r"(你|机器人|系统).{0,16}(刚才)?(说|讲|问|提到|让我|叫我|要|指|指的)", raw):
+        return False
+    domain_markers = {
+        "weather_query": ("天气", "气温", "温度", "下雨", "下雪", "冷不冷", "热不热"),
+        "reminder_create": ("提醒", "闹钟", "叫我", "待办", "备忘"),
+        "content_request": ("故事", "新闻", "音乐", "歌曲", "内容", "笑话", "听", "放"),
+        "health_consult": ("哪里不舒服", "不舒服", "症状", "头晕", "头痛", "胸闷", "发烧", "咳嗽"),
+        "health_state_share": ("哪里不舒服", "不舒服", "症状", "头晕", "头痛", "胸闷", "发烧", "咳嗽"),
+    }
+    resolved = canonicalize_intent(intent)
+    markers = domain_markers.get(resolved)
+    if markers:
+        return any(marker in raw for marker in markers)
+    return any(marker in raw for values in domain_markers.values() for marker in values)
+
+
+def _looks_like_weather_meta_question(text: str) -> bool:
+    raw = str(text or "").strip()
+    return bool(
+        _looks_like_action_meta_question(raw, "weather_query")
+        or (
+            "天气" in raw
+            and (
+                re.search(r"(你|机器人|系统).{0,12}(说|讲|问|指|指的).{0,12}(哪|哪里|哪儿|哪个地方).{0,8}天气", raw)
+                or re.search(r"(哪|哪里|哪儿|哪个地方).{0,8}天气.{0,12}(你|机器人|系统).{0,12}(说|讲|问|指|指的)", raw)
+            )
+        )
+    )
+
+
 def _looks_like_action_request_text(text: str) -> bool:
     raw = str(text or "").strip()
     if not raw:
@@ -763,29 +799,54 @@ def _extract_reminder_content_from_text(text: str) -> str:
     return body.strip(" ，。！？!?,.")[:80]
 
 
+def _invalid_reminder_content_candidate(text: str) -> bool:
+    raw = str(text or "").strip()
+    if not raw:
+        return True
+    if _looks_like_action_meta_question(raw, "reminder_create"):
+        return True
+    if any(k in raw for k in ("什么事情", "做什么", "什么时候", "啥时候", "几点", "怎么提醒", "为什么提醒")):
+        return True
+    if any(k in raw for k in ("你刚才", "你说", "你问", "机器人", "系统")):
+        return True
+    return False
+
+
 def _extract_city_from_text(text: str) -> str:
     raw = str(text or "").strip()
     if not raw:
         return ""
     compact = re.sub(r"[\s，。！？!?,.]+", "", raw)
+
+    def invalid_city_candidate(value: str) -> bool:
+        city = str(value or "").strip()
+        if not city:
+            return True
+        if city in {"今天", "明天", "后天", "现在", "当前", "本地", "当地", "这里", "这边"}:
+            return True
+        if any(k in city for k in ("哪", "哪里", "哪儿", "哪个", "什么", "谁", "你", "我", "跟", "说", "讲", "问")):
+            return True
+        if any(k in city for k in ("天气", "气温", "温度", "下雨", "下雪", "会不会", "冷不冷", "热不热", "怎么样", "如何", "咋样")):
+            return True
+        return False
+
     for city in _CITY_NAMES:
         if city in raw:
             return city
     if compact and len(compact) <= 8 and re.fullmatch(r"[A-Za-z\u4e00-\u9fff]{2,8}", compact):
-        if any(k in compact for k in ("天气", "气温", "温度", "怎么样", "如何", "咋样", "喜欢", "住在")):
+        if invalid_city_candidate(compact) or any(k in compact for k in ("喜欢", "住在")):
             return ""
         return _normalize_city_text(compact)
     patterns = [
         r"(?:查一下|看看|查询)?(?:今天|明天|后天)?\s*([A-Za-z\u4e00-\u9fff]{2,12}?)(?:市|县|区)?(?:的)?(?:天气|气温|温度|空气质量|下雨|下雪|冷不冷|热不热|咋样|如何)",
         r"([A-Za-z\u4e00-\u9fff]{2,12}?)(?:市|县|区)?(?:的)?(?:天气|气温|温度)",
     ]
-    stop = {"今天", "明天", "后天", "现在", "当前", "本地", "当地", "这里", "这边"}
     for pattern in patterns:
         m = re.search(pattern, raw)
         if not m:
             continue
         city = _normalize_city_text(m.group(1))
-        if city and city not in stop and len(city) >= 2:
+        if city and len(city) >= 2 and not invalid_city_candidate(city):
             return city
     return ""
 
@@ -819,6 +880,8 @@ def _extract_topic_from_text(text: str) -> str:
 def _extract_symptom_from_text(text: str) -> str:
     raw = str(text or "").strip()
     if not raw:
+        return ""
+    if _looks_like_action_meta_question(raw, "health_consult"):
         return ""
     hints = ("胸口剧痛", "胸口很痛", "心脏很痛", "脑壳有点昏", "脑壳昏", "头昏", "头晕", "头有点晕", "头疼", "头痛", "发烧", "发热", "咳嗽", "胸闷", "胸口闷", "胸口闷起", "闷气", "气短", "喘不过气", "喘不上气", "呼吸困难", "血压", "血糖", "心率", "肚子疼", "腹痛", "不舒服", "难受")
     if any(h in raw for h in hints):
@@ -978,7 +1041,7 @@ def _extract_local_slots_for_intent(
     elif intent == "reminder_create":
         if "reminder_content" in wanted or not wanted:
             content = _extract_reminder_content_from_text(raw)
-            if content:
+            if content and not _invalid_reminder_content_candidate(content) and not _looks_like_action_meta_question(raw, intent):
                 slots["reminder_content"] = content
         if "date" in wanted or not wanted:
             date = _normalize_date_text(raw)
@@ -1055,7 +1118,7 @@ def _slot_value_grounded_in_text(user_text: str, slot_key: str, value: Any) -> b
     if key == "content":
         return True
     if key == "reminder_content":
-        return len(val) <= 20
+        return len(val) <= 20 and val in raw and not _invalid_reminder_content_candidate(val)
     return len(val) <= 80
 
 
@@ -1090,6 +1153,8 @@ def _rule_intent_no_pending(text: str) -> str:
         return "chat"
     if _has_health_emergency_risk(raw):
         return "health_emergency"
+    if _looks_like_action_meta_question(raw):
+        return "chat"
     if _looks_like_cancel_text(raw):
         return "cancel"
     if any(k in raw for k in ("你知道我", "你还记得我", "我叫什么", "我孙女叫什么", "记得我", "我之前说过", "我喜欢什么", "我的爱好", "平时喜欢干嘛")):
@@ -1150,7 +1215,9 @@ def _infer_utterance_type(text: str, intent: str, pending_state: Optional[Mappin
         return "statement"
     if intent == "health_consult" and not _looks_like_action_request_text(raw) and not _looks_like_health_action_request(raw):
         return "statement"
-    if intent in {"weather_query", "reminder_create", "content_request", "memory_query", "health_emergency"} or _looks_like_action_request_text(raw):
+    if intent in {"weather_query", "reminder_create", "content_request", "memory_query", "health_emergency"} or (
+        intent == "health_consult" and _looks_like_health_action_request(raw)
+    ) or _looks_like_action_request_text(raw):
         return "request"
     return "unknown"
 
@@ -1431,6 +1498,7 @@ utterance_type 判断规则：
 - 不能只看到“音乐”就识别为 content_request。
 - 不能只看到“上海”就识别为 weather_query 或 memory_update。
 - 必须根据句式判断用户是在陈述，还是在请求动作。
+- 用户问“你刚才说/问/指的是什么、哪里、什么时候、什么意思”是在追问机器人上一句，不是新的天气/提醒/内容/健康动作请求，应输出 chat。
 
 输出 JSON 格式必须完全包含这些字段：
 {{
@@ -1543,75 +1611,19 @@ def validate_intent_payload(
     utterance_type_allowed = str(raw_utterance_type or "") in UTTERANCE_TYPES
     utterance_type = str(raw_utterance_type or "").strip() if utterance_type_allowed else _infer_utterance_type(raw_text, intent, pending_state)
 
-    if _has_health_emergency_risk(raw_text):
-        intent = "health_emergency"
-        utterance_type = "request"
-    elif intent == "health_consult" and utterance_type == "statement" and not _looks_like_health_action_request(raw_text):
-        intent = "health_state_share"
-    if utterance_type == "cancel":
-        intent = "cancel"
-    elif utterance_type == "greeting":
-        intent = "greeting"
-    elif utterance_type == "statement" and intent not in {
-        "health_consult",
-        "health_state_share",
-        "health_emergency",
-        "self_disclosure",
-        "preference_share",
-        "memory_candidate",
-        "memory_update",
-        "chat",
-    }:
-        intent = "memory_candidate"
-
     raw_slots = before.get("slots") if isinstance(before.get("slots"), Mapping) else {}
     slots = _normalize_slots_for_intent(intent, raw_slots)
-    for key, value in _extract_local_slots_for_intent(raw_text, intent).items():
-        slots.setdefault(key, value)
 
     pending = _normalize_pending_state(pending_state)
     pending_filled_slots: Dict[str, Any] = {}
     if pending and utterance_type == "answer" and canonicalize_intent(intent) == pending.get("intent"):
         pending_filled_slots = _normalize_slots_for_intent(intent, dict(pending.get("filled_slots") or {}))
         slots = _normalize_slots_for_intent(intent, {**pending_filled_slots, **slots})
-        for key, value in _extract_local_slots_for_intent(raw_text, intent, list(pending.get("missing_slots") or [])).items():
-            slots[key] = value
-
-    filtered_slots = _filter_slots_grounded_in_user_text(raw_text, intent, slots)
-    if pending_filled_slots and utterance_type == "answer":
-        filtered_slots = {**pending_filled_slots, **filtered_slots}
-    slots = filtered_slots
 
     memory_candidates = before.get("memory_candidates")
     if not isinstance(memory_candidates, list):
         memory_candidates = []
     memory_candidates = [dict(item) for item in memory_candidates if isinstance(item, Mapping)]
-    inferred_memories = _extract_memory_candidates_from_text(raw_text)
-    if utterance_type == "statement" and inferred_memories and intent in {"chat", "memory_candidate", "memory_update", "content_request"}:
-        first_type = str(inferred_memories[0].get("memory_type") or "")
-        if first_type == "preference":
-            intent = "preference_share"
-        elif first_type in {"profile", "family", "routine", "health"}:
-            intent = "self_disclosure"
-        else:
-            intent = "memory_candidate"
-        slots = _normalize_slots_for_intent(intent, raw_slots)
-        for key, value in _extract_local_slots_for_intent(raw_text, intent).items():
-            slots.setdefault(key, value)
-    if intent in {"memory_update", "self_disclosure", "preference_share", "memory_candidate"}:
-        if not memory_candidates:
-            memory_candidates = inferred_memories
-        if memory_candidates:
-            slots.setdefault("memory_type", str(memory_candidates[0].get("memory_type") or "profile"))
-            slots.setdefault("content", str(memory_candidates[0].get("content") or raw_text))
-        elif not slots.get("content"):
-            slots["content"] = raw_text
-            slots.setdefault("memory_type", "profile")
-    elif intent == "health_state_share":
-        if not memory_candidates:
-            memory_candidates = inferred_memories
-    elif intent == "health_consult" and _is_long_term_health_statement(raw_text):
-        memory_candidates = inferred_memories
 
     missing_slots = check_missing_slots(intent, slots) if intent in STRONG_ACTION_INTENTS and _should_execute_action(intent, utterance_type) else []
     confidence_raw = before.get("confidence", 0.7)
@@ -1626,7 +1638,6 @@ def validate_intent_payload(
     should_write_memory = _should_write_memory(intent, raw_text, memory_candidates)
     normalized_text = str(before.get("normalized_text") or "").strip() or _normalized_text_for_result(raw_text, intent, utterance_type, slots)
     clarification_question = _build_clarification_question(intent, missing_slots) if missing_slots else ""
-    pending_boundary = _pending_boundary_violation(raw_text, pending_state, intent, utterance_type)
     intent_strength = "strong" if intent in STRONG_ACTION_INTENTS and should_execute_action else "soft"
     is_action_request = bool(should_execute_action)
     risk_level = "high" if intent == "health_emergency" else ("medium" if intent == "health_state_share" and _extract_symptom_from_text(raw_text) in {"头晕", "头痛", "头疼"} else ("low" if intent == "health_state_share" else "none"))
@@ -1673,7 +1684,8 @@ def validate_intent_payload(
         "missing_slots_recomputed": True,
         "should_execute_action_recomputed": True,
         "should_write_memory_recomputed": True,
-        "pending_boundary_violation": bool(pending_boundary),
+        "model_trusted_for_intent_slots": source in {"dashscope", "llm", "compat"},
+        "pending_boundary_violation": False,
         "used_rule_fallback": False,
         "fallback_reason": "",
     }
@@ -1885,22 +1897,6 @@ class DashScopeStructuredIntentSlots:
             raw_output=content,
             prompt_summary=prompt_summary,
         )
-        invalid = (
-            not result.schema_validation.get("intent_allowed", False)
-            or result.confidence < INTENT_LLM_MIN_CONFIDENCE
-            or result.schema_validation.get("pending_boundary_violation", False)
-        )
-        if invalid:
-            fallback = _classify_rule_result(user_text, pending_state)
-            fallback.raw_output = content
-            fallback.prompt_summary = prompt_summary
-            fallback.before_validation = result.before_validation
-            fallback.fallback_reason = "llm_invalid_intent_or_low_confidence"
-            fallback.schema_validation.update(result.schema_validation)
-            fallback.schema_validation["used_rule_fallback"] = True
-            fallback.schema_validation["fallback_reason"] = fallback.fallback_reason
-            fallback.reasoning_summary = "规则兜底：LLM intent 非法、低置信度或 pending 边界冲突"
-            return fallback
         result.reasoning_summary = "DashScope structured fixed intent+slots"
         return result
 
@@ -1999,6 +1995,7 @@ __all__ = [
     "_clean_slot_value",
     "_normalize_slots_for_intent",
     "_filter_slots_grounded_in_user_text",
+    "_is_helper_self_intro",
     "_apply_intent_keyword_rescue",
     "_extract_memory_candidates_from_text",
     "_looks_like_greeting_text",

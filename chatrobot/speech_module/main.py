@@ -72,10 +72,11 @@ QWEN_TTS_OUTPUT_DIR = _runtime_dir(os.getenv('QWEN_TTS_OUTPUT_DIR', '/app/tts_au
 QWEN_TTS_DEFAULT_SPEAKER = os.getenv('QWEN_TTS_DEFAULT_SPEAKER', 'Eric').strip() or 'Eric'
 QWEN_TTS_DEFAULT_LANGUAGE = os.getenv('QWEN_TTS_DEFAULT_LANGUAGE', 'Chinese').strip() or 'Chinese'
 QWEN_TTS_DEVICE = os.getenv('TTS_DEVICE', os.getenv('QWEN_TTS_DEVICE', 'auto')).strip().lower() or 'auto'
+TTS_ENABLED = os.getenv('TTS_ENABLED', os.getenv('CHATROBOT_TTS_ENABLED', '1')).strip().lower() in ('1', 'true', 'yes', 'on', '开')
 QWEN_TTS_MAX_NEW_TOKENS = max(256, min(4096, int(os.getenv('QWEN_TTS_MAX_NEW_TOKENS', '2048'))))
 QWEN_TTS_USE_FLASH_ATTN = os.getenv('QWEN_TTS_USE_FLASH_ATTN', '0').strip().lower() in ('1', 'true', 'yes', 'on')
 QWEN_TTS_PRELOAD = os.getenv('QWEN_TTS_PRELOAD', '0').strip().lower() in ('1', 'true', 'yes', 'on')
-QWEN_TTS_WARMUP = os.getenv('QWEN_TTS_WARMUP', '1').strip().lower() in ('1', 'true', 'yes', 'on')
+QWEN_TTS_WARMUP = TTS_ENABLED and os.getenv('QWEN_TTS_WARMUP', '1').strip().lower() in ('1', 'true', 'yes', 'on')
 QWEN_TTS_WARMUP_TEXT = os.getenv('QWEN_TTS_WARMUP_TEXT', '你好。').strip() or '你好。'
 ENABLE_VOICE_PROFILE_CACHE = os.getenv('ENABLE_VOICE_PROFILE_CACHE', '1').strip().lower() in ('1', 'true', 'yes', 'on')
 VOICE_PROFILE_CACHE_MAX_ITEMS = max(1, int(os.getenv('VOICE_PROFILE_CACHE_MAX_ITEMS', '32')))
@@ -88,6 +89,8 @@ ASR_VAD_FRAME_MS = max(10, min(100, int(os.getenv('ASR_VAD_FRAME_MS', '30'))))
 ASR_VAD_RMS_THRESHOLD = max(1, int(os.getenv('ASR_VAD_RMS_THRESHOLD', '350')))
 ASR_VAD_MIN_SPEECH_MS = max(0, int(os.getenv('ASR_VAD_MIN_SPEECH_MS', '120')))
 ASR_VAD_MIN_SPEECH_RATIO = max(0.0, min(1.0, float(os.getenv('ASR_VAD_MIN_SPEECH_RATIO', '0.08'))))
+ASR_VAD_TRIM_SILENCE = os.getenv('ASR_VAD_TRIM_SILENCE', '1').strip().lower() in ('1', 'true', 'yes', 'on')
+ASR_VAD_TRIM_PADDING_MS = max(0, min(1000, int(os.getenv('ASR_VAD_TRIM_PADDING_MS', '180'))))
 
 # ================= 日志初始化 =================
 class LastNFileHandler(logging.FileHandler):
@@ -212,6 +215,8 @@ def _vad_verify_wav(audio_path: Path) -> dict[str, Any]:
         'rms_threshold': ASR_VAD_RMS_THRESHOLD,
         'min_speech_ms': ASR_VAD_MIN_SPEECH_MS,
         'min_speech_ratio': ASR_VAD_MIN_SPEECH_RATIO,
+        'trim_silence': ASR_VAD_TRIM_SILENCE,
+        'trim_padding_ms': ASR_VAD_TRIM_PADDING_MS,
     }
     try:
         with wave.open(str(audio_path), 'rb') as wav:
@@ -234,6 +239,8 @@ def _vad_verify_wav(audio_path: Path) -> dict[str, Any]:
         frame_samples = max(1, int(sample_rate * ASR_VAD_FRAME_MS / 1000))
         total_frames = 0
         speech_frames = 0
+        first_speech_sample: int | None = None
+        last_speech_sample: int | None = None
         peak = 0
         for start in range(0, len(samples), frame_samples):
             frame = samples[start:start + frame_samples]
@@ -249,6 +256,9 @@ def _vad_verify_wav(audio_path: Path) -> dict[str, Any]:
             rms = (sum_sq / max(1, len(frame))) ** 0.5
             if rms >= ASR_VAD_RMS_THRESHOLD:
                 speech_frames += 1
+                if first_speech_sample is None:
+                    first_speech_sample = start
+                last_speech_sample = min(len(samples), start + len(frame))
 
         duration_ms = len(samples) * 1000.0 / sample_rate
         speech_ms = min(duration_ms, speech_frames * ASR_VAD_FRAME_MS)
@@ -263,10 +273,78 @@ def _vad_verify_wav(audio_path: Path) -> dict[str, Any]:
                 'peak': int(peak),
             }
         )
+        if first_speech_sample is not None and last_speech_sample is not None:
+            info.update(
+                {
+                    'first_speech_ms': round(first_speech_sample * 1000.0 / sample_rate, 2),
+                    'last_speech_ms': round(last_speech_sample * 1000.0 / sample_rate, 2),
+                    'first_speech_sample': int(first_speech_sample),
+                    'last_speech_sample': int(last_speech_sample),
+                }
+            )
         return info
     except Exception as e:
         info.update({'has_speech': False, 'error': str(e)})
         return info
+
+def _trim_wav_to_vad_speech(audio_path: Path, vad_info: dict[str, Any]) -> tuple[Path, dict[str, Any] | None]:
+    """Trim leading/trailing silence using VAD frame boundaries, preserving natural pauses inside speech."""
+    if not ASR_VAD_TRIM_SILENCE or not vad_info.get('has_speech'):
+        return audio_path, None
+    first = vad_info.get('first_speech_sample')
+    last = vad_info.get('last_speech_sample')
+    if not isinstance(first, int) or not isinstance(last, int) or last <= first:
+        return audio_path, None
+
+    with wave.open(str(audio_path), 'rb') as wav:
+        channels = wav.getnchannels()
+        sample_width = wav.getsampwidth()
+        sample_rate = wav.getframerate()
+        frame_count = wav.getnframes()
+        raw = wav.readframes(frame_count)
+
+    if channels != 1 or sample_width != 2 or sample_rate <= 0:
+        return audio_path, None
+
+    padding_samples = int(sample_rate * ASR_VAD_TRIM_PADDING_MS / 1000)
+    start_sample = max(0, first - padding_samples)
+    end_sample = min(frame_count, last + padding_samples)
+    if end_sample <= start_sample:
+        return audio_path, None
+
+    original_ms = frame_count * 1000.0 / sample_rate
+    trimmed_ms = (end_sample - start_sample) * 1000.0 / sample_rate
+    # Avoid rewriting when trimming would only save a tiny tail/head; that keeps logs quieter.
+    if original_ms - trimmed_ms < ASR_VAD_FRAME_MS:
+        return audio_path, {
+            'applied': False,
+            'reason': 'saved_less_than_one_frame',
+            'original_ms': round(original_ms, 2),
+            'trimmed_ms': round(trimmed_ms, 2),
+        }
+
+    bytes_per_sample = sample_width * channels
+    trimmed_raw = raw[start_sample * bytes_per_sample:end_sample * bytes_per_sample]
+    trimmed_path = audio_path.with_name('trimmed.wav')
+    with wave.open(str(trimmed_path), 'wb') as out:
+        out.setnchannels(channels)
+        out.setsampwidth(sample_width)
+        out.setframerate(sample_rate)
+        out.writeframes(trimmed_raw)
+
+    trim_info = {
+        'applied': True,
+        'source_path': str(audio_path),
+        'path': str(trimmed_path),
+        'padding_ms': ASR_VAD_TRIM_PADDING_MS,
+        'start_ms': round(start_sample * 1000.0 / sample_rate, 2),
+        'end_ms': round(end_sample * 1000.0 / sample_rate, 2),
+        'original_ms': round(original_ms, 2),
+        'trimmed_ms': round(trimmed_ms, 2),
+        'saved_ms': round(original_ms - trimmed_ms, 2),
+    }
+    vad_info['trim'] = trim_info
+    return trimmed_path, trim_info
 
 def _upload_suffix(filename: str | None, content_type: str | None) -> str:
     ext = Path(filename or '').suffix.lower()
@@ -375,7 +453,12 @@ def _prepare_audio_file(
 
 def _cleanup_audio_workdir(audio_path: Path) -> None:
     parent = audio_path.parent
-    audio_path.unlink(missing_ok=True)
+    try:
+        for child in parent.iterdir():
+            if child.is_file():
+                child.unlink(missing_ok=True)
+    except OSError:
+        audio_path.unlink(missing_ok=True)
     try:
         parent.rmdir()
     except OSError:
@@ -459,7 +542,7 @@ def startup_event() -> None:
             TTS_WARMUP_STATUS.update({'done': False, 'error': str(e), 'elapsed_ms': round((time.perf_counter() - t0) * 1000, 2)})
             logger.exception('Qwen3-TTS warmup failed elapsed_ms=%.2f err=%s', TTS_WARMUP_STATUS['elapsed_ms'], e)
 
-    if QWEN_TTS_PRELOAD:
+    if TTS_ENABLED and QWEN_TTS_PRELOAD:
         threading.Thread(target=_preload_tts_in_background, name='tts-warmup', daemon=True).start()
 
 @app.get('/health')
@@ -474,11 +557,14 @@ def health() -> dict[str, Any]:
             'vad_rms_threshold': ASR_VAD_RMS_THRESHOLD,
             'vad_min_speech_ms': ASR_VAD_MIN_SPEECH_MS,
             'vad_min_speech_ratio': ASR_VAD_MIN_SPEECH_RATIO,
+            'vad_trim_silence': ASR_VAD_TRIM_SILENCE,
+            'vad_trim_padding_ms': ASR_VAD_TRIM_PADDING_MS,
             'model_dir': str(QWEN_ASR_MODEL_DIR),
         },
         'sensevoice': {'ok': SENSEVOICE_MODEL is not None, 'error': SV_ERROR},
         'tts': {
-            'ok': torch is not None and (QWEN_TTS_CUSTOM_MODEL_DIR.exists() or QWEN_TTS_BASE_MODEL_DIR.exists()),
+            'enabled': TTS_ENABLED,
+            'ok': TTS_ENABLED and torch is not None and (QWEN_TTS_CUSTOM_MODEL_DIR.exists() or QWEN_TTS_BASE_MODEL_DIR.exists()),
             'mock': False,
             'lazy_loaded': True,
             'custom_voice_loaded': TTS_CUSTOM_MODEL is not None,
@@ -515,7 +601,9 @@ async def transcribe(
         return {'ok': False, 'text': '', 'error': err}
 
     try:
+        asr_audio_path = audio_path
         vad_info: dict[str, Any] | None = None
+        trim_info: dict[str, Any] | None = None
         if vad_verify:
             vad_info = _vad_verify_wav(audio_path)
             logger.info(
@@ -536,15 +624,24 @@ async def transcribe(
                     'vad': vad_info,
                     'streaming': {'session_id': session_id, 'chunk_id': chunk_id, 'is_final': is_final},
                 }
+            asr_audio_path, trim_info = _trim_wav_to_vad_speech(audio_path, vad_info)
+            if trim_info:
+                logger.info(
+                    'asr.vad_trim session=%s chunk=%s final=%s result=%s',
+                    session_id,
+                    chunk_id,
+                    is_final,
+                    trim_info,
+                )
 
         # 使用 asyncio.to_thread 防止阻塞主事件循环
         def _run_asr():
             try:
-                return ASR_MODEL.transcribe(audio=str(audio_path), language=None)
+                return ASR_MODEL.transcribe(audio=str(asr_audio_path), language=None)
             except TypeError:
-                return ASR_MODEL.transcribe(audio=str(audio_path))
+                return ASR_MODEL.transcribe(audio=str(asr_audio_path))
 
-        logger.info('asr.start path=%s bytes=%d filename=%s content_type=%s', audio_path, audio_path.stat().st_size, file.filename, file.content_type)
+        logger.info('asr.start path=%s bytes=%d filename=%s content_type=%s', asr_audio_path, asr_audio_path.stat().st_size, file.filename, file.content_type)
         t_asr = time.perf_counter()
         results = await asyncio.to_thread(_run_asr)
         asr_ms = (time.perf_counter() - t_asr) * 1000
@@ -558,7 +655,7 @@ async def transcribe(
         total_ms = (time.perf_counter() - t_total) * 1000
         logger.info(
             'asr.done path=%s asr_ms=%.2f total_ms=%.2f upload_bytes=%d text_len=%d text_preview=%s',
-            audio_path,
+            asr_audio_path,
             asr_ms,
             total_ms,
             len(audio_bytes),
@@ -572,6 +669,7 @@ async def transcribe(
             'audio_bytes': len(audio_bytes),
             'asr_ms': round(asr_ms, 2),
             'vad': vad_info,
+            'vad_trim': trim_info,
             'streaming': {'session_id': session_id, 'chunk_id': chunk_id, 'is_final': is_final},
         }
     except Exception as e:
@@ -637,6 +735,10 @@ class VoiceProfileSynthesisRequest(BaseModel):
     text: str
     voice_profile_id: str
     language: str = QWEN_TTS_DEFAULT_LANGUAGE
+
+
+def _tts_disabled_payload() -> dict[str, Any]:
+    return {'ok': False, 'error': 'tts_disabled', 'message': 'TTS is disabled by TTS_ENABLED=0'}
 
 
 def _ensure_qwen_tts_importable() -> None:
@@ -884,6 +986,8 @@ def _generate_custom_voice(req: TTSRequest, include_pcm: bool = False) -> dict[s
 @app.post("/tts/synthesize")
 async def synthesize_speech(req: TTSRequest):
     """Use Qwen3-TTS CustomVoice to synthesize a real wav file."""
+    if not TTS_ENABLED:
+        return _tts_disabled_payload()
     try:
         return await asyncio.to_thread(_generate_custom_voice, req)
     except Exception as e:
@@ -894,6 +998,8 @@ async def synthesize_speech(req: TTSRequest):
 @app.post("/tts/synthesize_pcm")
 async def synthesize_speech_pcm(req: TTSRequest):
     """Synthesize one short TTS segment and return raw PCM for WebSocket chunks."""
+    if not TTS_ENABLED:
+        return _tts_disabled_payload()
     try:
         return await asyncio.to_thread(_generate_custom_voice, req, True)
     except Exception as e:
@@ -1116,6 +1222,8 @@ async def prepare_voice_profile_endpoint(
     language: str = Form(QWEN_TTS_DEFAULT_LANGUAGE),
     x_vector_only_mode: bool = Form(False),
 ):
+    if not TTS_ENABLED:
+        return _tts_disabled_payload()
     clean_id = (voice_profile_id or '').strip()
     if not clean_id:
         clean_id = hashlib.sha256(f'{file.filename or ""}:{time.time():.6f}'.encode('utf-8')).hexdigest()[:16]
@@ -1145,6 +1253,8 @@ async def prepare_voice_profile_endpoint(
 @app.post("/tts/clone_pcm_profile")
 async def clone_speech_pcm_profile(req: VoiceProfileSynthesisRequest):
     """Voice-clone one segment from a prepared voice profile and return raw PCM."""
+    if not TTS_ENABLED:
+        return _tts_disabled_payload()
     try:
         return await asyncio.to_thread(_clone_voice_from_profile, req.voice_profile_id, req.text, req.language, True)
     except Exception as e:
@@ -1161,6 +1271,8 @@ async def clone_speech(
     x_vector_only_mode: bool = Form(False),
 ):
     """Use Qwen3-TTS Base to clone a voice from reference audio and synthesize text."""
+    if not TTS_ENABLED:
+        return _tts_disabled_payload()
     target_text = (text or '').strip()
     if not target_text:
         return {'ok': False, 'error': 'text_empty'}
@@ -1190,6 +1302,8 @@ async def clone_speech_pcm(
     x_vector_only_mode: bool = Form(False),
 ):
     """Voice-clone one short segment and return raw PCM for pseudo-streaming."""
+    if not TTS_ENABLED:
+        return _tts_disabled_payload()
     target_text = (text or '').strip()
     if not target_text:
         return {'ok': False, 'error': 'text_empty'}

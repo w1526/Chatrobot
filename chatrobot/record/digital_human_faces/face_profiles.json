@@ -21,9 +21,18 @@
       "uploaded_at": "2026-05-14T15:44:21.859000+08:00",
       "enabled": true,
       "image_url": "/api/digital-human/face/file/wangca_1778744661_96499c7f0c"
+    },
+    "wangca_1778850610_a822d93fde": {
+      "face_id": "wangca_1778850610_a822d93fde",
+      "session_id": "wangca",
+      "reference_image_path": "/app/digital_human_faces/wangca_1778850610_a822d93fde.jpg",
+      "filename": "OIP.jpg",
+      "content_type": "image/jpeg",
+      "size_bytes": 12996,
+      "uploaded_at": "2026-05-15T21:10:10.282690+08:00",
+      "enabled": true,
+      "image_url": "/api/digital-human/face/file/wangca_1778850610_a822d93fde"
     }
   },
-  "sessions": {
-    "wangca": "wangca_1778744661_96499c7f0c"
-  }
+  "sessions": {}
 }

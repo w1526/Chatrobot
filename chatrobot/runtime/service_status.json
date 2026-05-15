@@ -31,6 +31,8 @@
         "vad_rms_threshold": 350,
         "vad_min_speech_ms": 120,
         "vad_min_speech_ratio": 0.08,
+        "vad_trim_silence": true,
+        "vad_trim_padding_ms": 180,
         "model_dir": "/app/models/Qwen3-ASR-0.6B"
       },
       "sensevoice": {
@@ -38,7 +40,8 @@
         "error": null
       },
       "tts": {
-        "ok": true,
+        "enabled": false,
+        "ok": false,
         "mock": false,
         "lazy_loaded": true,
         "custom_voice_loaded": false,
@@ -51,7 +54,7 @@
         "custom_error": null,
         "base_error": null,
         "warmup": {
-          "enabled": true,
+          "enabled": false,
           "done": false,
           "error": "",
           "elapsed_ms": null
@@ -81,6 +84,8 @@
         "vad_rms_threshold": 350,
         "vad_min_speech_ms": 120,
         "vad_min_speech_ratio": 0.08,
+        "vad_trim_silence": true,
+        "vad_trim_padding_ms": 180,
         "model_dir": "/app/models/Qwen3-ASR-0.6B"
       },
       "sensevoice": {
@@ -88,7 +93,8 @@
         "error": null
       },
       "tts": {
-        "ok": true,
+        "enabled": false,
+        "ok": false,
         "mock": false,
         "lazy_loaded": true,
         "custom_voice_loaded": false,
@@ -101,7 +107,7 @@
         "custom_error": null,
         "base_error": null,
         "warmup": {
-          "enabled": true,
+          "enabled": false,
           "done": false,
           "error": "",
           "elapsed_ms": null
@@ -167,7 +173,7 @@
   },
   "clock": {
     "tz": "Asia/Shanghai",
-    "now": "本地 2026-05-14 15:36:10 (Asia/Shanghai)，UTC 2026-05-14 07:36:10"
+    "now": "本地 2026-05-15 20:57:54 (Asia/Shanghai)，UTC 2026-05-15 12:57:54"
   },
   "log_files": {
     "chat": "/app/logs/chat_api.log",
@@ -179,5 +185,5 @@
     "sensevoice_emotion": "/app/logs/sensevoice_emotion.log",
     "status": "/app/runtime/service_status.json"
   },
-  "timestamp": "2026-05-14T07:36:10.501926Z"
+  "timestamp": "2026-05-15T12:57:54.639688Z"
 }

@@ -98,6 +98,7 @@ TTS_MAX_CHARS = _int_env('CHATROBOT_TTS_MAX_CHARS', 90, 40, 220)
 TTS_SEGMENT_CHARS = _int_env('CHATROBOT_TTS_SEGMENT_CHARS', 42, 18, 90)
 TTS_MAX_SEGMENTS = _int_env('CHATROBOT_TTS_MAX_SEGMENTS', 2, 1, 5)
 TTS_CONTINUATION_HINT = os.getenv('CHATROBOT_TTS_CONTINUATION_HINT', '').strip()
+TTS_ENABLED = os.getenv('TTS_ENABLED', os.getenv('CHATROBOT_TTS_ENABLED', '1')).strip().lower() in ('1', 'true', 'yes', 'on', '开')
 
 
 def _clean_text_for_tts(text: str) -> str:
@@ -358,7 +359,12 @@ class ChatGraph:
             str(state.get('normalized_text') or state.get('user_text') or ''),
         ])
         state['emotion'] = infer_text_emotion(text, base)
-        source = 'text_lexicon' if state['emotion'] != base else 'sensevoice_preset'
+        if state['emotion'] != base:
+            source = 'text_lexicon'
+        elif preset in ('neutral', 'negative', 'positive', 'curious'):
+            source = 'sensevoice_preset'
+        else:
+            source = 'default_neutral'
         state['emotion_result'] = {'emotion': state['emotion'], 'source': source, 'preset': base}
         return state
 
@@ -613,7 +619,7 @@ class ChatGraph:
         """C: 方言归一化 + 口语修正，作为显式主链节点执行。"""
         text = state.get('user_text', '')
         state['raw_user_text'] = state.get('raw_user_text') or text
-        state['normalized_text'] = normalize_asr_text(text)
+        state['normalized_text'] = normalize_sichuan_text(normalize_asr_text(text))
         if state.get('normalized_text'):
             state['user_text'] = state['normalized_text']
         return state
@@ -801,6 +807,12 @@ class ChatGraph:
 
     def _tts_synthesize_node(self, state: ChatState) -> ChatState:
         """显式 TTS 节点：对长回复做播报文本裁剪和分句合成。"""
+        if not TTS_ENABLED:
+            state['tts_text'] = ''
+            state['tts_segments'] = []
+            state['tts_audio_urls'] = []
+            state['tts_audio_url'] = ''
+            return state
         segments = _split_tts_segments(state.get('response', '').strip())
         urls: List[str] = []
         voice_clone = state.get('tts_voice_clone') if state.get('tts_mode') == 'voice_clone' else None
@@ -1572,6 +1584,24 @@ class ChatGraph:
             s = merge_chat_state_timings(s, self._node_timed('response_generator', self._response_generator_node, s))
         s = merge_chat_state_timings(s, self._node_timed('write_memory', self._write_memory_node, s))
         t_tts = time.perf_counter()
+        if not TTS_ENABLED:
+            s['tts_text'] = ''
+            s['tts_segments'] = []
+            s['tts_audio_urls'] = []
+            s['tts_audio_url'] = ''
+            s = merge_chat_state_timings(s, {'node_timings': [{'node': 'tts_synthesize', 'elapsed_ms': round((time.perf_counter() - t_tts) * 1000, 2)}]})
+            s = merge_chat_state_timings(s, self._node_timed('voice_output', self._voice_output_node, s))
+            s = merge_chat_state_timings(s, self._node_timed('digital_human_http', self._digital_human_http_node, s))
+            pipeline_wall_ms = (time.perf_counter() - t_wall) * 1000
+            logger.info(
+                'stream chat done session=%s wall_ms=%.2f',
+                session_id,
+                pipeline_wall_ms,
+            )
+            yield self._stream_emit_done(
+                session_id, user_text, s, pipeline_wall_ms, trace_source, extra_node_timings_prefix
+            )
+            return
         tts_segments = _split_tts_segments(s.get('response', '').strip())
         tts_urls: List[str] = []
         voice_clone = s.get('tts_voice_clone') if s.get('tts_mode') == 'voice_clone' else None
