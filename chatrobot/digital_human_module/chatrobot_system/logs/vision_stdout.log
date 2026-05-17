@@ -45,3 +45,13 @@
 2026-05-15 13:05:36,786 [INFO] digital_human generate mode=flashhead_2d user=wangca text=哎呀，嬢嬢，你好啊！你现在觉得有点无聊是吧？咱们可以聊聊你年轻时候的故事，或者你喜欢的老电影，咋样？
 2026-05-15 13:06:44,622 [INFO] digital_human generate mode=flashhead_2d user=wangca text=你想查询哪个城市的天气？
 2026-05-15 13:06:57,989 [INFO] digital_human generate mode=flashhead_2d user=wangca text=嬢嬢，今天上海天气不错哦，白天最高27°C，晚上最低20°C，有点东南风，记得穿得轻薄些哈。有啥想聊的不？咱们继续聊哈。
+2026-05-16 05:38:58,398 [INFO] digital_human generate mode=flashhead_2d user=wangca text=今天上海天气多云，最高温度28°C，湿度较高，记得穿轻薄透气的衣服哦。
+2026-05-16 06:21:33,437 [INFO] digital_human generate mode=flashhead_2d user=wangca text=你好嘛，今天天气多云，最高温度28°C，出门记得穿轻薄点哈。有啥想说的？
+2026-05-16 06:22:36,265 [INFO] digital_human generate mode=flashhead_2d user=wangca text=你好嘛，最近天气多云，温度28°C左右，有啥新鲜事儿不？
+2026-05-16 06:37:33,581 [INFO] digital_human generate mode=flashhead_2d user=wangca text=嬢嬢，您好啊，今天天气不错哦。有啥想聊的不？
+2026-05-16 06:48:41,796 [INFO] digital_human generate mode=flashhead_2d user=wangca text=今天上海天气多云，气温在20°C到28°C之间，湿度56%，适合穿薄外套或夏装哦。有什么其他需要帮忙的不？
+2026-05-17 06:34:43,137 [INFO] digital_human generate mode=flashhead_2d user=wangca text=今天上海天气多云，白天最高温度28℃，早晚温度21℃，湿度较高，出门记得带件薄外套哦。
+2026-05-17 06:43:14,195 [INFO] digital_human generate mode=flashhead_2d user=wangca text=今天上海白天多云，温度28℃左右，晚上晴朗，温度21℃。空气有些潮湿，适合穿吸湿排汗的衣服去散步哦。注意防暑保湿，慢慢走，安全第一。
+2026-05-17 08:29:11,736 [INFO] digital_human generate mode=flashhead_2d user=wangca text=今天上海天气不错，气温大约21到28度，有点潮湿闷热，穿点透气的衣服去散步吧。
+2026-05-17 08:29:16,414 [INFO] generated new fontManager
+2026-05-17 08:46:56,192 [INFO] digital_human generate mode=flashhead_2d user=wangca text=今天上海天气晴朗，气温大约21到28度，有点潮湿闷热，出门记得穿轻薄透气的衣服哦。

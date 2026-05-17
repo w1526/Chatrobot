@@ -3,6 +3,7 @@ import asyncio
 import io
 import os
 import tempfile
+import time
 import unittest
 import wave
 from pathlib import Path
@@ -166,6 +167,7 @@ class VoiceProfileTest(unittest.TestCase):
 class TTSAudioEventStreamerTest(unittest.TestCase):
     def test_streamer_emits_ordered_audio_chunks(self):
         old = main._post_tts_segment_pcm
+        old_realtime = main.TTS_REALTIME_STREAM_ENABLED
         pcm = b"\x01\x00" * 4096
 
         def fake_tts(text, emotion, voice_profile):
@@ -180,6 +182,7 @@ class TTSAudioEventStreamerTest(unittest.TestCase):
 
         try:
             main._post_tts_segment_pcm = fake_tts
+            main.TTS_REALTIME_STREAM_ENABLED = False
             streamer = main.TTSAudioEventStreamer("unit-session", "neutral", None)
             streamer.push_final_text("这是很完整的第一句话。这里也是完整的第二句话。")
             events = list(streamer.iter_until_done())
@@ -191,6 +194,77 @@ class TTSAudioEventStreamerTest(unittest.TestCase):
             self.assertEqual(streamer.audio_urls, ["/audio/fake.wav", "/audio/fake.wav"])
         finally:
             main._post_tts_segment_pcm = old
+            main.TTS_REALTIME_STREAM_ENABLED = old_realtime
+
+    def test_parallel_tts_keeps_audio_events_ordered(self):
+        old_tts = main._post_tts_segment_pcm
+        old_parallel = main.TTS_PARALLEL_SEGMENTS
+        old_realtime = main.TTS_REALTIME_STREAM_ENABLED
+        pcm = b"\x02\x00" * 512
+        calls = []
+
+        def fake_tts(text, emotion, voice_profile):
+            calls.append(text)
+            if "第一段" in text:
+                time.sleep(0.12)
+            else:
+                time.sleep(0.01)
+            return {
+                "ok": True,
+                "sample_rate": 24000,
+                "channels": 1,
+                "format": "pcm_s16le",
+                "pcm_b64": base64.b64encode(pcm).decode("ascii"),
+                "audio_url": f"/audio/{text}.wav",
+            }
+
+        try:
+            main._post_tts_segment_pcm = fake_tts
+            main.TTS_PARALLEL_SEGMENTS = 2
+            main.TTS_REALTIME_STREAM_ENABLED = False
+            streamer = main.TTSAudioEventStreamer("unit-session", "neutral", None)
+            streamer._enqueue_segment("第一段。")
+            streamer._enqueue_segment("第二段。")
+            streamer.segment_queue.put(None)
+            events = list(streamer.iter_until_done())
+            starts = [event["segment_id"] for event in events if event["type"] == "tts_segment_start"]
+            self.assertEqual(starts, [0, 1])
+            self.assertEqual(streamer.audio_urls, ["/audio/第一段。.wav", "/audio/第二段。.wav"])
+            self.assertEqual(set(calls), {"第一段。", "第二段。"})
+        finally:
+            main._post_tts_segment_pcm = old_tts
+            main.TTS_PARALLEL_SEGMENTS = old_parallel
+            main.TTS_REALTIME_STREAM_ENABLED = old_realtime
+
+    def test_realtime_tts_forwards_audio_chunk_immediately(self):
+        old_stream = main._iter_tts_segment_stream_events
+        old_realtime = main.TTS_REALTIME_STREAM_ENABLED
+        pcm = b"\x03\x00" * 256
+
+        def fake_stream(text, emotion, voice_profile):
+            yield {"type": "audio_meta", "sample_rate": 24000, "channels": 1, "format": "pcm_s16le"}
+            yield {
+                "type": "audio_chunk",
+                "pcm_b64": base64.b64encode(pcm).decode("ascii"),
+                "byte_length": len(pcm),
+                "sample_rate": 24000,
+            }
+            yield {"type": "tts_segment_end", "audio_url": "/audio/realtime.wav", "pcm_bytes": len(pcm), "sample_rate": 24000}
+
+        try:
+            main._iter_tts_segment_stream_events = fake_stream
+            main.TTS_REALTIME_STREAM_ENABLED = True
+            streamer = main.TTSAudioEventStreamer("unit-session", "neutral", None)
+            streamer._enqueue_segment("第一段。")
+            streamer.segment_queue.put(None)
+            events = list(streamer.iter_until_done())
+            types = [event["type"] for event in events]
+            self.assertIn("audio_chunk", types)
+            self.assertEqual(streamer.audio_urls, ["/audio/realtime.wav"])
+            self.assertTrue(streamer.snapshot_metrics()["true_model_streaming"])
+        finally:
+            main._iter_tts_segment_stream_events = old_stream
+            main.TTS_REALTIME_STREAM_ENABLED = old_realtime
 
 
 if __name__ == "__main__":

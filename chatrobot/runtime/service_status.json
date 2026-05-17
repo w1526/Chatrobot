@@ -40,21 +40,30 @@
         "error": null
       },
       "tts": {
-        "enabled": false,
-        "ok": false,
+        "enabled": true,
+        "ok": true,
+        "provider": "dashscope",
         "mock": false,
-        "lazy_loaded": true,
-        "custom_voice_loaded": false,
-        "base_clone_loaded": false,
-        "custom_voice_model_dir": "/app/models/Qwen3-TTS-12Hz-0.6B-CustomVoice",
-        "base_model_dir": "/app/models/Qwen3-TTS-12Hz-0.6B-Base",
-        "code_dir": "/app/models/Qwen3-TTS-src",
+        "lazy_loaded": false,
+        "api_key_configured": true,
+        "default_voice": "Cherry",
+        "default_language": "Chinese",
+        "model": "qwen3-tts-instruct-flash",
+        "realtime_model": "qwen3-tts-instruct-flash-realtime",
+        "realtime_url": "wss://dashscope.aliyuncs.com/api-ws/v1/realtime",
+        "realtime_sdk_ok": true,
+        "realtime_sdk_error": null,
+        "realtime_first_audio_timeout_sec": 6,
+        "realtime_idle_timeout_sec": 60,
+        "clone_model": "qwen3-tts-vc-2026-01-22",
+        "generation_url": "https://dashscope.aliyuncs.com/api/v1/services/aigc/multimodal-generation/generation",
+        "customization_url": "https://dashscope.aliyuncs.com/api/v1/services/audio/tts/customization",
         "output_dir": "/app/tts_audio",
-        "device": "auto",
-        "custom_error": null,
-        "base_error": null,
+        "voice_profile_cache_enabled": true,
+        "voice_profile_cache_items": 0,
+        "voice_profile_cache_evictions": 0,
         "warmup": {
-          "enabled": false,
+          "enabled": true,
           "done": false,
           "error": "",
           "elapsed_ms": null
@@ -93,21 +102,30 @@
         "error": null
       },
       "tts": {
-        "enabled": false,
-        "ok": false,
+        "enabled": true,
+        "ok": true,
+        "provider": "dashscope",
         "mock": false,
-        "lazy_loaded": true,
-        "custom_voice_loaded": false,
-        "base_clone_loaded": false,
-        "custom_voice_model_dir": "/app/models/Qwen3-TTS-12Hz-0.6B-CustomVoice",
-        "base_model_dir": "/app/models/Qwen3-TTS-12Hz-0.6B-Base",
-        "code_dir": "/app/models/Qwen3-TTS-src",
+        "lazy_loaded": false,
+        "api_key_configured": true,
+        "default_voice": "Cherry",
+        "default_language": "Chinese",
+        "model": "qwen3-tts-instruct-flash",
+        "realtime_model": "qwen3-tts-instruct-flash-realtime",
+        "realtime_url": "wss://dashscope.aliyuncs.com/api-ws/v1/realtime",
+        "realtime_sdk_ok": true,
+        "realtime_sdk_error": null,
+        "realtime_first_audio_timeout_sec": 6,
+        "realtime_idle_timeout_sec": 60,
+        "clone_model": "qwen3-tts-vc-2026-01-22",
+        "generation_url": "https://dashscope.aliyuncs.com/api/v1/services/aigc/multimodal-generation/generation",
+        "customization_url": "https://dashscope.aliyuncs.com/api/v1/services/audio/tts/customization",
         "output_dir": "/app/tts_audio",
-        "device": "auto",
-        "custom_error": null,
-        "base_error": null,
+        "voice_profile_cache_enabled": true,
+        "voice_profile_cache_items": 0,
+        "voice_profile_cache_evictions": 0,
         "warmup": {
-          "enabled": false,
+          "enabled": true,
           "done": false,
           "error": "",
           "elapsed_ms": null
@@ -173,7 +191,7 @@
   },
   "clock": {
     "tz": "Asia/Shanghai",
-    "now": "本地 2026-05-15 20:57:54 (Asia/Shanghai)，UTC 2026-05-15 12:57:54"
+    "now": "本地 2026-05-17 16:45:42 (Asia/Shanghai)，UTC 2026-05-17 08:45:42"
   },
   "log_files": {
     "chat": "/app/logs/chat_api.log",
@@ -185,5 +203,5 @@
     "sensevoice_emotion": "/app/logs/sensevoice_emotion.log",
     "status": "/app/runtime/service_status.json"
   },
-  "timestamp": "2026-05-15T12:57:54.639688Z"
+  "timestamp": "2026-05-17T08:45:42.041823Z"
 }

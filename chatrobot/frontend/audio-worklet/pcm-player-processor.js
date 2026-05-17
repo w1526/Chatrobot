@@ -6,6 +6,10 @@ class PCMPlayerProcessor extends AudioWorkletProcessor {
     this.underrunCount = 0;
     this.hadAudio = false;
     this.framesSinceStats = 0;
+    this.framesSinceLevel = 0;
+    this.levelSumSquares = 0;
+    this.levelSamples = 0;
+    this.wasPlaying = false;
     this.port.onmessage = (event) => {
       const data = event.data || {};
       if (data.type === 'reset') {
@@ -14,6 +18,10 @@ class PCMPlayerProcessor extends AudioWorkletProcessor {
         this.underrunCount = 0;
         this.hadAudio = false;
         this.framesSinceStats = 0;
+        this.framesSinceLevel = 0;
+        this.levelSumSquares = 0;
+        this.levelSamples = 0;
+        this.wasPlaying = false;
         return;
       }
       if (data.type !== 'pcm' || !data.buffer) {
@@ -34,6 +42,7 @@ class PCMPlayerProcessor extends AudioWorkletProcessor {
     const left = output[0];
     const right = output[1] || left;
     const emptyAtStart = this.queue.length === 0;
+    let producedAudio = false;
 
     for (let i = 0; i < left.length; i += 1) {
       let sample = 0;
@@ -42,6 +51,7 @@ class PCMPlayerProcessor extends AudioWorkletProcessor {
         if (this.offset < head.length) {
           sample = head[this.offset];
           this.offset += 1;
+          producedAudio = true;
           break;
         }
         this.queue.shift();
@@ -51,11 +61,31 @@ class PCMPlayerProcessor extends AudioWorkletProcessor {
       if (right !== left) {
         right[i] = sample;
       }
+      this.levelSumSquares += sample * sample;
+      this.levelSamples += 1;
     }
     if (this.hadAudio && emptyAtStart && this.queue.length === 0) {
       this.underrunCount += 1;
     }
     this.framesSinceStats += left.length;
+    this.framesSinceLevel += left.length;
+    if (this.framesSinceLevel >= sampleRate / 24) {
+      const rms = this.levelSamples ? Math.sqrt(this.levelSumSquares / this.levelSamples) : 0;
+      const playing = producedAudio || this.queue.length > 0;
+      this.port.postMessage({
+        type: 'level',
+        rms,
+        playing,
+        queued_buffers: this.queue.length,
+      });
+      if (this.wasPlaying && !playing) {
+        this.port.postMessage({ type: 'ended' });
+      }
+      this.wasPlaying = playing;
+      this.framesSinceLevel = 0;
+      this.levelSumSquares = 0;
+      this.levelSamples = 0;
+    }
     if (this.framesSinceStats >= sampleRate) {
       this.framesSinceStats = 0;
       this.port.postMessage({

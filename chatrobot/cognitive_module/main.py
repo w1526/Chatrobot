@@ -118,17 +118,20 @@ SPEECH_SERVICE_URL = os.getenv('SPEECH_SERVICE_URL', ASR_URL).strip().rstrip('/'
 VISION_SERVICE_URL = os.getenv('VISION_SERVICE_URL', 'http://vision_service:8003').strip().rstrip('/')
 TTS_SAMPLE_RATE = max(8000, int(os.getenv('TTS_SAMPLE_RATE', '24000')))
 TTS_STREAM_CHUNK_SIZE = max(1024, int(os.getenv('TTS_STREAM_CHUNK_SIZE', '8192')))
-TTS_SEGMENT_MIN_CHARS = max(1, int(os.getenv('TTS_SEGMENT_MIN_CHARS', '8')))
-TTS_SEGMENT_MAX_CHARS = max(12, int(os.getenv('TTS_SEGMENT_MAX_CHARS', '80')))
+TTS_SEGMENT_MIN_CHARS = max(1, int(os.getenv('TTS_SEGMENT_MIN_CHARS', '12')))
+TTS_SEGMENT_MAX_CHARS = max(12, int(os.getenv('TTS_SEGMENT_MAX_CHARS', '120')))
 TTS_ENABLED = os.getenv('TTS_ENABLED', os.getenv('CHATROBOT_TTS_ENABLED', '1')).strip().lower() in ('1', 'true', 'yes', 'on', '开')
 TTS_STREAM_ENABLED = TTS_ENABLED and os.getenv('TTS_STREAM_ENABLED', '1').strip().lower() in ('1', 'true', 'yes', 'on', '开')
+TTS_REALTIME_STREAM_ENABLED = TTS_STREAM_ENABLED and os.getenv('TTS_REALTIME_STREAM_ENABLED', '1').strip().lower() in ('1', 'true', 'yes', 'on', '开')
 ENABLE_TTS_CACHE = os.getenv('ENABLE_TTS_CACHE', '1').strip().lower() in ('1', 'true', 'yes', 'on')
 TTS_CACHE_MAX_ITEMS = max(8, min(1024, int(os.getenv('TTS_CACHE_MAX_ITEMS', '128'))))
-TTS_SPEAK_SUMMARY_ONLY = os.getenv('TTS_SPEAK_SUMMARY_ONLY', '1').strip().lower() in ('1', 'true', 'yes', 'on')
-TTS_SPEAK_MAX_CHARS = max(40, min(260, int(os.getenv('TTS_SPEAK_MAX_CHARS', '100'))))
+TTS_SPEAK_SUMMARY_ONLY = os.getenv('TTS_SPEAK_SUMMARY_ONLY', '0').strip().lower() in ('1', 'true', 'yes', 'on')
+TTS_SPEAK_MAX_CHARS = max(80, min(1200, int(os.getenv('TTS_SPEAK_MAX_CHARS', '1000'))))
 ENABLE_TTS_QUICK_ACK = TTS_ENABLED and os.getenv('ENABLE_TTS_QUICK_ACK', '1').strip().lower() in ('1', 'true', 'yes', 'on', '开')
 TTS_QUICK_ACK_USE_CACHE = os.getenv('TTS_QUICK_ACK_USE_CACHE', '1').strip().lower() in ('1', 'true', 'yes', 'on')
 TTS_QUICK_ACK_MAX_CHARS = max(4, min(20, int(os.getenv('TTS_QUICK_ACK_MAX_CHARS', '20'))))
+TTS_QUICK_ACK_EMOTION = (os.getenv('TTS_QUICK_ACK_EMOTION', 'neutral').strip() or 'neutral')
+TTS_PARALLEL_SEGMENTS = max(1, min(8, int(os.getenv('TTS_PARALLEL_SEGMENTS', '3'))))
 VOICE_CLONE_ENABLED = TTS_ENABLED and os.getenv('VOICE_CLONE_ENABLED', '1').strip().lower() in ('1', 'true', 'yes', 'on', '开')
 ENABLE_VOICE_PROFILE_CACHE = os.getenv('ENABLE_VOICE_PROFILE_CACHE', '1').strip().lower() in ('1', 'true', 'yes', 'on')
 VOICE_PROFILE_CACHE_MAX_ITEMS = max(1, min(128, int(os.getenv('VOICE_PROFILE_CACHE_MAX_ITEMS', '32'))))
@@ -2562,22 +2565,24 @@ _TIMING_TO_FLOWCHART: Dict[str, str] = {
     'clarify': 'clarification 追问澄清',
     'memory_retriever': 'memory_retriever 记忆检索',
     'memory_writer': '写入记忆',
+    'write_memory': '写入记忆',
     'memory_cleanup': '无用记忆清理',
     'respond.compose_memory': 'memory_retriever 记忆检索',
     'respond.preference_lookup': 'memory_retriever 记忆检索',
     'respond.parallel_prefetch': 'memory_retriever 记忆检索',
     'units': 'Units 异常检测',
+    'sensor_units': '边缘传感器 心率/呼吸/体温',
     'mcp_content': 'MCP内容服务',
     'respond.tavily': 'MCP内容服务',
-    'action': 'action_excutor 执行动作',
+    'action': 'action_executor 执行动作',
+    'action_result': 'action result',
     'llm_decision_hub': 'llm决策中枢',
     'respond.llm': 'llm决策中枢',
-    'respond.llm_first_token': 'LLM首token',
-    'text_queue.first_sentence_emit': 'TTS首句入队',
-    'text_queue.done': 'TTS文本队列完成',
-    'tts.first_audio': 'TTS首段音频生成',
+    'user.first_audio_output': '用户体感首音频输出',
     'tts_synthesize': 'TTS语音合成',
-    'audio_push': '音频chunk推送',
+    'voice_output': '语音输出',
+    'digital_human_http': '数字人HTTP服务',
+    'digital_human_output': '数字人形象输出',
     'high_risk_intervention': '高风险干预',
     'response_generator': '回复生成',
     'respond.persist': '写入记忆',
@@ -2585,7 +2590,38 @@ _TIMING_TO_FLOWCHART: Dict[str, str] = {
 }
 
 # 聚合时跳过：与 asr.transcribe + asr.sensevoice_emotion 重复统计墙钟，避免占比失真
-_TIMING_AGGREGATE_SKIP = frozenset({'asr.parallel_asr_emotion'})
+_FLOWCHART_NODE_ORDER: List[str] = [
+    '用户语音输入 四川方言',
+    'ASR 语音转文本',
+    '方言归一化 + 口语修正',
+    '意图分类 + 槽位提取（小规模LLM）',
+    'clarification 追问澄清',
+    'memory_retriever 记忆检索',
+    'action_executor 执行动作',
+    'action result',
+    'MCP内容服务',
+    '边缘传感器 心率/呼吸/体温',
+    '情绪识别',
+    'Units 异常检测',
+    'llm决策中枢',
+    '回复生成',
+    '高风险干预',
+    'TTS语音合成',
+    '写入记忆',
+    '数字人HTTP服务',
+    '语音输出',
+    '数字人形象输出',
+]
+_EXTRA_TIMING_NODE_ORDER: List[str] = ['用户体感首音频输出']
+_KNOWN_TIMING_LABELS = frozenset(_FLOWCHART_NODE_ORDER + _EXTRA_TIMING_NODE_ORDER)
+_TIMING_AGGREGATE_SKIP = frozenset({
+    'asr.parallel_asr_emotion',
+    'respond.llm_first_token',
+    'text_queue.first_sentence_emit',
+    'text_queue.done',
+    'tts.first_audio',
+    'audio_push',
+})
 
 
 def aggregate_timings_for_flowchart(timings: List[Dict[str, Any]]) -> List[Dict[str, Any]]:
@@ -2596,8 +2632,14 @@ def aggregate_timings_for_flowchart(timings: List[Dict[str, Any]]) -> List[Dict[
         if internal in _TIMING_AGGREGATE_SKIP:
             continue
         label = _TIMING_TO_FLOWCHART.get(internal, internal)
+        if label not in _KNOWN_TIMING_LABELS:
+            continue
         buckets[label] = buckets.get(label, 0.0) + float(t.get('elapsed_ms', 0) or 0)
-    return [{'node': k, 'elapsed_ms': round(v, 2)} for k, v in buckets.items()]
+    ordered: List[Dict[str, Any]] = []
+    for label in _FLOWCHART_NODE_ORDER + _EXTRA_TIMING_NODE_ORDER:
+        if label in buckets:
+            ordered.append({'node': label, 'elapsed_ms': round(buckets[label], 2)})
+    return ordered
 
 
 FLOW_NODE_SERVICES: List[Dict[str, Any]] = [
@@ -2733,35 +2775,21 @@ FLOW_NODE_SERVICES: List[Dict[str, Any]] = [
 
 
 def build_timing_markdown(timings: List[Dict[str, Any]], pipeline_wall_ms: float) -> str:
-    """按 Langgraph流程图.png 节点名聚合后，按耗时从高到低生成对比表；占比以本轮 wall clock 为分母。"""
+    """按 Langgraph流程图.png 节点顺序输出耗时；最后追加用户体感首音频输出。"""
     flow_rows = aggregate_timings_for_flowchart(timings)
     if not flow_rows:
         return (
-            '| 流程图节点 | 耗时(ms) | 占 wall 比 |\n|-------------|----------|------------|\n'
+            '| 序号 | 流程图节点 | 耗时(ms) |\n|------|------------|----------:|\n'
             '| （无） | — | — |\n'
-            '\n*注：节点名称与 `Langgraph流程图.png` 框内文字一致；本轮无计时数据。*\n'
         )
-    denom = pipeline_wall_ms if pipeline_wall_ms > 0 else sum(t.get('elapsed_ms', 0) for t in flow_rows)
-    rows = sorted(flow_rows, key=lambda x: -float(x.get('elapsed_ms', 0)))
-    sum_flow = sum(float(t.get('elapsed_ms', 0)) for t in flow_rows)
     lines = [
-        '| 排名 | 流程图节点（Langgraph流程图.png） | 耗时(ms) | 占 wall 比 |',
-        '|------|-----------------------------------|----------|------------|',
+        '| 序号 | 流程图节点 | 耗时(ms) |',
+        '|------|------------|----------:|',
     ]
-    for i, r in enumerate(rows, 1):
+    for i, r in enumerate(flow_rows, 1):
         ms = float(r.get('elapsed_ms', 0))
-        pct = (ms / denom * 100) if denom else 0.0
         name = str(r.get('node', '')).replace('|', '\\|')
-        lines.append(f'| {i} | {name} | {ms:.2f} | {pct:.1f}% |')
-    lines.append(f'| — | **计时项合计（流程图聚合）** | **{sum_flow:.2f}** | — |')
-    lines.append(f'| — | **流水线 wall** | **{pipeline_wall_ms:.2f}** | 100% |')
-    lines.append('')
-    lines.append(
-        '*说明：表内「流程图节点」列与 `docker_agent/chatrobot_system/Langgraph流程图.png` 中框名一致；'
-        '同一框可能合并多条内部计时（如记忆检索含 Mem0 与并行预取）。'
-        '「ASR与情绪并行(墙钟)」已从聚合中排除，避免与「ASR 语音转文本」「情绪识别」重复计 wall。'
-        '尚未接线的节点（如 action result、边缘传感器、TTS语音合成、数字人HTTP服务、语音输出、数字人形象输出）无耗时则不出现。*'
-    )
+        lines.append(f'| {i} | {name} | {ms:.2f} |')
     return '\n'.join(lines)
 
 
@@ -3237,31 +3265,31 @@ def _safe_tts_cache_debug(key: str) -> str:
 
 
 def get_tts_speak_policy(intent: str, risk_level: str = 'low', content_type: str = '') -> Dict[str, Any]:
-    """Return voice-summary policy. Screen text remains complete."""
+    """Return optional voice-summary policy. By default TTS speaks the full LLM response."""
     intent = canonicalize_intent(intent or 'chat')
     risk = str(risk_level or 'low').lower()
     ctype = str(content_type or '').strip().lower()
     if risk in {'high', 'critical', 'emergency'} or intent == 'health_emergency':
-        return {'name': 'high_risk', 'max_chars': 90, 'min_chars': 60, 'protect_safety': True}
+        return {'name': 'high_risk', 'max_chars': 220, 'min_chars': 80, 'protect_safety': True}
     if intent in {'health_consult', 'health_state_share'}:
-        return {'name': 'health', 'max_chars': 65, 'min_chars': 35, 'protect_safety': False}
+        return {'name': 'health', 'max_chars': 220, 'min_chars': 80, 'protect_safety': False}
     if intent == 'weather_query':
-        return {'name': 'weather', 'max_chars': 45, 'min_chars': 25, 'protect_safety': False}
+        return {'name': 'weather', 'max_chars': 140, 'min_chars': 50, 'protect_safety': False}
     if intent == 'reminder_create':
-        return {'name': 'reminder', 'max_chars': 40, 'min_chars': 20, 'protect_safety': False}
+        return {'name': 'reminder', 'max_chars': 100, 'min_chars': 30, 'protect_safety': False}
     if intent == 'content_request':
         if ctype == 'story':
-            return {'name': 'story', 'max_chars': 220, 'min_chars': 120, 'protect_safety': False}
+            return {'name': 'story', 'max_chars': 800, 'min_chars': 300, 'protect_safety': False}
         if ctype == 'news':
-            return {'name': 'news', 'max_chars': 80, 'min_chars': 50, 'protect_safety': False}
+            return {'name': 'news', 'max_chars': 320, 'min_chars': 120, 'protect_safety': False}
         if ctype == 'music':
-            return {'name': 'music', 'max_chars': 40, 'min_chars': 20, 'protect_safety': False}
-        return {'name': 'content', 'max_chars': 50, 'min_chars': 30, 'protect_safety': False}
+            return {'name': 'music', 'max_chars': 100, 'min_chars': 30, 'protect_safety': False}
+        return {'name': 'content', 'max_chars': 260, 'min_chars': 80, 'protect_safety': False}
     if intent in {'memory_update', 'memory_candidate', 'preference_share', 'self_disclosure'}:
-        return {'name': 'memory', 'max_chars': 40, 'min_chars': 20, 'protect_safety': False}
+        return {'name': 'memory', 'max_chars': 120, 'min_chars': 30, 'protect_safety': False}
     if intent == 'chat':
-        return {'name': 'chat', 'max_chars': 45, 'min_chars': 20, 'protect_safety': False}
-    return {'name': 'fallback', 'max_chars': 50, 'min_chars': 30, 'protect_safety': False}
+        return {'name': 'chat', 'max_chars': 160, 'min_chars': 40, 'protect_safety': False}
+    return {'name': 'fallback', 'max_chars': 180, 'min_chars': 50, 'protect_safety': False}
 
 
 def get_response_length_instruction(intent: str, slots: Optional[Dict[str, Any]] = None, user_text: str = '') -> str:
@@ -3269,6 +3297,7 @@ def get_response_length_instruction(intent: str, slots: Optional[Dict[str, Any]]
     slots = slots or {}
     content_type = str(slots.get('content_type') or '').strip().lower()
     raw = str(user_text or '')
+    intent = canonicalize_intent(intent or 'chat')
     if intent == 'content_request' and content_type == 'story':
         return (
             '回复长度控制：这是讲故事请求，请讲一个完整、轻松、适合老人听的小故事，'
@@ -3277,11 +3306,27 @@ def get_response_length_instruction(intent: str, slots: Optional[Dict[str, Any]]
         )
     if intent == 'content_request' and content_type == 'joke':
         return '回复长度控制：这是笑话/段子请求，可以用 120-220 个中文字符讲完整，结尾轻松，不要解释太多。'
+    if intent == 'content_request' and content_type == 'news':
+        return '回复长度控制：这是资讯/新闻类请求，用 180-260 个中文字符概括重点，分 3-5 句，适合语音播报。'
+    if intent == 'content_request' and content_type == 'music':
+        return '回复长度控制：这是音乐/播放类请求，用 1-2 句确认要播放或推荐的内容，约 40-80 个中文字符。'
     if '故事' in raw or '讲个' in raw or '摆个' in raw:
         return (
             '回复长度控制：用户想听故事，请讲一个完整小故事，约 300-500 个中文字符；'
             '保持句子短、节奏慢，适合语音播报。'
         )
+    if intent == 'weather_query':
+        return '回复长度控制：这是天气查询，用 2-3 句回答，约 70-120 个中文字符；先说结论，再给温度、降雨或出行提醒。'
+    if intent in {'greeting', 'chat'} and any(k in raw for k in ('你好', '早上好', '晚上好', '打个招呼', '打招呼')):
+        return '回复长度控制：这是寒暄/打招呼，用 1-2 句自然回应，约 30-70 个中文字符。'
+    if intent in {'reminder_create', 'reminder_query', 'reminder_cancel'}:
+        return '回复长度控制：这是提醒事项请求，用 1-2 句确认结果或追问缺失信息，约 40-90 个中文字符。'
+    if intent in {'memory_update', 'memory_candidate', 'preference_share', 'self_disclosure'}:
+        return '回复长度控制：这是记忆/偏好类表达，用 1-2 句确认你已理解或记住，约 30-70 个中文字符。'
+    if intent in {'health_consult', 'health_state_share'}:
+        return '回复长度控制：这是健康咨询，用 3-5 句给温和建议，约 120-200 个中文字符；有风险时明确建议联系家属或医生。'
+    if intent == 'health_emergency':
+        return '回复长度控制：这是高风险健康场景，用 2-4 句直接说明安全动作，约 80-160 个中文字符；优先联系家属、护理中心或急救。'
     return (
         f"回复长度控制：默认用 {LLM_RESPONSE_MAX_SENTENCES} 句以内、约 {LLM_RESPONSE_MAX_CHARS} 个中文字符以内；"
         '语音播报优先，避免长篇解释。除非用户明确要求详细步骤、长故事、故事或完整清单，否则不要展开。'
@@ -3447,6 +3492,46 @@ def _post_tts_segment_pcm(
     return data
 
 
+def _iter_tts_segment_stream_events(
+    text: str,
+    emotion: str,
+    voice_profile: Optional[Dict[str, Any]],
+) -> Iterator[Dict[str, Any]]:
+    """Stream one TTS segment from speech_service realtime endpoint."""
+    clean = (text or '').strip()
+    if not clean:
+        yield {'type': 'tts_error', 'error': 'text_empty'}
+        return
+    if voice_profile:
+        yield {'type': 'tts_error', 'error': 'realtime_voice_clone_not_supported'}
+        return
+    timeout = max(10, int(os.getenv('CHATROBOT_TTS_SEGMENT_TIMEOUT_SEC', '180')))
+    resp = requests.post(
+        f'{SPEECH_SERVICE_URL}/tts/synthesize_stream',
+        json={'text': clean, 'speaker': 'default', 'emotion': emotion or 'neutral'},
+        stream=True,
+        timeout=(10, timeout),
+    )
+    if resp.status_code != 200:
+        detail = ''
+        try:
+            detail = str(resp.json().get('detail') or resp.json().get('error') or '')
+        except Exception:
+            detail = resp.text[:500]
+        yield {'type': 'tts_error', 'error': detail or f'http_{resp.status_code}'}
+        return
+    for line in resp.iter_lines(decode_unicode=True):
+        if not line:
+            continue
+        try:
+            event = json.loads(str(line))
+        except Exception as exc:
+            yield {'type': 'tts_error', 'error': f'invalid_tts_stream_event: {exc}'}
+            return
+        if isinstance(event, dict):
+            yield event
+
+
 def _ensure_voice_profile_prepared(voice_profile: Dict[str, Any], timeout: int) -> Dict[str, Any]:
     if not ENABLE_VOICE_PROFILE_CACHE:
         return {'ok': False, 'cache_hit': False, 'error': 'voice_profile_cache_disabled'}
@@ -3577,8 +3662,10 @@ class TTSAudioEventStreamer:
         self.metrics_lock = threading.Lock()
         self.metrics: Dict[str, Any] = {
             'streaming_mode': 'sentence_pseudo_streaming',
-            'true_model_streaming': False,
+            'true_model_streaming': TTS_REALTIME_STREAM_ENABLED and not bool(self.voice_profile),
             'tts_enabled': TTS_ENABLED,
+            'tts_realtime_stream_enabled': TTS_REALTIME_STREAM_ENABLED,
+            'tts_parallel_segments': TTS_PARALLEL_SEGMENTS,
             'tts_cache_enabled': ENABLE_TTS_CACHE,
             'tts_speak_summary_only': TTS_SPEAK_SUMMARY_ONLY,
             'tts_speak_max_chars': TTS_SPEAK_MAX_CHARS,
@@ -3599,6 +3686,7 @@ class TTSAudioEventStreamer:
             'tts_first_request_ms': None,
             'tts_first_audio_ms': None,
             'tts_total_ms': 0.0,
+            'tts_wall_ms': 0.0,
             'tts_segment_count': 0,
             'each_tts_segment_ms': [],
             'max_tts_segment_ms': 0.0,
@@ -3613,6 +3701,7 @@ class TTSAudioEventStreamer:
             'tts_cache_key_debug': [],
             'quick_ack_enabled': ENABLE_TTS_QUICK_ACK,
             'quick_ack_text': '',
+            'quick_ack_emotion': TTS_QUICK_ACK_EMOTION,
             'quick_ack_cache_hit': False,
             'quick_ack_first_audio_ms': None,
             'quick_ack_done_ms': None,
@@ -3689,6 +3778,135 @@ class TTSAudioEventStreamer:
                     self.metrics['quick_ack_first_audio_ms'] = self._elapsed_ms()
                 self.metrics['quick_ack_done_ms'] = self._elapsed_ms()
 
+    def _synthesize_segment_payload(self, segment_id: int, text: str) -> Dict[str, Any]:
+        meta = self.segment_meta.get(segment_id, {})
+        emotion = TTS_QUICK_ACK_EMOTION if meta.get('quick_ack') else self.emotion
+        t0 = time.perf_counter()
+        try:
+            payload = _post_tts_segment_pcm(
+                text,
+                emotion,
+                self.voice_profile,
+                cache_enabled=(TTS_QUICK_ACK_USE_CACHE if meta.get('quick_ack') else True),
+            )
+        except TypeError:
+            # Keep older tests and monkeypatched call sites compatible.
+            payload = _post_tts_segment_pcm(text, emotion, self.voice_profile)
+        elapsed_ms = (time.perf_counter() - t0) * 1000
+        payload['_segment_id'] = segment_id
+        payload['_elapsed_ms'] = round(elapsed_ms, 2)
+        return payload
+
+    def _emit_synthesized_segment(self, segment_id: int, text: str, payload: Dict[str, Any]) -> None:
+        elapsed_ms = float(payload.get('_elapsed_ms') or 0.0)
+        if not payload.get('ok'):
+            self.event_queue.put({
+                'type': 'tts_error',
+                'segment_id': segment_id,
+                'text': text,
+                'error': payload.get('error') or 'tts_failed',
+                'elapsed_ms': round(elapsed_ms, 2),
+            })
+            return
+        self._set_metric_once('tts_first_audio_ms', self._elapsed_ms())
+        self._record_segment_timing(elapsed_ms, payload)
+        audio_url = str(payload.get('audio_url') or '')
+        if audio_url:
+            self.audio_urls.append(audio_url)
+        for evt in _audio_events_from_tts_payload(segment_id, text, payload, self.voice_profile):
+            if evt.get('type') == 'audio_chunk':
+                self._record_audio_chunk(int(evt.get('byte_length') or 0))
+            evt['elapsed_from_tts_start_ms'] = self._elapsed_ms()
+            evt.setdefault('elapsed_ms', round(elapsed_ms, 2))
+            self.event_queue.put(evt)
+
+    def _run_realtime_serial(self) -> None:
+        while True:
+            item = self.segment_queue.get()
+            try:
+                if item is None:
+                    self._update_metric('audio_push_done_ms', self._elapsed_ms())
+                    first_request_ms = self.metrics.get('tts_first_request_ms')
+                    if first_request_ms is not None:
+                        self._update_metric('tts_wall_ms', round(self._elapsed_ms() - float(first_request_ms), 2))
+                    return
+                segment_id, text = item
+                meta = self.segment_meta.get(segment_id, {})
+                emotion = TTS_QUICK_ACK_EMOTION if meta.get('quick_ack') else self.emotion
+                t0 = time.perf_counter()
+                self._set_metric_once('tts_first_request_ms', self._elapsed_ms())
+                self.event_queue.put({
+                    'type': 'tts_queue_dequeue',
+                    'segment_id': segment_id,
+                    'text': text,
+                    'elapsed_from_tts_start_ms': self._elapsed_ms(),
+                    'realtime_stream': True,
+                })
+                cache_key = _tts_cache_key(text, emotion, self.voice_profile)
+                cached = _get_tts_cache(cache_key) if (ENABLE_TTS_CACHE and (TTS_QUICK_ACK_USE_CACHE if meta.get('quick_ack') else True)) else None
+                if cached is not None:
+                    cached['_segment_id'] = segment_id
+                    cached['_elapsed_ms'] = round((time.perf_counter() - t0) * 1000, 2)
+                    cached['cache_key_debug'] = _safe_tts_cache_debug(cache_key)
+                    self._emit_synthesized_segment(segment_id, text, cached)
+                    continue
+                saw_audio = False
+                saw_error = ''
+                pcm_bytes = 0
+                audio_url = ''
+                sample_rate = TTS_SAMPLE_RATE
+                for evt in _iter_tts_segment_stream_events(text, emotion, self.voice_profile):
+                    event_type = str(evt.get('type') or '')
+                    evt['segment_id'] = segment_id
+                    evt.setdefault('text', text)
+                    evt['elapsed_from_tts_start_ms'] = self._elapsed_ms()
+                    if event_type == 'audio_meta':
+                        sample_rate = int(evt.get('sample_rate') or sample_rate)
+                    elif event_type == 'audio_chunk':
+                        saw_audio = True
+                        self._set_metric_once('tts_first_audio_ms', self._elapsed_ms())
+                        byte_length = int(evt.get('byte_length') or 0)
+                        pcm_bytes += byte_length
+                        self._record_audio_chunk(byte_length)
+                    elif event_type == 'tts_segment_end':
+                        audio_url = str(evt.get('audio_url') or '')
+                        if audio_url:
+                            self.audio_urls.append(audio_url)
+                    elif event_type == 'tts_error':
+                        saw_error = str(evt.get('error') or 'tts_stream_failed')
+                        break
+                    self.event_queue.put(evt)
+                elapsed_ms = (time.perf_counter() - t0) * 1000
+                if saw_error and not saw_audio:
+                    logger.warning('tts realtime failed; falling back session=%s segment=%s err=%s', self.session_id, segment_id, saw_error)
+                    try:
+                        payload = _post_tts_segment_pcm(
+                            text,
+                            emotion,
+                            self.voice_profile,
+                            cache_enabled=(TTS_QUICK_ACK_USE_CACHE if meta.get('quick_ack') else True),
+                        )
+                    except TypeError:
+                        payload = _post_tts_segment_pcm(text, emotion, self.voice_profile)
+                    payload['_segment_id'] = segment_id
+                    payload['_elapsed_ms'] = round((time.perf_counter() - t0) * 1000, 2)
+                    self._emit_synthesized_segment(segment_id, text, payload)
+                    continue
+                payload = {
+                    'ok': bool(saw_audio),
+                    'cache_hit': False,
+                    'sample_rate': sample_rate,
+                    'pcm_bytes': pcm_bytes,
+                    'audio_url': audio_url,
+                    '_segment_id': segment_id,
+                }
+                self._record_segment_timing(elapsed_ms, payload)
+            except Exception as exc:
+                logger.exception('tts realtime stream worker failed session=%s: %s', self.session_id, exc)
+                self.event_queue.put({'type': 'tts_error', 'segment_id': item[0] if item else -1, 'error': str(exc)})
+            finally:
+                self.segment_queue.task_done()
+
     def _record_audio_chunk(self, byte_length: int) -> None:
         with self.metrics_lock:
             if self.metrics.get('audio_push_first_chunk_ms') is None:
@@ -3696,55 +3914,75 @@ class TTSAudioEventStreamer:
             self.metrics['audio_chunk_count'] = int(self.metrics.get('audio_chunk_count') or 0) + 1
             self.metrics['audio_total_bytes'] = int(self.metrics.get('audio_total_bytes') or 0) + int(byte_length or 0)
             self.metrics['audio_push_done_ms'] = self._elapsed_ms()
+            first_request_ms = self.metrics.get('tts_first_request_ms')
+            if first_request_ms is not None:
+                self.metrics['tts_wall_ms'] = round(self.metrics['audio_push_done_ms'] - float(first_request_ms), 2)
 
     def snapshot_metrics(self) -> Dict[str, Any]:
         with self.metrics_lock:
             return json.loads(json.dumps(self.metrics, ensure_ascii=False))
 
     def _run(self) -> None:
-        while True:
-            item = self.segment_queue.get()
-            try:
-                if item is None:
+        if TTS_REALTIME_STREAM_ENABLED and self.voice_profile is None:
+            self._run_realtime_serial()
+            return
+
+        input_done = False
+        next_emit_id = 0
+        pending: Dict[int, Tuple[str, concurrent.futures.Future[Dict[str, Any]]]] = {}
+        max_workers = max(1, TTS_PARALLEL_SEGMENTS)
+
+        with concurrent.futures.ThreadPoolExecutor(max_workers=max_workers, thread_name_prefix=f'tts-seg-{self.session_id}') as executor:
+            while True:
+                while not input_done and len(pending) < max_workers:
+                    try:
+                        item = self.segment_queue.get(timeout=0.05)
+                    except queue.Empty:
+                        break
+                    try:
+                        if item is None:
+                            input_done = True
+                            continue
+                        segment_id, text = item
+                        self._set_metric_once('tts_first_request_ms', self._elapsed_ms())
+                        self.event_queue.put({
+                            'type': 'tts_queue_dequeue',
+                            'segment_id': segment_id,
+                            'text': text,
+                            'elapsed_from_tts_start_ms': self._elapsed_ms(),
+                            'parallel_workers': max_workers,
+                        })
+                        pending[segment_id] = (text, executor.submit(self._synthesize_segment_payload, segment_id, text))
+                    except Exception as exc:
+                        logger.exception('tts stream submit failed session=%s: %s', self.session_id, exc)
+                        self.event_queue.put({'type': 'tts_error', 'segment_id': item[0] if item else -1, 'error': str(exc)})
+                    finally:
+                        self.segment_queue.task_done()
+
+                emitted = False
+                while next_emit_id in pending:
+                    text, future = pending[next_emit_id]
+                    if not future.done():
+                        break
+                    try:
+                        payload = future.result()
+                        self._emit_synthesized_segment(next_emit_id, text, payload)
+                    except Exception as exc:
+                        logger.exception('tts stream worker failed session=%s: %s', self.session_id, exc)
+                        self.event_queue.put({'type': 'tts_error', 'segment_id': next_emit_id, 'text': text, 'error': str(exc)})
+                    finally:
+                        pending.pop(next_emit_id, None)
+                        next_emit_id += 1
+                        emitted = True
+
+                if input_done and not pending:
                     self._update_metric('audio_push_done_ms', self._elapsed_ms())
+                    first_request_ms = self.metrics.get('tts_first_request_ms')
+                    if first_request_ms is not None:
+                        self._update_metric('tts_wall_ms', round(self._elapsed_ms() - float(first_request_ms), 2))
                     return
-                segment_id, text = item
-                t0 = time.perf_counter()
-                self._set_metric_once('tts_first_request_ms', self._elapsed_ms())
-                self.event_queue.put({'type': 'tts_queue_dequeue', 'segment_id': segment_id, 'text': text, 'elapsed_from_tts_start_ms': self._elapsed_ms()})
-                meta = self.segment_meta.get(segment_id, {})
-                try:
-                    payload = _post_tts_segment_pcm(
-                        text,
-                        self.emotion,
-                        self.voice_profile,
-                        cache_enabled=(TTS_QUICK_ACK_USE_CACHE if meta.get('quick_ack') else True),
-                    )
-                except TypeError:
-                    # Keep older tests and monkeypatched call sites compatible.
-                    payload = _post_tts_segment_pcm(text, self.emotion, self.voice_profile)
-                payload['_segment_id'] = segment_id
-                elapsed_ms = (time.perf_counter() - t0) * 1000
-                if not payload.get('ok'):
-                    self.event_queue.put({'type': 'tts_error', 'segment_id': segment_id, 'text': text, 'error': payload.get('error') or 'tts_failed', 'elapsed_ms': round(elapsed_ms, 2)})
-                    continue
-                self._set_metric_once('tts_first_audio_ms', self._elapsed_ms())
-                self._record_segment_timing(elapsed_ms, payload)
-                audio_url = str(payload.get('audio_url') or '')
-                if audio_url:
-                    self.audio_urls.append(audio_url)
-                for evt in _audio_events_from_tts_payload(segment_id, text, payload, self.voice_profile):
-                    if evt.get('type') == 'audio_chunk':
-                        self._record_audio_chunk(int(evt.get('byte_length') or 0))
-                    evt['elapsed_from_tts_start_ms'] = self._elapsed_ms()
-                    evt.setdefault('elapsed_ms', round(elapsed_ms, 2))
-                    self.event_queue.put(evt)
-            except Exception as exc:
-                logger.exception('tts stream worker failed session=%s: %s', self.session_id, exc)
-                self.event_queue.put({'type': 'tts_error', 'segment_id': item[0] if item else -1, 'error': str(exc)})
-            finally:
-                self.segment_queue.task_done()
-        self.event_queue.put(None)
+                if not emitted:
+                    time.sleep(0.01)
 
     def _enqueue_segment(self, text: str, *, quick_ack: bool = False, split_reason: str = '') -> None:
         clean = (text or '').strip()
@@ -3756,9 +3994,7 @@ class TTSAudioEventStreamer:
                 self._update_metric('tts_speech_truncated', True)
                 return
             if len(clean) > remaining:
-                clean = clean[:remaining].rstrip('，,、；; ')
-                if clean and clean[-1] not in '。！？!?；;':
-                    clean += '。'
+                clean = _cut_at_natural_boundary(clean, remaining)
                 self._update_metric('tts_speech_truncated', True)
             if not clean:
                 return
@@ -5417,11 +5653,49 @@ class ChatGraph:
         extra_node_timings_prefix: Optional[List[Dict[str, Any]]],
     ) -> dict:
         merged = list(extra_node_timings_prefix or []) + list(state.get('node_timings') or [])
+        first_audio_output_ms = self._first_audio_output_ms(state)
+        if first_audio_output_ms is not None and not any(str(t.get('node') or '') == 'user.first_audio_output' for t in merged):
+            merged.append({'node': 'user.first_audio_output', 'elapsed_ms': first_audio_output_ms})
         timing_md = build_timing_markdown(merged, pipeline_wall_ms)
         write_node_timing_trace(trace_source, session_id, user_text, pipeline_wall_ms, timing_md)
         body = self._stream_response_payload(session_id, user_text, state, pipeline_wall_ms)
         body['node_timings'] = merged
+        if first_audio_output_ms is not None:
+            stream_metrics = dict(body.get('stream_metrics') or {})
+            stream_metrics['first_audio_output_ms'] = first_audio_output_ms
+            stream_metrics['user_perceived_first_audio_ms'] = first_audio_output_ms
+            body['stream_metrics'] = stream_metrics
         return {'type': 'done', **body}
+
+    @staticmethod
+    def _first_audio_output_ms(state: Mapping[str, Any]) -> Optional[float]:
+        for source_key in ('_first_audio_output_ms',):
+            value = state.get(source_key)
+            if value is not None:
+                return round(float(value), 2)
+        stream_metrics = state.get('stream_metrics') or {}
+        if isinstance(stream_metrics, Mapping):
+            for key in ('first_audio_output_ms', 'user_perceived_first_audio_ms'):
+                value = stream_metrics.get(key)
+                if value is not None:
+                    return round(float(value), 2)
+        return None
+
+    @staticmethod
+    def _record_first_audio_output(state: Dict[str, Any], evt: Mapping[str, Any], t_wall: float) -> None:
+        if evt.get('type') != 'audio_chunk' or state.get('_first_audio_output_ms') is not None:
+            return
+        state['_first_audio_output_ms'] = round((time.perf_counter() - t_wall) * 1000, 2)
+
+    def _iter_tts_events_with_first_audio(
+        self,
+        state: Dict[str, Any],
+        events: Iterator[Dict[str, Any]],
+        t_wall: float,
+    ) -> Iterator[Dict[str, Any]]:
+        for evt in events:
+            self._record_first_audio_output(state, evt, t_wall)
+            yield evt
 
     def _tts_policy_for_state(self, state: ChatState) -> Dict[str, Any]:
         slots = state.get('slots') or {}
@@ -5458,7 +5732,7 @@ class ChatGraph:
         if s.get('terminal_response'):
             tts_streamer = TTSAudioEventStreamer(session_id, s.get('emotion', 'neutral'), voice_profile, self._tts_policy_for_state(s))
             tts_streamer.push_final_text(s.get('response') or s.get('terminal_response') or '')
-            for evt in tts_streamer.iter_until_done():
+            for evt in self._iter_tts_events_with_first_audio(s, tts_streamer.iter_until_done(), t_wall):
                 yield evt
             _attach_tts_state(s, tts_streamer)
             t_dh = time.perf_counter()
@@ -5477,7 +5751,7 @@ class ChatGraph:
             s = merge_chat_state_timings(s, self._node_timed('clarify', self._clarify_node, s))
             tts_streamer = TTSAudioEventStreamer(session_id, s.get('emotion', 'neutral'), voice_profile, self._tts_policy_for_state(s))
             tts_streamer.push_final_text(s.get('response', ''))
-            for evt in tts_streamer.iter_until_done():
+            for evt in self._iter_tts_events_with_first_audio(s, tts_streamer.iter_until_done(), t_wall):
                 yield evt
             _attach_tts_state(s, tts_streamer)
             t_dh = time.perf_counter()
@@ -5498,7 +5772,7 @@ class ChatGraph:
             s = merge_chat_state_timings(s, self._node_timed('memory_cleanup', self._memory_cleanup_node, s))
             tts_streamer = TTSAudioEventStreamer(session_id, s.get('emotion', 'neutral'), voice_profile, self._tts_policy_for_state(s))
             tts_streamer.push_final_text(s.get('response', ''))
-            for evt in tts_streamer.iter_until_done():
+            for evt in self._iter_tts_events_with_first_audio(s, tts_streamer.iter_until_done(), t_wall):
                 yield evt
             _attach_tts_state(s, tts_streamer)
             t_dh = time.perf_counter()
@@ -5525,7 +5799,7 @@ class ChatGraph:
             s = merge_chat_state_timings(s, self._node_timed('memory_cleanup', self._memory_cleanup_node, s))
             tts_streamer = TTSAudioEventStreamer(session_id, s.get('emotion', 'neutral'), voice_profile, self._tts_policy_for_state(s))
             tts_streamer.push_final_text(s.get('response', ''))
-            for evt in tts_streamer.iter_until_done():
+            for evt in self._iter_tts_events_with_first_audio(s, tts_streamer.iter_until_done(), t_wall):
                 yield evt
             _attach_tts_state(s, tts_streamer)
             t_dh = time.perf_counter()
@@ -5567,7 +5841,7 @@ class ChatGraph:
             llm_thread.start()
             llm_done = False
             while not llm_done:
-                for evt in tts_streamer.drain_events():
+                for evt in self._iter_tts_events_with_first_audio(s, tts_streamer.drain_events(), t_wall):
                     yield evt
                 try:
                     kind, value = llm_queue.get(timeout=0.05)
@@ -5586,7 +5860,7 @@ class ChatGraph:
                     pieces.append(piece)
                     yield {'type': 'token', 'text': piece}
                     tts_streamer.push_delta(piece)
-                    for evt in tts_streamer.drain_events():
+                    for evt in self._iter_tts_events_with_first_audio(s, tts_streamer.drain_events(), t_wall):
                         yield evt
             llm_thread.join(timeout=0.1)
             answer = ''.join(pieces).strip() or '我在认真听，请再说一次。'
@@ -5602,7 +5876,7 @@ class ChatGraph:
             s['node_timings'] = list(s.get('node_timings') or []) + [ {'node': 'respond.llm_first_token', 'elapsed_ms': llm_first_token_ms} ]
         tts_streamer.mark_original_text(answer)
         tts_streamer.finish_text()
-        for evt in tts_streamer.iter_until_done():
+        for evt in self._iter_tts_events_with_first_audio(s, tts_streamer.iter_until_done(), t_wall):
             yield evt
         fin = self._respond_finalize_after_llm(s, info, answer, llm_meta, llm_chunk)
         s = merge_chat_state_timings(s, fin)
@@ -5610,6 +5884,7 @@ class ChatGraph:
         s = merge_chat_state_timings(s, self._node_timed('memory_cleanup', self._memory_cleanup_node, s))
         _attach_tts_state(s, tts_streamer)
         tts_metrics = dict(s.get('tts_stream_metrics') or {})
+        first_audio_output_ms = self._first_audio_output_ms(s)
         s['stream_metrics'] = {
             'llm_request_start_ms': 0.0,
             'llm_first_token_ms': llm_first_token_ms,
@@ -5619,6 +5894,9 @@ class ChatGraph:
             'llm_delta_count': llm_delta_count,
             **tts_metrics,
         }
+        if first_audio_output_ms is not None:
+            s['stream_metrics']['first_audio_output_ms'] = first_audio_output_ms
+            s['stream_metrics']['user_perceived_first_audio_ms'] = first_audio_output_ms
         extra_timing = []
         if tts_metrics.get('first_sentence_emit_ms') is not None:
             extra_timing.append({'node': 'text_queue.first_sentence_emit', 'elapsed_ms': float(tts_metrics['first_sentence_emit_ms'])})
@@ -5667,6 +5945,18 @@ class ChatGraph:
                 pass
             _attach_tts_state(result, tts_streamer)
             result['node_timings'] = list(result.get('node_timings') or []) + timing_chunk('tts_synthesize', t_tts)
+            tts_metrics = dict(result.get('tts_stream_metrics') or {})
+            if tts_metrics.get('audio_push_first_chunk_ms') is not None:
+                first_audio_output_ms = round((t_tts - t_wall) * 1000 + float(tts_metrics.get('audio_push_first_chunk_ms') or 0.0), 2)
+                result['_first_audio_output_ms'] = first_audio_output_ms
+                result['stream_metrics'] = {
+                    **dict(result.get('stream_metrics') or {}),
+                    'first_audio_output_ms': first_audio_output_ms,
+                    'user_perceived_first_audio_ms': first_audio_output_ms,
+                }
+                result['node_timings'] = list(result.get('node_timings') or []) + [
+                    {'node': 'user.first_audio_output', 'elapsed_ms': first_audio_output_ms}
+                ]
         t_dh = time.perf_counter()
         result['digital_human'] = _generate_digital_human(result)
         result['digital_human_video_url'] = str((result.get('digital_human') or {}).get('video_url') or '')

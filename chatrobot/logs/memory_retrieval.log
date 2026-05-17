@@ -1555,7 +1555,6 @@ merged_window_count=2  # 长期+短期合并后供决策的窗口
   [w1] 用户: 嗯，你好，我现在有点无聊，想跟你聊会儿天。
   [w2] 助手: 哎呀，嬢嬢，你好啊！你现在觉得有点无聊是吧？咱们可以聊聊你年轻时候的故事，或者你喜欢的老电影，咋样？
 
-========================================================================
 本地 2026-05-15 21:06:53 (Asia/Shanghai)，UTC 2026-05-15 13:06:53 | utc_iso=2026-05-15T13:06:53.499713+00:00
 session_id=wangca
 phase=respond_parallel
@@ -1565,3 +1564,172 @@ hits_count=0
 merged_window_count=2  # 长期+短期合并后供决策的窗口
   [w1] 用户: 嗯，你好，我现在有点无聊，想跟你聊会儿天。
   [w2] 助手: 哎呀，嬢嬢，你好啊！你现在觉得有点无聊是吧？咱们可以聊聊你年轻时候的故事，或者你喜欢的老电影，咋样？
+
+本地 2026-05-16 13:36:13 (Asia/Shanghai)，UTC 2026-05-16 05:36:13 | utc_iso=2026-05-16T05:36:13.367434+00:00
+session_id=wangca
+phase=memory_retriever
+query=你好，今天上海天气怎么样
+hits_count=0
+  (无命中)
+merged_window_count=0  # 长期+短期合并后供决策的窗口
+
+本地 2026-05-16 13:36:15 (Asia/Shanghai)，UTC 2026-05-16 05:36:15 | utc_iso=2026-05-16T05:36:15.721947+00:00
+session_id=wangca
+phase=respond_parallel
+query=你好，今天上海天气怎么样
+hits_count=0
+  (无命中)
+merged_window_count=0  # 长期+短期合并后供决策的窗口
+
+本地 2026-05-16 14:21:32 (Asia/Shanghai)，UTC 2026-05-16 06:21:32 | utc_iso=2026-05-16T06:21:32.082487+00:00
+session_id=wangca
+phase=memory_retriever
+query=你好，陪我聊两句
+hits_count=0
+  (无命中)
+merged_window_count=2  # 长期+短期合并后供决策的窗口
+  [w1] 用户: 你好，今天上海天气怎么样
+  [w2] 助手: 今天上海天气多云，最高温度28°C，湿度较高，记得穿轻薄透气的衣服哦。
+
+本地 2026-05-16 14:21:32 (Asia/Shanghai)，UTC 2026-05-16 06:21:32 | utc_iso=2026-05-16T06:21:32.104501+00:00
+session_id=wangca
+phase=respond_parallel
+query=你好，陪我聊两句。
+hits_count=0
+  (无命中)
+merged_window_count=2  # 长期+短期合并后供决策的窗口
+  [w1] 用户: 你好，今天上海天气怎么样
+  [w2] 助手: 今天上海天气多云，最高温度28°C，湿度较高，记得穿轻薄透气的衣服哦。
+
+本地 2026-05-16 14:22:25 (Asia/Shanghai)，UTC 2026-05-16 06:22:25 | utc_iso=2026-05-16T06:22:25.168296+00:00
+session_id=wangca
+phase=memory_retriever
+query=你好，陪我聊两句
+hits_count=0
+  (无命中)
+merged_window_count=4  # 长期+短期合并后供决策的窗口
+  [w1] 用户: 你好，今天上海天气怎么样
+  [w2] 助手: 今天上海天气多云，最高温度28°C，湿度较高，记得穿轻薄透气的衣服哦。
+  [w3] 用户: 你好，陪我聊两句。
+  [w4] 助手: 你好嘛，今天天气多云，最高温度28°C，出门记得穿轻薄点哈。有啥想说的？
+
+本地 2026-05-16 14:22:25 (Asia/Shanghai)，UTC 2026-05-16 06:22:25 | utc_iso=2026-05-16T06:22:25.189786+00:00
+session_id=wangca
+phase=respond_parallel
+query=你好，陪我聊两句。
+hits_count=0
+  (无命中)
+merged_window_count=4  # 长期+短期合并后供决策的窗口
+  [w1] 用户: 你好，今天上海天气怎么样
+  [w2] 助手: 今天上海天气多云，最高温度28°C，湿度较高，记得穿轻薄透气的衣服哦。
+  [w3] 用户: 你好，陪我聊两句。
+  [w4] 助手: 你好嘛，今天天气多云，最高温度28°C，出门记得穿轻薄点哈。有啥想说的？
+
+本地 2026-05-16 14:37:24 (Asia/Shanghai)，UTC 2026-05-16 06:37:24 | utc_iso=2026-05-16T06:37:24.139181+00:00
+session_id=wangca
+phase=memory_retriever
+query=请用一句话打个招呼。
+hits_count=0
+  (无命中)
+merged_window_count=6  # 长期+短期合并后供决策的窗口
+  [w1] 用户: 你好，今天上海天气怎么样
+  [w2] 助手: 今天上海天气多云，最高温度28°C，湿度较高，记得穿轻薄透气的衣服哦。
+  [w3] 用户: 你好，陪我聊两句。
+  [w4] 助手: 你好嘛，今天天气多云，最高温度28°C，出门记得穿轻薄点哈。有啥想说的？
+  [w5] 用户: 你好，陪我聊两句。
+  [w6] 助手: 你好嘛，最近天气多云，温度28°C左右，有啥新鲜事儿不？
+
+本地 2026-05-16 14:37:24 (Asia/Shanghai)，UTC 2026-05-16 06:37:24 | utc_iso=2026-05-16T06:37:24.172675+00:00
+session_id=wangca
+phase=respond_parallel
+query=请用一句话打个招呼。
+hits_count=0
+  (无命中)
+merged_window_count=4  # 长期+短期合并后供决策的窗口
+  [w1] 用户: 你好，陪我聊两句。
+  [w2] 助手: 你好嘛，今天天气多云，最高温度28°C，出门记得穿轻薄点哈。有啥想说的？
+  [w3] 用户: 你好，陪我聊两句。
+  [w4] 助手: 你好嘛，最近天气多云，温度28°C左右，有啥新鲜事儿不？
+
+本地 2026-05-16 14:48:14 (Asia/Shanghai)，UTC 2026-05-16 06:48:14 | utc_iso=2026-05-16T06:48:14.751236+00:00
+session_id=wangca
+phase=memory_retriever
+query=查询上海今天的天气
+hits_count=0
+  (无命中)
+merged_window_count=0  # 长期+短期合并后供决策的窗口
+
+本地 2026-05-16 14:48:22 (Asia/Shanghai)，UTC 2026-05-16 06:48:22 | utc_iso=2026-05-16T06:48:22.090150+00:00
+session_id=wangca
+phase=respond_parallel
+query=今天上海天气怎么样
+hits_count=0
+  (无命中)
+merged_window_count=0  # 长期+短期合并后供决策的窗口
+
+本地 2026-05-17 14:34:26 (Asia/Shanghai)，UTC 2026-05-17 06:34:26 | utc_iso=2026-05-17T06:34:26.001207+00:00
+session_id=wangca
+phase=memory_retriever
+query=查询上海今天的天气
+hits_count=0
+  (无命中)
+merged_window_count=0  # 长期+短期合并后供决策的窗口
+
+本地 2026-05-17 14:34:32 (Asia/Shanghai)，UTC 2026-05-17 06:34:32 | utc_iso=2026-05-17T06:34:32.182718+00:00
+session_id=wangca
+phase=respond_parallel
+query=今天上海天气怎么样
+hits_count=0
+  (无命中)
+merged_window_count=0  # 长期+短期合并后供决策的窗口
+
+本地 2026-05-17 14:43:01 (Asia/Shanghai)，UTC 2026-05-17 06:43:01 | utc_iso=2026-05-17T06:43:01.688995+00:00
+session_id=wangca
+phase=memory_retriever
+query=查询上海今天的天气
+hits_count=0
+  (无命中)
+merged_window_count=0  # 长期+短期合并后供决策的窗口
+
+本地 2026-05-17 14:43:02 (Asia/Shanghai)，UTC 2026-05-17 06:43:02 | utc_iso=2026-05-17T06:43:02.639540+00:00
+session_id=wangca
+phase=respond_parallel
+query=今天上海天气怎么样。我想出去散散步
+hits_count=1
+  [1] 用户平时喜欢散步
+merged_window_count=1  # 长期+短期合并后供决策的窗口
+  [w1] 用户平时喜欢散步
+
+本地 2026-05-17 16:27:55 (Asia/Shanghai)，UTC 2026-05-17 08:27:55 | utc_iso=2026-05-17T08:27:55.902234+00:00
+session_id=wangca
+phase=memory_retriever
+query=查询上海天气
+hits_count=0
+  (无命中)
+merged_window_count=0  # 长期+短期合并后供决策的窗口
+
+本地 2026-05-17 16:27:58 (Asia/Shanghai)，UTC 2026-05-17 08:27:58 | utc_iso=2026-05-17T08:27:58.166309+00:00
+session_id=wangca
+phase=respond_parallel
+query=你好，今天上海天气如何，我想出门散散步
+hits_count=1
+  [1] 用户平时喜欢散步
+merged_window_count=1  # 长期+短期合并后供决策的窗口
+  [w1] 用户平时喜欢散步
+
+本地 2026-05-17 16:46:37 (Asia/Shanghai)，UTC 2026-05-17 08:46:37 | utc_iso=2026-05-17T08:46:37.596525+00:00
+session_id=wangca
+phase=memory_retriever
+query=查询上海天气
+hits_count=0
+  (无命中)
+merged_window_count=0  # 长期+短期合并后供决策的窗口
+
+========================================================================
+本地 2026-05-17 16:46:38 (Asia/Shanghai)，UTC 2026-05-17 08:46:38 | utc_iso=2026-05-17T08:46:38.626344+00:00
+session_id=wangca
+phase=respond_parallel
+query=今天上海天气如何，我想出去走走
+hits_count=0
+  (无命中)
+merged_window_count=0  # 长期+短期合并后供决策的窗口

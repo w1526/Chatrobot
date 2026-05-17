@@ -60,6 +60,57 @@ class ResponseLengthConfigTest(unittest.TestCase):
         self.assertIn("约 350-600 个中文字符", prompt)
         self.assertIn("不要只给故事简介", prompt)
 
+    def test_weather_prompt_uses_short_spoken_answer_policy(self):
+        prompt = main.chat_graph._build_prompt(
+            {
+                "session_id": "u1",
+                "emotion": "neutral",
+                "normalized_text": "今天上海天气怎么样",
+                "intent": "weather_query",
+                "slots": {},
+                "risk_level": "low",
+                "units_alerts": [],
+                "memory_retrieved": [],
+                "mcp_context": "",
+                "action_result": "无",
+            },
+            "2026-05-13 12:00:00",
+            "",
+            "今天上海天气怎么样",
+            "今天上海天气怎么样",
+        )
+
+        self.assertIn("这是天气查询", prompt)
+        self.assertIn("约 70-120 个中文字符", prompt)
+
+    def test_greeting_prompt_uses_brief_policy(self):
+        prompt = main.chat_graph._build_prompt(
+            {
+                "session_id": "u1",
+                "emotion": "neutral",
+                "normalized_text": "请用一句话打个招呼",
+                "intent": "chat",
+                "slots": {},
+                "risk_level": "low",
+                "units_alerts": [],
+                "memory_retrieved": [],
+                "mcp_context": "",
+                "action_result": "无",
+            },
+            "2026-05-13 12:00:00",
+            "",
+            "请用一句话打个招呼",
+            "请用一句话打个招呼",
+        )
+
+        self.assertIn("这是寒暄/打招呼", prompt)
+        self.assertIn("约 30-70 个中文字符", prompt)
+
+    def test_tts_does_not_truncate_by_default(self):
+        long_text = "第一句话完整播报。第二句话也完整播报。" * 20
+        self.assertFalse(main.TTS_SPEAK_SUMMARY_ONLY)
+        self.assertEqual(main._summarize_text_for_tts(long_text, 80), long_text)
+
     def test_story_memory_window_filters_previous_generated_story(self):
         window = main.chat_graph._compose_memory_window(
             "story-unit",

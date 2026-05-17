@@ -10,18 +10,44 @@ import main
 
 class TTSPCMEndpointTest(unittest.TestCase):
     def setUp(self):
-        self.orig_load = main._load_tts_model
-        self.orig_write = main._write_tts_wav
+        self.orig_synthesize = main._dashscope_synthesize_audio
+        self.orig_create_voice = main._dashscope_create_voice
         self.orig_to_thread = main.asyncio.to_thread
+        self.orig_cache = dict(main.VOICE_PROFILE_CACHE)
+        self.orig_cache_order = list(main.VOICE_PROFILE_CACHE_ORDER)
 
-        class FakeModel:
-            def generate_custom_voice(self, **kwargs):
-                return [[0.0, 0.25, -0.25, 0.0]], 24000
-            def generate_voice_clone(self, **kwargs):
-                return [[0.0, 0.2, -0.2, 0.0]], 24000
+        self.fake_wav = main.QWEN_TTS_OUTPUT_DIR / 'fake.wav'
+        self.fake_wav.parent.mkdir(parents=True, exist_ok=True)
+        self.fake_wav.write_bytes(b'RIFF0000WAVE')
 
-        main._load_tts_model = lambda kind: FakeModel()
-        main._write_tts_wav = lambda wav, sample_rate, prefix='qwen3_tts': ('/audio/fake.wav', main.QWEN_TTS_OUTPUT_DIR / 'fake.wav')
+        def fake_synthesize_audio(*, text, voice, model, prefix, language_type=None, instructions='', include_pcm=False):
+            payload = {
+                'ok': True,
+                'status': 'success',
+                'audio_url': '/audio/fake.wav',
+                'sample_rate': 24000,
+                'model': model,
+                'path': str(self.fake_wav),
+            }
+            if include_pcm:
+                pcm = b'\x00\x00\x10\x00\xf0\xff\x00\x00'
+                payload.update(
+                    {
+                        'channels': 1,
+                        'format': 'pcm_s16le',
+                        'pcm_b64': base64.b64encode(pcm).decode('ascii'),
+                        'pcm_bytes': len(pcm),
+                        'pcm_samples': len(pcm) // 2,
+                    }
+                )
+            return payload
+
+        main._dashscope_synthesize_audio = fake_synthesize_audio
+        main._dashscope_create_voice = lambda audio_path, preferred_name: {
+            'voice': 'voice-unit-test',
+            'target_model': main.DASHSCOPE_TTS_CLONE_MODEL,
+            'request_id': 'req-unit-test',
+        }
 
         async def direct_to_thread(func, /, *args, **kwargs):
             return func(*args, **kwargs)
@@ -29,9 +55,13 @@ class TTSPCMEndpointTest(unittest.TestCase):
         main.asyncio.to_thread = direct_to_thread
 
     def tearDown(self):
-        main._load_tts_model = self.orig_load
-        main._write_tts_wav = self.orig_write
+        main._dashscope_synthesize_audio = self.orig_synthesize
+        main._dashscope_create_voice = self.orig_create_voice
         main.asyncio.to_thread = self.orig_to_thread
+        main.VOICE_PROFILE_CACHE.clear()
+        main.VOICE_PROFILE_CACHE.update(self.orig_cache)
+        main.VOICE_PROFILE_CACHE_ORDER[:] = self.orig_cache_order
+        self.fake_wav.unlink(missing_ok=True)
 
     def test_synthesize_pcm_contract(self):
         req = main.TTSRequest(text='你好。', speaker='default', emotion='neutral')

@@ -25,6 +25,7 @@ RUN python3 -m pip install --no-cache-dir \
     python-multipart \
     pydantic \
     requests \
+    dashscope \
     soundfile \
     qwen-asr==0.0.6 \
     funasr>=1.0.0 \

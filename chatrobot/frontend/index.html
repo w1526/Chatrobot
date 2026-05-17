@@ -709,6 +709,17 @@
       align-items: center;
       padding: 12px 14px;
       box-shadow: 0 10px 26px rgba(15, 23, 42, 0.05);
+      --mouth-width: 26px;
+      --mouth-height: 7px;
+      --mouth-overlay-height: 5px;
+      --avatar-y: 0px;
+      --avatar-rotate: 0deg;
+      --avatar-scale: 1;
+      --face-y: 0px;
+      --eye-height: 8px;
+      --eye-y: 0px;
+      --avatar-brightness: 1;
+      --avatar-saturate: 1;
     }
 
     .avatar-shell {
@@ -721,6 +732,9 @@
       place-items: center;
       position: relative;
       overflow: hidden;
+      transform: translateY(var(--avatar-y)) rotate(var(--avatar-rotate)) scale(var(--avatar-scale));
+      filter: brightness(var(--avatar-brightness)) saturate(var(--avatar-saturate));
+      transition: transform 0.08s linear, filter 0.12s ease;
     }
 
     .avatar-face {
@@ -730,6 +744,8 @@
       background: #fde7d6;
       position: relative;
       box-shadow: inset 0 -8px 0 rgba(17, 24, 39, 0.04);
+      transform: translateY(var(--face-y));
+      transition: transform 0.08s linear;
     }
 
     .avatar-face::before {
@@ -747,9 +763,11 @@
       position: absolute;
       top: 36px;
       width: 8px;
-      height: 8px;
+      height: var(--eye-height);
       border-radius: 50%;
       background: #111827;
+      transform: translateY(var(--eye-y));
+      transition: height 0.08s ease, transform 0.08s linear;
     }
 
     .avatar-eye.left {
@@ -769,22 +787,13 @@
       transform: translateX(-50%);
       border-radius: 999px;
       background: #9f1239;
-      transition: height 0.08s ease, border-radius 0.08s ease;
+      transition: height 0.045s linear, width 0.045s linear, border-radius 0.045s linear;
     }
 
     .avatar-shell.speaking .avatar-mouth {
-      height: 18px;
+      width: var(--mouth-width);
+      height: var(--mouth-height);
       border-radius: 50%;
-      animation: mouth-talk 0.18s infinite alternate;
-    }
-
-    @keyframes mouth-talk {
-      from {
-        height: 8px;
-      }
-      to {
-        height: 20px;
-      }
     }
 
     .avatar-video {
@@ -795,6 +804,9 @@
       border: 1px solid #e5e7eb;
       background: #111827;
       display: none;
+      transform: translateY(var(--avatar-y)) rotate(var(--avatar-rotate)) scale(var(--avatar-scale));
+      filter: brightness(var(--avatar-brightness)) saturate(var(--avatar-saturate));
+      transition: transform 0.08s linear, filter 0.12s ease;
     }
 
     .avatar-face-preview {
@@ -807,12 +819,38 @@
       display: none;
     }
 
+    .avatar-lip-overlay {
+      width: 34px;
+      height: var(--mouth-overlay-height);
+      border-radius: 999px;
+      background: rgba(159, 18, 57, 0.88);
+      border: 1px solid rgba(255, 255, 255, 0.72);
+      box-shadow: 0 2px 8px rgba(17, 24, 39, 0.18);
+      display: none;
+      grid-column: 1;
+      grid-row: 1;
+      justify-self: center;
+      align-self: end;
+      margin-bottom: 22px;
+      z-index: 2;
+      pointer-events: none;
+      transform: translateY(var(--avatar-y)) rotate(var(--avatar-rotate)) scale(var(--avatar-scale));
+      transform-origin: center bottom;
+      transition: height 0.045s linear, opacity 0.08s ease;
+      opacity: 0;
+    }
+
     .digital-human-stage.has-face:not(.has-video) .avatar-shell {
       display: none;
     }
 
     .digital-human-stage.has-face:not(.has-video) .avatar-face-preview {
       display: block;
+    }
+
+    .digital-human-stage.has-face:not(.has-video).speaking .avatar-lip-overlay {
+      display: block;
+      opacity: 1;
     }
 
     .digital-human-stage.has-video .avatar-shell {
@@ -1307,6 +1345,7 @@
           </div>
         </div>
         <img id="digitalHumanFacePreview" class="avatar-face-preview" alt="" />
+        <span id="avatarLipOverlay" class="avatar-lip-overlay" aria-hidden="true"></span>
         <video id="digitalHumanVideo" class="avatar-video" muted playsinline controls></video>
         <div class="digital-human-copy">
           <h2>2D 数字人</h2>
@@ -1460,6 +1499,7 @@
     const newChatBtn = document.getElementById('newChatBtn');
     const digitalHumanStage = document.getElementById('digitalHumanStage');
     const avatarShell = document.getElementById('avatarShell');
+    const avatarLipOverlay = document.getElementById('avatarLipOverlay');
     const digitalHumanFacePreview = document.getElementById('digitalHumanFacePreview');
     const digitalHumanVideo = document.getElementById('digitalHumanVideo');
     const digitalHumanStatus = document.getElementById('digitalHumanStatus');
@@ -1657,15 +1697,93 @@
     }
 
     function setDigitalHumanSpeaking(active) {
-      if (!avatarShell) return;
-      avatarShell.classList.toggle('speaking', !!active);
-      if (active) updateDigitalHumanStatus('speaking', '正在根据 TTS 音频驱动 2D 口型动画。');
+      const next = !!active;
+      if (avatarShell) avatarShell.classList.toggle('speaking', next);
+      if (digitalHumanStage) digitalHumanStage.classList.toggle('speaking', next);
+      if (next && !digitalHumanSpeakingActive) {
+        updateDigitalHumanStatus('speaking', '正在根据 TTS 音频驱动 2D 口型和神情动画。');
+      }
+      digitalHumanSpeakingActive = next;
+    }
+
+    function resetDigitalHumanMotion() {
+      if (!digitalHumanStage) return;
+      digitalHumanStage.style.setProperty('--mouth-width', '26px');
+      digitalHumanStage.style.setProperty('--mouth-height', '7px');
+      digitalHumanStage.style.setProperty('--mouth-overlay-height', '5px');
+      digitalHumanStage.style.setProperty('--avatar-y', '0px');
+      digitalHumanStage.style.setProperty('--avatar-rotate', '0deg');
+      digitalHumanStage.style.setProperty('--avatar-scale', '1');
+      digitalHumanStage.style.setProperty('--face-y', '0px');
+      digitalHumanStage.style.setProperty('--eye-height', '8px');
+      digitalHumanStage.style.setProperty('--eye-y', '0px');
+      digitalHumanStage.style.setProperty('--avatar-brightness', '1');
+      digitalHumanStage.style.setProperty('--avatar-saturate', '1');
+    }
+
+    function driveDigitalHumanExpression(level, active) {
+      if (!digitalHumanStage) return;
+      if (!active) {
+        resetDigitalHumanMotion();
+        return;
+      }
+      const now = performance.now();
+      if (!lastDigitalHumanBlinkAt) lastDigitalHumanBlinkAt = now;
+      const blinkGap = 1350 + Math.random() * 900;
+      if (now - lastDigitalHumanBlinkAt > blinkGap) {
+        digitalHumanBlinkUntil = now + 110;
+        lastDigitalHumanBlinkAt = now;
+      }
+      const blink = now < digitalHumanBlinkUntil;
+      const bob = Math.sin(now / 115) * level;
+      const tilt = Math.sin(now / 190) * level * 2.2;
+      const faceY = Math.sin(now / 135) * level * 1.4;
+      digitalHumanStage.style.setProperty('--avatar-y', (-0.8 - level * 2.4 + bob * 1.2).toFixed(2) + 'px');
+      digitalHumanStage.style.setProperty('--avatar-rotate', tilt.toFixed(2) + 'deg');
+      digitalHumanStage.style.setProperty('--avatar-scale', (1 + level * 0.022).toFixed(3));
+      digitalHumanStage.style.setProperty('--face-y', faceY.toFixed(2) + 'px');
+      digitalHumanStage.style.setProperty('--eye-height', blink ? '2px' : (7.2 + Math.max(0, 1 - level) * 0.8).toFixed(1) + 'px');
+      digitalHumanStage.style.setProperty('--eye-y', blink ? '3px' : (-level * 0.7).toFixed(2) + 'px');
+      digitalHumanStage.style.setProperty('--avatar-brightness', (1 + level * 0.045).toFixed(3));
+      digitalHumanStage.style.setProperty('--avatar-saturate', (1 + level * 0.09).toFixed(3));
+    }
+
+    function driveDigitalHumanMouth(rms, playing) {
+      const raw = Number.isFinite(rms) ? rms : 0;
+      const open = Math.max(0, Math.min(1, raw * 12));
+      lastDigitalHumanLevel = lastDigitalHumanLevel * 0.35 + open * 0.65;
+      const active = !!playing && lastDigitalHumanLevel > 0.012;
+      if (digitalHumanStage) {
+        const width = active ? 24 + lastDigitalHumanLevel * 8 : 26;
+        const height = active ? 7 + lastDigitalHumanLevel * 17 : 7;
+        const overlayHeight = active ? 5 + lastDigitalHumanLevel * 16 : 5;
+        digitalHumanStage.style.setProperty('--mouth-width', width.toFixed(1) + 'px');
+        digitalHumanStage.style.setProperty('--mouth-height', height.toFixed(1) + 'px');
+        digitalHumanStage.style.setProperty('--mouth-overlay-height', overlayHeight.toFixed(1) + 'px');
+      }
+      driveDigitalHumanExpression(lastDigitalHumanLevel, active);
+      setDigitalHumanSpeaking(active);
+      if (digitalHumanLevelTimer) clearTimeout(digitalHumanLevelTimer);
+      digitalHumanLevelTimer = setTimeout(() => {
+        lastDigitalHumanLevel = 0;
+        resetDigitalHumanMotion();
+        setDigitalHumanSpeaking(false);
+        updateDigitalHumanStatus('idle', '2D 数字人待命。');
+      }, active ? 180 : 80);
     }
 
     function pulseDigitalHumanSpeaking(durationMs) {
       setDigitalHumanSpeaking(true);
+      if (digitalHumanStage) {
+        const pulse = 0.45 + Math.random() * 0.55;
+        digitalHumanStage.style.setProperty('--mouth-width', (25 + pulse * 8).toFixed(1) + 'px');
+        digitalHumanStage.style.setProperty('--mouth-height', (8 + pulse * 14).toFixed(1) + 'px');
+        digitalHumanStage.style.setProperty('--mouth-overlay-height', (6 + pulse * 13).toFixed(1) + 'px');
+        driveDigitalHumanExpression(pulse, true);
+      }
       if (digitalHumanSpeakingTimer) clearTimeout(digitalHumanSpeakingTimer);
       digitalHumanSpeakingTimer = setTimeout(() => {
+        resetDigitalHumanMotion();
         setDigitalHumanSpeaking(false);
         updateDigitalHumanStatus('idle', '2D 数字人待命。');
       }, Math.max(180, durationMs || 260));
@@ -1793,6 +1911,11 @@
     let streamClientStartedAt = 0;
     let frontendPlaybackMetrics = {};
     let digitalHumanSpeakingTimer = null;
+    let digitalHumanLevelTimer = null;
+    let lastDigitalHumanLevel = 0;
+    let digitalHumanSpeakingActive = false;
+    let lastDigitalHumanBlinkAt = 0;
+    let digitalHumanBlinkUntil = 0;
     // VAD参数 (ms单位)
     const VAD_SILENCE_THRESHOLD_MS = 900;  // 静音超过此时间视为句子结束
     const VAD_RMS_THRESHOLD = 0.015;       // 能量阈值 (可根据环境调优)
@@ -1954,6 +2077,12 @@
             frontendPlaybackMetrics.audio_buffer_underrun_count = data.underrun_count || 0;
             frontendPlaybackMetrics.queued_audio_buffers = data.queued_buffers || 0;
           }
+          if (data.type === 'level') {
+            driveDigitalHumanMouth(data.rms || 0, data.playing);
+          }
+          if (data.type === 'ended') {
+            driveDigitalHumanMouth(0, false);
+          }
         };
         ttsPlayerNode.connect(ttsAudioContext.destination);
       }
@@ -1967,6 +2096,9 @@
       }
       ttsFallbackQueue = Promise.resolve();
       frontendPlaybackMetrics = {};
+      lastDigitalHumanLevel = 0;
+      if (digitalHumanLevelTimer) clearTimeout(digitalHumanLevelTimer);
+      resetDigitalHumanMotion();
       setDigitalHumanSpeaking(false);
     }
 
@@ -1974,15 +2106,26 @@
       if (!url) return;
       ttsFallbackQueue = ttsFallbackQueue.then(async () => {
         const audio = new Audio(url);
-        setDigitalHumanSpeaking(true);
+        let fallbackMouthTimer = null;
+        const startFallbackMouth = () => {
+          pulseDigitalHumanSpeaking(180);
+          if (fallbackMouthTimer) clearInterval(fallbackMouthTimer);
+          fallbackMouthTimer = setInterval(() => pulseDigitalHumanSpeaking(180), 130);
+        };
+        const stopFallbackMouth = () => {
+          if (fallbackMouthTimer) clearInterval(fallbackMouthTimer);
+          fallbackMouthTimer = null;
+          setDigitalHumanSpeaking(false);
+        };
+        startFallbackMouth();
         await audio.play();
         await new Promise((resolve) => {
           audio.onended = () => {
-            setDigitalHumanSpeaking(false);
+            stopFallbackMouth();
             resolve();
           };
           audio.onerror = () => {
-            setDigitalHumanSpeaking(false);
+            stopFallbackMouth();
             resolve();
           };
         });
@@ -2026,8 +2169,6 @@
             frontendPlaybackMetrics.first_play_ms = Math.round(performance.now() - streamClientStartedAt);
           }
           setStatusCard('playback', 'processing', '播放中', `audio chunk #${o.chunk_index != null ? o.chunk_index : ''}`);
-          const ms = Math.max(180, ((o.byte_length || 4096) / 2 / (o.sample_rate || 24000)) * 1000);
-          pulseDigitalHumanSpeaking(ms + 90);
         }
       }
       if (o.type === 'tts_segment_end' && !ttsPlayerNode && o.audio_url) {
