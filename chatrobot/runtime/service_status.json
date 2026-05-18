@@ -189,9 +189,25 @@
     "search_depth": "basic",
     "max_results": 3
   },
+  "weather_cache": {
+    "enabled": true,
+    "path": "/app/runtime/weather_cache.json",
+    "ttl_seconds": 1800,
+    "prefetch_cities": [
+      "上海"
+    ],
+    "cities": {
+      "上海": {
+        "updated_at": "2026-05-18T06:36:32.842216+00:00",
+        "expires_at": "2026-05-18T07:06:32.842216+00:00",
+        "provider": "open-meteo",
+        "hours": 72
+      }
+    }
+  },
   "clock": {
     "tz": "Asia/Shanghai",
-    "now": "本地 2026-05-17 16:45:42 (Asia/Shanghai)，UTC 2026-05-17 08:45:42"
+    "now": "本地 2026-05-18 14:47:32 (Asia/Shanghai)，UTC 2026-05-18 06:47:32"
   },
   "log_files": {
     "chat": "/app/logs/chat_api.log",
@@ -203,5 +219,5 @@
     "sensevoice_emotion": "/app/logs/sensevoice_emotion.log",
     "status": "/app/runtime/service_status.json"
   },
-  "timestamp": "2026-05-17T08:45:42.041823Z"
+  "timestamp": "2026-05-18T06:47:32.961112Z"
 }

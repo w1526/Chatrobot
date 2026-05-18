@@ -16,7 +16,7 @@ import subprocess
 import threading
 import time
 import wave
-from datetime import datetime, timezone
+from datetime import datetime, timedelta, timezone
 from pathlib import Path
 from urllib.parse import urlparse, urlunparse
 from uuid import uuid4
@@ -161,6 +161,15 @@ TAVILY_SEARCH_DEPTH = _TAVILY_DEPTH_RAW if _TAVILY_DEPTH_RAW in ('basic', 'advan
 TAVILY_MAX_RESULTS = max(1, min(10, int(os.getenv('TAVILY_MAX_RESULTS', '3'))))
 TAVILY_HTTP_TIMEOUT = max(5, int(os.getenv('TAVILY_HTTP_TIMEOUT', '20')))
 MCP_CONTENT_SEARCH_ENABLED = os.getenv('MCP_CONTENT_SEARCH_ENABLED', '1').strip().lower() in ('1', 'true', 'yes', 'on')
+WEATHER_CACHE_ENABLED = os.getenv('WEATHER_CACHE_ENABLED', '1').strip().lower() in ('1', 'true', 'yes', 'on')
+WEATHER_CACHE_PATH = _runtime_path('/app/runtime/weather_cache.json', '/tmp/chatrobot/runtime/weather_cache.json')
+WEATHER_CACHE_TTL_SECONDS = max(300, int(os.getenv('WEATHER_CACHE_TTL_SECONDS', str(30 * 60))))
+WEATHER_API_TIMEOUT = max(2, min(15, int(os.getenv('WEATHER_API_TIMEOUT', '5'))))
+WEATHER_PREFETCH_CITIES = [
+    it.strip()
+    for it in os.getenv('WEATHER_PREFETCH_CITIES', os.getenv('DEFAULT_CITY', '上海')).split(',')
+    if it.strip()
+]
 MEM0_WRITE_ASYNC = os.getenv('MEM0_WRITE_ASYNC', '').strip().lower() in ('1', 'true', 'yes', 'on')
 MEMORY_CLEANUP_ENABLED = os.getenv('MEMORY_CLEANUP_ENABLED', '1').strip().lower() in ('1', 'true', 'yes', 'on')
 MEMORY_CLEANUP_DELETE_CONFLICTS = os.getenv('MEMORY_CLEANUP_DELETE_CONFLICTS', '0').strip().lower() in ('1', 'true', 'yes', 'on')
@@ -2885,6 +2894,284 @@ def should_search(text: str) -> bool:
     return any(k in q for k in keys) or ('?' in q) or ('？' in q)
 
 
+WEATHER_CITY_COORDS: Dict[str, Tuple[float, float, str]] = {
+    '上海': (31.2304, 121.4737, 'Asia/Shanghai'),
+    '北京市': (39.9042, 116.4074, 'Asia/Shanghai'),
+    '北京': (39.9042, 116.4074, 'Asia/Shanghai'),
+    '广州': (23.1291, 113.2644, 'Asia/Shanghai'),
+    '深圳': (22.5431, 114.0579, 'Asia/Shanghai'),
+    '杭州': (30.2741, 120.1551, 'Asia/Shanghai'),
+    '南京': (32.0603, 118.7969, 'Asia/Shanghai'),
+    '苏州': (31.2989, 120.5853, 'Asia/Shanghai'),
+    '成都': (30.5728, 104.0668, 'Asia/Shanghai'),
+    '重庆': (29.5630, 106.5516, 'Asia/Shanghai'),
+    '武汉': (30.5928, 114.3055, 'Asia/Shanghai'),
+    '西安': (34.3416, 108.9398, 'Asia/Shanghai'),
+}
+
+
+WEATHER_CODE_TEXT: Dict[int, str] = {
+    0: '晴',
+    1: '大部晴朗',
+    2: '局部多云',
+    3: '阴',
+    45: '雾',
+    48: '雾凇',
+    51: '小毛毛雨',
+    53: '毛毛雨',
+    55: '较强毛毛雨',
+    61: '小雨',
+    63: '中雨',
+    65: '大雨',
+    71: '小雪',
+    73: '中雪',
+    75: '大雪',
+    80: '阵雨',
+    81: '较强阵雨',
+    82: '强阵雨',
+    95: '雷阵雨',
+    96: '雷阵雨伴冰雹',
+    99: '强雷阵雨伴冰雹',
+}
+
+
+def _weather_city_key(city: str) -> str:
+    text = (city or '').strip()
+    if text.endswith('市') and len(text) > 2:
+        text = text[:-1]
+    return text or os.getenv('DEFAULT_CITY', '上海').strip() or '上海'
+
+
+def _weather_date_key(raw: str) -> str:
+    text = (raw or '').strip().lower()
+    if text in {'tomorrow', '明天'}:
+        return 'tomorrow'
+    if text in {'后天'}:
+        return 'after_tomorrow'
+    return 'today'
+
+
+class WeatherCache:
+    """Small local hourly weather cache for default city weather turns."""
+
+    def __init__(self, cache_path: Path) -> None:
+        self.cache_path = cache_path
+        self._lock = threading.Lock()
+        self._data: Dict[str, Any] = {'cities': {}, 'updated_at': ''}
+        self._load()
+
+    def _load(self) -> None:
+        try:
+            if self.cache_path.exists():
+                raw = json.loads(self.cache_path.read_text(encoding='utf-8'))
+                if isinstance(raw, dict):
+                    self._data = raw
+        except Exception as exc:
+            logger.warning('weather cache load failed path=%s err=%s', self.cache_path, exc)
+
+    def _save(self) -> None:
+        try:
+            self.cache_path.parent.mkdir(parents=True, exist_ok=True)
+            tmp = self.cache_path.with_suffix('.tmp')
+            tmp.write_text(json.dumps(self._data, ensure_ascii=False, indent=2), encoding='utf-8')
+            tmp.replace(self.cache_path)
+        except Exception as exc:
+            logger.warning('weather cache save failed path=%s err=%s', self.cache_path, exc)
+
+    def start_prefetch(self, cities: List[str]) -> None:
+        if not WEATHER_CACHE_ENABLED:
+            return
+        threading.Thread(target=self.refresh_many, args=(cities,), name='weather-cache-prefetch', daemon=True).start()
+
+    def refresh_many(self, cities: List[str]) -> None:
+        for city in cities or []:
+            try:
+                self.refresh_city(city, force=False)
+            except Exception as exc:
+                logger.warning('weather cache prefetch failed city=%s err=%s', city, exc)
+
+    def status(self) -> Dict[str, Any]:
+        with self._lock:
+            cities = self._data.get('cities') or {}
+            return {
+                'enabled': WEATHER_CACHE_ENABLED,
+                'path': str(self.cache_path),
+                'ttl_seconds': WEATHER_CACHE_TTL_SECONDS,
+                'prefetch_cities': list(WEATHER_PREFETCH_CITIES),
+                'cities': {
+                    city: {
+                        'updated_at': item.get('updated_at'),
+                        'expires_at': item.get('expires_at'),
+                        'provider': item.get('provider'),
+                        'hours': len(((item.get('raw') or {}).get('hourly') or {}).get('time') or []),
+                    }
+                    for city, item in cities.items()
+                    if isinstance(item, dict)
+                },
+            }
+
+    def _is_fresh(self, item: Mapping[str, Any]) -> bool:
+        expires_at = str(item.get('expires_at') or '')
+        if not expires_at:
+            return False
+        try:
+            return datetime.fromisoformat(expires_at) > datetime.now(timezone.utc)
+        except Exception:
+            return False
+
+    def _coords_for_city(self, city: str) -> Optional[Tuple[float, float, str]]:
+        key = _weather_city_key(city)
+        return WEATHER_CITY_COORDS.get(key) or WEATHER_CITY_COORDS.get(city)
+
+    def refresh_city(self, city: str, force: bool = False) -> Optional[Dict[str, Any]]:
+        key = _weather_city_key(city)
+        coords = self._coords_for_city(key)
+        if coords is None:
+            return None
+        with self._lock:
+            current = ((self._data.get('cities') or {}).get(key) or {})
+            if current and not force and self._is_fresh(current):
+                return dict(current)
+        lat, lon, tz = coords
+        params = {
+            'latitude': lat,
+            'longitude': lon,
+            'timezone': tz,
+            'forecast_days': 3,
+            'hourly': ','.join(
+                [
+                    'temperature_2m',
+                    'relative_humidity_2m',
+                    'precipitation_probability',
+                    'precipitation',
+                    'weather_code',
+                    'wind_speed_10m',
+                ]
+            ),
+            'daily': 'temperature_2m_max,temperature_2m_min,precipitation_probability_max,weather_code',
+        }
+        t0 = time.perf_counter()
+        resp = requests.get('https://api.open-meteo.com/v1/forecast', params=params, timeout=WEATHER_API_TIMEOUT)
+        elapsed_ms = round((time.perf_counter() - t0) * 1000, 2)
+        resp.raise_for_status()
+        raw = resp.json()
+        now = datetime.now(timezone.utc)
+        item = {
+            'city': key,
+            'provider': 'open-meteo',
+            'updated_at': now.isoformat(),
+            'expires_at': (now + timedelta(seconds=WEATHER_CACHE_TTL_SECONDS)).isoformat(),
+            'elapsed_ms': elapsed_ms,
+            'coords': {'latitude': lat, 'longitude': lon, 'timezone': tz},
+            'raw': raw,
+        }
+        with self._lock:
+            cities = self._data.setdefault('cities', {})
+            cities[key] = item
+            self._data['updated_at'] = now.isoformat()
+            self._save()
+        logger.info('weather cache refreshed city=%s provider=open-meteo elapsed_ms=%.2f', key, elapsed_ms)
+        return dict(item)
+
+    def lookup(self, city: str, date_key: str = 'today') -> Optional[Dict[str, Any]]:
+        if not WEATHER_CACHE_ENABLED:
+            return None
+        key = _weather_city_key(city)
+        with self._lock:
+            item = dict(((self._data.get('cities') or {}).get(key) or {}))
+        if not item or not self._is_fresh(item):
+            refreshed = self.refresh_city(key, force=False)
+            if refreshed:
+                item = refreshed
+        if not item:
+            return None
+        return self._format_lookup(item, _weather_date_key(date_key))
+
+    def _format_lookup(self, item: Mapping[str, Any], date_key: str) -> Optional[Dict[str, Any]]:
+        raw = item.get('raw') or {}
+        hourly = raw.get('hourly') or {}
+        times = hourly.get('time') or []
+        if not times:
+            return None
+        tz_name = str(((item.get('coords') or {}).get('timezone')) or TZ_NAME)
+        now_local = datetime.now(ZoneInfo(tz_name))
+        day_offset = {'today': 0, 'tomorrow': 1, 'after_tomorrow': 2}.get(date_key, 0)
+        target = now_local + timedelta(days=day_offset)
+        target_hour = 12 if day_offset else now_local.hour
+        target_prefix = target.strftime('%Y-%m-%d')
+        target_iso = f'{target_prefix}T{target_hour:02d}:00'
+        idx = None
+        if target_iso in times:
+            idx = times.index(target_iso)
+        else:
+            candidates = [i for i, it in enumerate(times) if str(it).startswith(target_prefix)]
+            if not candidates:
+                return None
+            idx = min(candidates, key=lambda i: abs(int(str(times[i])[11:13] or 0) - target_hour))
+        daily = raw.get('daily') or {}
+        daily_idx = 0
+        for i, day in enumerate(daily.get('time') or []):
+            if str(day) == target_prefix:
+                daily_idx = i
+                break
+        def h(name: str, default: Any = None) -> Any:
+            vals = hourly.get(name) or []
+            return vals[idx] if idx is not None and idx < len(vals) else default
+        def d(name: str, default: Any = None) -> Any:
+            vals = daily.get(name) or []
+            return vals[daily_idx] if daily_idx < len(vals) else default
+        code = int(h('weather_code', d('weather_code', -1)) or -1)
+        weather = WEATHER_CODE_TEXT.get(code, f'天气代码{code}' if code >= 0 else '天气未知')
+        temp = h('temperature_2m')
+        humidity = h('relative_humidity_2m')
+        pop = h('precipitation_probability')
+        precipitation = h('precipitation')
+        wind = h('wind_speed_10m')
+        tmax = d('temperature_2m_max')
+        tmin = d('temperature_2m_min')
+        pop_max = d('precipitation_probability_max')
+        hour_label = str(times[idx]).replace('T', ' ')
+        rain_tip = ''
+        try:
+            if pop is not None and float(pop) >= 50:
+                rain_tip = '，降雨概率较高，出门建议带伞'
+            elif precipitation is not None and float(precipitation) > 0:
+                rain_tip = '，可能有降水，出门留意路面'
+            else:
+                rain_tip = '，降雨概率不高'
+        except Exception:
+            rain_tip = ''
+        city = str(item.get('city') or '')
+        answer = (
+            f"{city}{hour_label}左右{weather}，气温约{temp}℃，湿度{humidity}%"
+            f"{rain_tip}。今天气温约{tmin}-{tmax}℃，全天最高降雨概率约{pop_max}%。"
+        )
+        return {
+            'ok': True,
+            'provider': 'local_weather_cache',
+            'query': f'{city}{target_prefix} {target_hour:02d}:00 天气',
+            'answer': answer,
+            'results': [
+                {
+                    'title': f'{city}小时级天气缓存',
+                    'url': 'local://weather-cache',
+                    'content': answer,
+                    'score': 1.0,
+                }
+            ],
+            'http_status': None,
+            'error': None,
+            'elapsed_ms': 0,
+            'cache': {
+                'hit': True,
+                'updated_at': item.get('updated_at'),
+                'expires_at': item.get('expires_at'),
+                'provider': item.get('provider'),
+                'hour': hour_label,
+            },
+        }
+
+
 def tavily_search(
     query: str,
     session_id: str,
@@ -4218,6 +4505,11 @@ class ChatGraph:
         self._pending_clarifications: Dict[str, Dict[str, Any]] = {}
         self._session_turns: Dict[str, int] = {}
         self._default_city = os.getenv('DEFAULT_CITY', '上海')
+        self._weather_cache = WeatherCache(WEATHER_CACHE_PATH)
+        prefetch_cities = WEATHER_PREFETCH_CITIES or [self._default_city]
+        if self._default_city and self._default_city not in prefetch_cities:
+            prefetch_cities.append(self._default_city)
+        self._weather_cache.start_prefetch(prefetch_cities)
         self._memory_top_k = max(1, int(os.getenv('MEMORY_TOP_K', '5')))
         self._memory_min_score = max(0.0, min(1.0, float(os.getenv('MEMORY_MIN_SCORE', '0.3'))))
         self._memory_backend_mode = 'fallback_in_memory'
@@ -4281,6 +4573,9 @@ class ChatGraph:
 
     def memory_health(self) -> Dict[str, Any]:
         return self._memory_backend_health()
+
+    def weather_cache_status(self) -> Dict[str, Any]:
+        return self._weather_cache.status()
 
     def list_long_term_memories(self, user_id: str, limit: int = 50) -> List[Dict[str, Any]]:
         try:
@@ -4918,6 +5213,16 @@ class ChatGraph:
                 'results': [],
                 'error': 'MCP_CONTENT_SEARCH_ENABLED disabled',
             }
+        elif canonicalize_intent(state.get('intent')) == 'weather_query':
+            slots = state.get('slots', {}) or {}
+            city = str(slots.get('city') or slots.get('location') or self._default_city or '').strip()
+            date_key = _weather_date_key(str(slots.get('date') or 'today'))
+            result = self._weather_cache.lookup(city, date_key=date_key) or tavily_search(
+                query,
+                state.get('session_id', ''),
+                state.get('user_text', ''),
+                max_results=1,
+            )
         else:
             result = tavily_search(
                 query,
@@ -4936,6 +5241,7 @@ class ChatGraph:
             'error': result.get('error'),
             'http_status': result.get('http_status'),
             'elapsed_ms': result.get('elapsed_ms', 0),
+            'cache': result.get('cache'),
             'request': request,
         }
         state['mcp_result'] = structured
@@ -5173,9 +5479,11 @@ class ChatGraph:
             timing_parts.extend(timing_chunk('respond.persist_shortcut', t0))
             return 'memory', timing_parts
 
-        search_attempted = should_search(effective_user_text)
-        search_context = ''
-        tavily_data: Dict[str, Any] = {}
+        existing_mcp_context = str(state.get('mcp_context') or '').strip()
+        existing_mcp_result = state.get('mcp_result') if isinstance(state.get('mcp_result'), dict) else {}
+        search_attempted = should_search(effective_user_text) and not existing_mcp_context
+        search_context = existing_mcp_context
+        tavily_data: Dict[str, Any] = dict(existing_mcp_result or {})
 
         clock = format_clock_context()
         if search_attempted:
@@ -6064,6 +6372,7 @@ def health() -> dict:
             'search_depth': TAVILY_SEARCH_DEPTH,
             'max_results': TAVILY_MAX_RESULTS,
         },
+        'weather_cache': chat_graph.weather_cache_status(),
         'clock': {'tz': TZ_NAME, 'now': format_clock_context()},
         'log_files': {
             'chat': str(LOG_PATH),

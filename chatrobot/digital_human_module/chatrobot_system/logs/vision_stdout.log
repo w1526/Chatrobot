@@ -55,3 +55,5 @@
 2026-05-17 08:29:11,736 [INFO] digital_human generate mode=flashhead_2d user=wangca text=今天上海天气不错，气温大约21到28度，有点潮湿闷热，穿点透气的衣服去散步吧。
 2026-05-17 08:29:16,414 [INFO] generated new fontManager
 2026-05-17 08:46:56,192 [INFO] digital_human generate mode=flashhead_2d user=wangca text=今天上海天气晴朗，气温大约21到28度，有点潮湿闷热，出门记得穿轻薄透气的衣服哦。
+2026-05-18 06:25:26,218 [INFO] digital_human generate mode=flashhead_2d user=wangca text=今天上海天气多云，气温在21到29度之间，有点潮湿，出门记得穿轻薄透气的衣服哦。
+2026-05-18 06:27:47,565 [INFO] digital_human generate mode=flashhead_2d user=wangca text=哎呀，身体不舒服啊，先别着急嘛。你最近是不是又熬夜了？多休息一下，喝点热水，看看能不能舒服点。如果还是不好，记得给家人说一声哦。今天天气还可以，等身体好点再去散
