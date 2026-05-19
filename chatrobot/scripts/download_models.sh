@@ -25,6 +25,10 @@ USE_HF_MIRROR="${USE_HF_MIRROR:-1}"
 DOWNLOAD_DIGITAL_HUMAN="${DOWNLOAD_DIGITAL_HUMAN:-1}"
 DOWNLOAD_TTS_CODE="${DOWNLOAD_TTS_CODE:-1}"
 DOWNLOAD_FLASHHEAD_CODE="${DOWNLOAD_FLASHHEAD_CODE:-1}"
+DOWNLOAD_LIVETALKING_CODE="${DOWNLOAD_LIVETALKING_CODE:-1}"
+DOWNLOAD_MUSETALK_CODE="${DOWNLOAD_MUSETALK_CODE:-1}"
+DOWNLOAD_MUSETALK_WEIGHTS="${DOWNLOAD_MUSETALK_WEIGHTS:-0}"
+DOWNLOAD_MUSETALK_AUX_WEIGHTS="${DOWNLOAD_MUSETALK_AUX_WEIGHTS:-1}"
 INCLUDE_LOCAL_LLM="${INCLUDE_LOCAL_LLM:-0}"
 
 # IDOL and EmoTalk public checkpoint locations vary by implementation.
@@ -32,6 +36,7 @@ INCLUDE_LOCAL_LLM="${INCLUDE_LOCAL_LLM:-0}"
 #   IDOL_REPO_ID=owner/repo EMOTALK_REPO_ID=owner/repo bash scripts/download_models.sh
 IDOL_REPO_ID="${IDOL_REPO_ID:-}"
 EMOTALK_REPO_ID="${EMOTALK_REPO_ID:-}"
+MUSETALK_HF_REPO_ID="${MUSETALK_HF_REPO_ID:-TMElyralab/MuseTalk}"
 
 mkdir -p "${LOG_DIR}" "${MODEL_ROOT}"
 
@@ -223,6 +228,60 @@ download_optional_hf_repo() {
   download_model "${name}" "${dest}" "" "${repo_id}"
 }
 
+download_hf_files() {
+  local name="$1"
+  local repo_id="$2"
+  local dest="$3"
+  shift 3
+
+  if is_done "${dest}"; then
+    log "SKIP ${name}: already marked complete at ${dest}"
+    return 0
+  fi
+  if [[ "${USE_HF_MIRROR}" != "1" ]]; then
+    log "SKIP ${name}: USE_HF_MIRROR=0"
+    return 0
+  fi
+  if ! need_command hf && ! need_command huggingface-cli; then
+    log "SKIP ${name}: Hugging Face CLI not found."
+    return 0
+  fi
+
+  mkdir -p "${dest}"
+  export HF_ENDPOINT
+  export HF_HUB_ENABLE_HF_TRANSFER="${HF_HUB_ENABLE_HF_TRANSFER:-0}"
+  log "Downloading selected files via Hugging Face mirror ${HF_ENDPOINT}: ${repo_id} -> ${dest}"
+  if need_command hf; then
+    if hf download "${repo_id}" --local-dir "${dest}" "$@" 2>&1 | tee -a "${LOG_FILE}"; then
+      mark_done "${dest}" "hf:${repo_id}:selected"
+      return 0
+    fi
+  elif need_command huggingface-cli; then
+    if huggingface-cli download "${repo_id}" --local-dir "${dest}" "$@" 2>&1 | tee -a "${LOG_FILE}"; then
+      mark_done "${dest}" "hf:${repo_id}:selected"
+      return 0
+    fi
+  fi
+  log "WARN ${name}: selected-file download failed. Place files manually at ${dest}."
+  return 0
+}
+
+create_musetalk_model_links() {
+  local repo_dir="${MODEL_ROOT}/digital_human/MuseTalk"
+  local link_dir="${repo_dir}/models"
+  if [[ ! -d "${repo_dir}" ]]; then
+    log "SKIP MuseTalk model links: ${repo_dir} does not exist."
+    return 0
+  fi
+  mkdir -p "${link_dir}"
+  ln -sfn "../../musetalkV15" "${link_dir}/musetalkV15"
+  ln -sfn "../../sd-vae" "${link_dir}/sd-vae"
+  ln -sfn "../../whisper" "${link_dir}/whisper"
+  ln -sfn "../../dwpose" "${link_dir}/dwpose"
+  ln -sfn "../../face-parse-bisent" "${link_dir}/face-parse-bisent"
+  log "Ensured MuseTalk model symlinks under ${link_dir}"
+}
+
 main() {
   log "ChatRobot model download started"
   log "PROJECT_ROOT=${PROJECT_ROOT}"
@@ -291,6 +350,55 @@ main() {
   # Digital human models. SoulX has a known public HF repo; IDOL/EmoTalk are
   # left configurable because different projects use different checkpoint sets.
   if [[ "${DOWNLOAD_DIGITAL_HUMAN}" == "1" ]]; then
+    download_git_repo \
+      "LiveTalking realtime digital human service code" \
+      "https://github.com/lipku/LiveTalking.git" \
+      "${MODEL_ROOT}/digital_human/LiveTalking" \
+      "${DOWNLOAD_LIVETALKING_CODE}"
+
+    download_git_repo \
+      "MuseTalk inference code" \
+      "https://github.com/TMElyralab/MuseTalk.git" \
+      "${MODEL_ROOT}/digital_human/MuseTalk" \
+      "${DOWNLOAD_MUSETALK_CODE}"
+
+    if [[ "${DOWNLOAD_MUSETALK_WEIGHTS}" == "1" ]]; then
+      download_optional_hf_repo \
+        "MuseTalk 1.5 weights" \
+        "${MUSETALK_HF_REPO_ID}" \
+        "${MODEL_ROOT}/digital_human/musetalk"
+    else
+      log "SKIP MuseTalk 1.5 weights: DOWNLOAD_MUSETALK_WEIGHTS=0"
+    fi
+
+    if [[ "${DOWNLOAD_MUSETALK_AUX_WEIGHTS}" == "1" ]]; then
+      download_hf_files \
+        "MuseTalk SD-VAE" \
+        "stabilityai/sd-vae-ft-mse" \
+        "${MODEL_ROOT}/digital_human/sd-vae" \
+        config.json diffusion_pytorch_model.bin
+
+      download_hf_files \
+        "MuseTalk Whisper tiny" \
+        "openai/whisper-tiny" \
+        "${MODEL_ROOT}/digital_human/whisper" \
+        config.json pytorch_model.bin preprocessor_config.json
+
+      download_hf_files \
+        "MuseTalk DWPose" \
+        "yzd-v/DWPose" \
+        "${MODEL_ROOT}/digital_human/dwpose" \
+        dw-ll_ucoco_384.pth
+
+      download_hf_files \
+        "MuseTalk face-parse-bisent" \
+        "ManyOtherFunctions/face-parse-bisent" \
+        "${MODEL_ROOT}/digital_human/face-parse-bisent" \
+        79999_iter.pth resnet18-5c106cde.pth
+    else
+      log "SKIP MuseTalk auxiliary weights: DOWNLOAD_MUSETALK_AUX_WEIGHTS=0"
+    fi
+
     download_model \
       "SoulX-FlashHead-1_3B" \
       "${MODEL_ROOT}/digital_human/SoulX-FlashHead" \
@@ -308,6 +416,8 @@ main() {
       "https://github.com/Soul-AILab/SoulX-FlashHead.git" \
       "${MODEL_ROOT}/digital_human/SoulX-FlashHead-code" \
       "${DOWNLOAD_FLASHHEAD_CODE}"
+
+    create_musetalk_model_links
 
     download_optional_hf_repo \
       "IDOL" \

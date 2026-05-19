@@ -489,7 +489,37 @@ LangGraph 单节点调试接口。用于调试 `units`、`intent_slot`、`memory
 
 ### `GET vision_service:8003/health`
 
-输出数字人服务启用状态和 SoulX-FlashHead、IDOL、Emotalk 组件状态。
+输出数字人服务启用状态和 LiveTalking + MuseTalk 1.5、SoulX-FlashHead、IDOL、Emotalk 组件状态。
+
+### `POST /avatar/init`
+
+初始化实时 2D 数字人会话，复用 LiveTalking/MuseTalk avatar preparation 结果。
+
+请求：
+
+```json
+{"session_id":"wangca","avatar_id":"musetalk_avatar1","stream_mode":"websocket"}
+```
+
+输出含 `stream_url`，例如 `/ws/avatar/wangca`。
+
+### `POST /avatar/speak`
+
+请求：
+
+```json
+{"session_id":"wangca","avatar_id":"musetalk_avatar1","audio_path":"/app/tts_audio/a.wav","emotion":"neutral"}
+```
+
+输出：
+
+```json
+{"status":"streaming","mode":"livetalking_musetalk","stream_url":"/ws/avatar/wangca","stream_mode":"websocket"}
+```
+
+### `WebSocket /ws/avatar/{session_id}`
+
+实时推送数字人状态和帧。`frame` 事件中的 `data` 是 JPEG/PNG base64；`done.video_url` 可作为短片段 fallback。
 
 ### `POST /vision/generate`
 

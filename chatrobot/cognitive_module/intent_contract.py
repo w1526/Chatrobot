@@ -1350,19 +1350,89 @@ def _build_pending_clarification_state(
     }
 
 
-def build_prompt_summary(pending_state: Optional[Mapping[str, Any]] = None) -> str:
+def _normalize_dialog_context(dialog_context: Optional[Iterable[Any]], limit: int = 6) -> List[str]:
+    if not dialog_context:
+        return []
+    rows: List[str] = []
+    for item in dialog_context:
+        text = str(item or "").strip()
+        if text:
+            rows.append(text[:300])
+    return rows[-max(1, int(limit)) :]
+
+
+def _dialog_context_text(dialog_context: Optional[Iterable[Any]]) -> str:
+    return "\n".join(_normalize_dialog_context(dialog_context))
+
+
+def _looks_like_contextual_followup(text: str) -> bool:
+    raw = str(text or "").strip()
+    compact = re.sub(r"[\s，。！？!?,.]+", "", raw)
+    if not compact or len(compact) > 16:
+        return False
+    if any(k in compact for k in ("那", "呢", "这个", "那个", "刚才", "刚刚", "明天", "后天", "今天", "现在")):
+        return True
+    if _extract_city_from_text(raw):
+        return True
+    return False
+
+
+def _classify_with_dialog_context(text: str, pending_state: Optional[Mapping[str, Any]], dialog_context: Optional[Iterable[Any]]) -> Optional[IntentDetectionResult]:
+    raw = str(text or "").strip()
+    context_text = _dialog_context_text(dialog_context)
+    if not raw or not context_text or not _looks_like_contextual_followup(raw):
+        return None
+    if any(k in context_text for k in ("天气", "气温", "温度", "下雨", "下雪", "空气质量", "冷不冷", "热不热", "多少度")):
+        city_in_current = any(city_name in raw for city_name in _CITY_NAMES)
+        city = (_extract_city_from_text(raw) if city_in_current else "") or _extract_city_from_text(context_text)
+        date = _normalize_date_text(raw)
+        slots: Dict[str, Any] = {}
+        if city:
+            slots["city"] = city
+        if date and date != raw.strip(" ，。！？!?,."):
+            slots["date"] = date
+        payload = {
+            "intent": "weather_query",
+            "confidence": 0.82,
+            "utterance_type": "request",
+            "slots": slots,
+            "normalized_text": f"查询{city or ''}{_date_label(str(slots.get('date') or ''))}天气".strip(),
+        }
+        result = validate_intent_payload(
+            raw,
+            payload,
+            pending_state=pending_state,
+            source="context_rule_fallback",
+            prompt_summary=build_prompt_summary(pending_state, dialog_context),
+        )
+        result.schema_validation["used_dialog_context"] = True
+        result.reasoning_summary = "规则兜底：根据短期对话上下文识别承接式意图"
+        return result
+    return None
+
+
+def build_prompt_summary(
+    pending_state: Optional[Mapping[str, Any]] = None,
+    dialog_context: Optional[Iterable[Any]] = None,
+) -> str:
     pending = _normalize_pending_state(pending_state)
+    context_count = len(_normalize_dialog_context(dialog_context))
+    suffix = f" + dialog_context({context_count})" if context_count else ""
     if pending:
         return (
             "固定意图枚举 + schema + pending 状态"
-            f"（intent={pending.get('intent')}, missing={pending.get('missing_slots')}）"
+            f"（intent={pending.get('intent')}, missing={pending.get('missing_slots')}）{suffix}"
         )
-    return "固定意图枚举 + schema + pending 状态"
+    return f"固定意图枚举 + schema + pending 状态{suffix}"
 
 
-def build_intent_system_prompt(pending_state: Optional[Mapping[str, Any]] = None) -> str:
+def build_intent_system_prompt(
+    pending_state: Optional[Mapping[str, Any]] = None,
+    dialog_context: Optional[Iterable[Any]] = None,
+) -> str:
     pending = _normalize_pending_state(pending_state)
     pending_json = json.dumps(pending, ensure_ascii=False, indent=2) if pending else "{}"
+    context_json = json.dumps(_normalize_dialog_context(dialog_context), ensure_ascii=False, indent=2)
     return f"""你是聊天机器人中的小规模 LLM 语义解析器，负责意图分类、槽位提取、statement/request 边界判断。
 
 最高优先级约束：
@@ -1499,6 +1569,10 @@ utterance_type 判断规则：
 - 不能只看到“上海”就识别为 weather_query 或 memory_update。
 - 必须根据句式判断用户是在陈述，还是在请求动作。
 - 用户问“你刚才说/问/指的是什么、哪里、什么时候、什么意思”是在追问机器人上一句，不是新的天气/提醒/内容/健康动作请求，应输出 chat。
+- dialog_context 是最近短期对话上下文，只能用于理解“那明天呢”“这个呢”“刚才那个呢”等承接式省略表达。
+- 如果当前输入是完整新请求或新陈述，优先依据当前输入，不要被 dialog_context 带偏。
+- 如果当前输入明显承接上一轮任务，可以从 dialog_context 继承上一轮明确出现的任务类型和槽位，例如上一轮问“成都天气”，当前说“那明天呢”，可输出 weather_query，slots={{"city":"成都","date":"tomorrow"}}。
+- 不要把 dialog_context 中的闲聊或助手回复保存成 memory_candidates。
 
 输出 JSON 格式必须完全包含这些字段：
 {{
@@ -1568,6 +1642,10 @@ utterance_type 判断规则：
 pending clarification 状态如下，会随用户输入一并提供：
 pending_clarification:
 {pending_json}
+
+最近短期对话上下文如下，会随用户输入一并提供：
+dialog_context:
+{context_json}
 
 pending 处理规则：
 1. 如果 pending 存在，且用户回答的是缺失槽位，输出原 pending intent，utterance_type=answer，并合并 filled_slots。
@@ -1806,15 +1884,16 @@ class DashScopeStructuredIntentSlots:
         text: str,
         raw_user_text: str = "",
         pending_state: Optional[Mapping[str, Any]] = None,
+        dialog_context: Optional[Iterable[Any]] = None,
     ) -> IntentDetectionResult:
         user_text = str(raw_user_text or text or "").strip()
-        prompt_summary = build_prompt_summary(pending_state)
+        prompt_summary = build_prompt_summary(pending_state, dialog_context)
         if self.enable_remote and DASHSCOPE_API_KEY and requests is not None:
-            remote = self._extract_remote(user_text, pending_state)
+            remote = self._extract_remote(user_text, pending_state, dialog_context)
             if remote is not None:
                 self.last_result = remote
                 return remote
-        fallback = _classify_rule_result(user_text, pending_state)
+        fallback = _classify_with_dialog_context(user_text, pending_state, dialog_context) or _classify_rule_result(user_text, pending_state)
         fallback.source = "rule_fallback"
         fallback.prompt_summary = prompt_summary
         fallback.fallback_reason = "dashscope_disabled_or_unavailable"
@@ -1824,12 +1903,19 @@ class DashScopeStructuredIntentSlots:
         self.last_result = fallback
         return fallback
 
-    def _extract_remote(self, user_text: str, pending_state: Optional[Mapping[str, Any]]) -> Optional[IntentDetectionResult]:
-        system_prompt = build_intent_system_prompt(pending_state)
-        prompt_summary = build_prompt_summary(pending_state)
+    def _extract_remote(
+        self,
+        user_text: str,
+        pending_state: Optional[Mapping[str, Any]],
+        dialog_context: Optional[Iterable[Any]] = None,
+    ) -> Optional[IntentDetectionResult]:
+        context_rows = _normalize_dialog_context(dialog_context)
+        system_prompt = build_intent_system_prompt(pending_state, context_rows)
+        prompt_summary = build_prompt_summary(pending_state, context_rows)
         user_payload = {
             "user_text": user_text,
             "pending_clarification": _normalize_pending_state(pending_state) or None,
+            "dialog_context": context_rows,
         }
         payload = {
             "model": self.model,
@@ -1855,7 +1941,7 @@ class DashScopeStructuredIntentSlots:
             )
             elapsed_ms = (time.perf_counter() - started) * 1000
             if resp.status_code != 200:
-                fallback = _classify_rule_result(user_text, pending_state)
+                fallback = _classify_with_dialog_context(user_text, pending_state, context_rows) or _classify_rule_result(user_text, pending_state)
                 fallback.raw_output = (resp.text or "")[:1000]
                 fallback.prompt_summary = prompt_summary
                 fallback.fallback_reason = f"dashscope_http_{resp.status_code}"
@@ -1869,6 +1955,9 @@ class DashScopeStructuredIntentSlots:
             content = str(message.get("content") or "") if isinstance(message, Mapping) else ""
         except Exception as exc:
             fallback = _classify_rule_result(user_text, pending_state)
+            context_fallback = _classify_with_dialog_context(user_text, pending_state, context_rows)
+            if context_fallback is not None:
+                fallback = context_fallback
             fallback.prompt_summary = prompt_summary
             fallback.fallback_reason = f"dashscope_exception:{type(exc).__name__}"
             fallback.schema_validation["used_rule_fallback"] = True
@@ -1878,7 +1967,7 @@ class DashScopeStructuredIntentSlots:
 
         obj = _json_object_from_llm_text(content)
         if obj is None:
-            fallback = _classify_rule_result(user_text, pending_state)
+            fallback = _classify_with_dialog_context(user_text, pending_state, context_rows) or _classify_rule_result(user_text, pending_state)
             fallback.raw_output = content
             fallback.prompt_summary = prompt_summary
             fallback.before_validation = {}
@@ -1897,6 +1986,7 @@ class DashScopeStructuredIntentSlots:
             raw_output=content,
             prompt_summary=prompt_summary,
         )
+        result.schema_validation["used_dialog_context"] = bool(context_rows)
         result.reasoning_summary = "DashScope structured fixed intent+slots"
         return result
 

@@ -9,6 +9,12 @@ from __future__ import annotations
 
 import logging
 import os
+import asyncio
+import queue
+import base64
+import shlex
+import audioop
+import math
 import subprocess
 import sys
 import threading
@@ -22,13 +28,18 @@ from concurrent.futures import ThreadPoolExecutor
 from pathlib import Path
 from typing import Any, Dict, List, Optional
 
-from fastapi import FastAPI
+import requests
+from fastapi import FastAPI, Request, WebSocket, WebSocketDisconnect
 from fastapi.staticfiles import StaticFiles
 from pydantic import BaseModel
 
 
-LOG_PATH = Path('/app/chatrobot_system/logs/vision_stdout.log')
-LOG_PATH.parent.mkdir(parents=True, exist_ok=True)
+LOG_PATH = Path(os.getenv('VISION_LOG_PATH', '/app/chatrobot_system/logs/vision_stdout.log'))
+try:
+    LOG_PATH.parent.mkdir(parents=True, exist_ok=True)
+except OSError:
+    LOG_PATH = Path(os.getenv('VISION_LOG_FALLBACK_PATH', '/tmp/chatrobot/vision_stdout.log'))
+    LOG_PATH.parent.mkdir(parents=True, exist_ok=True)
 
 logging.basicConfig(
     level=logging.INFO,
@@ -44,16 +55,28 @@ def _env_bool(name: str, default: str = '0') -> bool:
 
 DIGITAL_HUMAN_ENABLED = _env_bool('DIGITAL_HUMAN_ENABLED', '0')
 DIGITAL_HUMAN_DEFAULT_MODE = os.getenv('DIGITAL_HUMAN_DEFAULT_MODE', 'flashhead_2d')
+DIGITAL_HUMAN_BACKEND = os.getenv('DIGITAL_HUMAN_BACKEND', os.getenv('DIGITAL_HUMAN_DEFAULT_MODE', 'flashhead_2d')).strip() or 'flashhead_2d'
+DIGITAL_HUMAN_STREAM_MODE = os.getenv('DIGITAL_HUMAN_STREAM_MODE', 'websocket').strip().lower() or 'websocket'
 DIGITAL_HUMAN_TIMEOUT = int(os.getenv('DIGITAL_HUMAN_TIMEOUT', '1800'))
 DIGITAL_HUMAN_ASYNC_ENABLED = _env_bool('DIGITAL_HUMAN_ASYNC_ENABLED', '1')
 DIGITAL_HUMAN_MAX_WORKERS = max(1, int(os.getenv('DIGITAL_HUMAN_MAX_WORKERS', '1')))
 DIGITAL_HUMAN_QUEUE_LIMIT = max(1, int(os.getenv('DIGITAL_HUMAN_QUEUE_LIMIT', '4')))
 DIGITAL_HUMAN_REALTIME_TARGET_MS = max(100, int(os.getenv('DIGITAL_HUMAN_REALTIME_TARGET_MS', '1200')))
 FLASHHEAD_INPROCESS_ENABLED = _env_bool('FLASHHEAD_INPROCESS_ENABLED', '1')
+DIGITAL_HUMAN_FRAME_POLL_MS = max(20, int(os.getenv('DIGITAL_HUMAN_FRAME_POLL_MS', '40')))
+DIGITAL_HUMAN_STREAM_IDLE_TIMEOUT = max(5, int(os.getenv('DIGITAL_HUMAN_STREAM_IDLE_TIMEOUT', '180')))
+DIGITAL_HUMAN_BUILTIN_2D_FALLBACK = _env_bool('DIGITAL_HUMAN_BUILTIN_2D_FALLBACK', '1')
+DIGITAL_HUMAN_BUILTIN_2D_FPS = max(8, min(30, int(os.getenv('DIGITAL_HUMAN_BUILTIN_2D_FPS', '20'))))
 
 OUTPUT_DIR = Path(os.getenv('DIGITAL_HUMAN_OUTPUT_DIR', '/app/digital_human_outputs'))
 TTS_AUDIO_DIR = Path(os.getenv('TTS_AUDIO_DIR', '/app/tts_audio'))
-OUTPUT_DIR.mkdir(parents=True, exist_ok=True)
+try:
+    OUTPUT_DIR.mkdir(parents=True, exist_ok=True)
+except OSError:
+    OUTPUT_DIR = Path(os.getenv('DIGITAL_HUMAN_OUTPUT_FALLBACK_DIR', '/tmp/chatrobot/digital_human_outputs'))
+    OUTPUT_DIR.mkdir(parents=True, exist_ok=True)
+UPLOAD_AUDIO_DIR = OUTPUT_DIR / 'uploaded_audio'
+UPLOAD_AUDIO_DIR.mkdir(parents=True, exist_ok=True)
 
 FLASHHEAD_ROOT = Path(os.getenv('FLASHHEAD_ROOT', '/app/repos/FlashHead'))
 FLASHHEAD_CKPT_DIR = Path(os.getenv('FLASHHEAD_CKPT_DIR', '/app/models/SoulX-FlashHead-1_3B'))
@@ -70,6 +93,32 @@ EMOTALK_ROOT = Path(os.getenv('EMOTALK_ROOT', '/app/repos/Emotalk'))
 EMOTALK_ENTRY = os.getenv('EMOTALK_ENTRY', 'demo.py')
 EMOTALK_CKPT_PATH = Path(os.getenv('EMOTALK_CKPT_PATH', '/app/models/EmoTalk/pretrain_model/EmoTalk.pth'))
 
+LIVETALKING_DIR = Path(os.getenv('LIVETALKING_DIR', '/models/digital_human/LiveTalking'))
+LIVETALKING_URL = os.getenv('LIVETALKING_URL', '').strip().rstrip('/')
+LIVETALKING_TIMEOUT = max(3, int(os.getenv('LIVETALKING_TIMEOUT', '30')))
+MUSETALK_ROOT = Path(os.getenv('MUSETALK_ROOT', '/models/digital_human/MuseTalk'))
+MUSETALK_MODEL_DIR = Path(os.getenv('MUSETALK_MODEL_DIR', '/models/digital_human/musetalk'))
+MUSETALK_V15_MODEL_DIR = Path(os.getenv('MUSETALK_V15_MODEL_DIR', '/models/digital_human/musetalkV15'))
+MUSETALK_VAE_DIR = Path(os.getenv('MUSETALK_VAE_DIR', '/models/digital_human/sd-vae'))
+MUSETALK_WHISPER_DIR = Path(os.getenv('MUSETALK_WHISPER_DIR', '/models/digital_human/whisper'))
+MUSETALK_DWPOSE_DIR = Path(os.getenv('MUSETALK_DWPOSE_DIR', '/models/digital_human/dwpose'))
+MUSETALK_FACE_PARSE_DIR = Path(os.getenv('MUSETALK_FACE_PARSE_DIR', '/models/digital_human/face-parse-bisent'))
+AVATAR_ASSET_DIR = Path(os.getenv('AVATAR_ASSET_DIR', '/models/digital_human/avatars'))
+MUSETALK_DEFAULT_IMAGE = Path(os.getenv('MUSETALK_DEFAULT_IMAGE', str(FLASHHEAD_DEFAULT_IMAGE)))
+MUSETALK_DEFAULT_VIDEO_RAW = os.getenv('MUSETALK_DEFAULT_VIDEO', '').strip()
+MUSETALK_DEFAULT_VIDEO = Path(MUSETALK_DEFAULT_VIDEO_RAW) if MUSETALK_DEFAULT_VIDEO_RAW else None
+MUSETALK_DEFAULT_AVATAR_ID = os.getenv('MUSETALK_DEFAULT_AVATAR_ID', 'musetalk_avatar1').strip() or 'musetalk_avatar1'
+MUSETALK_FPS = max(1, int(os.getenv('MUSETALK_FPS', '25')))
+MUSETALK_BATCH_SIZE = max(1, int(os.getenv('MUSETALK_BATCH_SIZE', '4')))
+MUSETALK_EXTRA_MARGIN = max(0, int(os.getenv('MUSETALK_EXTRA_MARGIN', '10')))
+MUSETALK_PARSING_MODE = os.getenv('MUSETALK_PARSING_MODE', 'jaw').strip() or 'jaw'
+MUSETALK_USE_FLOAT16 = _env_bool('MUSETALK_USE_FLOAT16', '0')
+MUSETALK_USE_SAVED_COORD = _env_bool('MUSETALK_USE_SAVED_COORD', '1')
+MUSETALK_SAVE_COORD = _env_bool('MUSETALK_SAVE_COORD', '1')
+MUSETALK_CUDA_VISIBLE_DEVICES = os.getenv('MUSETALK_CUDA_VISIBLE_DEVICES', '').strip()
+MUSETALK_COMMAND_TEMPLATE = os.getenv('MUSETALK_COMMAND_TEMPLATE', '').strip()
+MUSETALK_FRAME_GLOB = os.getenv('MUSETALK_FRAME_GLOB', '*.jpg,*.jpeg,*.png').strip()
+
 
 app = FastAPI(title='Vision & Digital Human Service')
 app.mount('/outputs', StaticFiles(directory=str(OUTPUT_DIR)), name='digital_human_outputs')
@@ -80,6 +129,9 @@ _EXECUTOR = ThreadPoolExecutor(max_workers=DIGITAL_HUMAN_MAX_WORKERS)
 _FLASHHEAD_RUN_LOCK = threading.Lock()
 _FLASHHEAD_API: Dict[str, Any] | None = None
 _FLASHHEAD_PIPELINES: Dict[str, Dict[str, Any]] = {}
+_AVATAR_LOCK = threading.Lock()
+_AVATAR_SESSIONS: Dict[str, Dict[str, Any]] = {}
+_AVATAR_FRAME_QUEUES: Dict[str, "queue.Queue[Dict[str, Any]]"] = {}
 
 
 def _has_file(path: Path, *names: str) -> bool:
@@ -109,20 +161,92 @@ def _wav2vec_ready() -> bool:
     )
 
 
-def _torch_gpu_status() -> Dict[str, Any]:
+def _musetalk_v15_ready() -> bool:
+    return (
+        _has_file(MUSETALK_V15_MODEL_DIR, 'musetalk.json')
+        and _has_large_file(MUSETALK_V15_MODEL_DIR, 10 * 1024 * 1024, 'unet.pth')
+    )
+
+
+def _musetalk_repo_ready() -> bool:
+    return (MUSETALK_ROOT / 'scripts' / 'inference.py').exists()
+
+
+def _musetalk_aux_status() -> Dict[str, Any]:
+    status = {
+        'vae_dir': str(MUSETALK_VAE_DIR),
+        'vae_found': _has_file(MUSETALK_VAE_DIR, 'config.json') and _has_large_file(MUSETALK_VAE_DIR, 1024 * 1024, 'diffusion_pytorch_model.bin', 'diffusion_pytorch_model.safetensors'),
+        'whisper_dir': str(MUSETALK_WHISPER_DIR),
+        'whisper_found': (
+            _has_file(MUSETALK_WHISPER_DIR, 'config.json', 'preprocessor_config.json')
+            and _has_large_file(MUSETALK_WHISPER_DIR, 10 * 1024 * 1024, 'pytorch_model.bin', 'model.safetensors')
+        ),
+        'dwpose_dir': str(MUSETALK_DWPOSE_DIR),
+        'dwpose_found': _has_large_file(MUSETALK_DWPOSE_DIR, 1024 * 1024, 'dw-ll_ucoco_384.pth'),
+        'face_parse_dir': str(MUSETALK_FACE_PARSE_DIR),
+        'face_parse_found': (
+            _has_large_file(MUSETALK_FACE_PARSE_DIR, 1024 * 1024, '79999_iter.pth')
+            and _has_large_file(MUSETALK_FACE_PARSE_DIR, 1024 * 1024, 'resnet18-5c106cde.pth')
+        ),
+    }
+    missing = []
+    for key, label in [
+        ('vae_found', 'sd-vae'),
+        ('whisper_found', 'whisper-tiny'),
+        ('dwpose_found', 'DWPose'),
+        ('face_parse_found', 'face-parse-bisent'),
+    ]:
+        if not status[key]:
+            missing.append(label)
+    status['ready'] = not missing
+    status['missing'] = missing
+    return status
+
+
+def _musetalk_official_ready() -> bool:
+    return _musetalk_repo_ready() and _musetalk_v15_ready() and bool(_musetalk_aux_status().get('ready'))
+
+
+def _livetalking_repo_ready() -> bool:
+    return (LIVETALKING_DIR / 'app.py').exists()
+
+
+def _livetalking_url_ready() -> bool:
+    if not LIVETALKING_URL:
+        return False
+    try:
+        resp = requests.get(f'{LIVETALKING_URL}/', timeout=3)
+        return resp.status_code < 500
+    except Exception:
+        return False
+
+
+def _is_realtime_2d_mode(mode: str = '') -> bool:
+    raw = (mode or DIGITAL_HUMAN_BACKEND or '').strip().lower()
+    return raw in {'musetalk', 'musetalk_v15', 'livetalking_musetalk', 'livetalking', 'realtime_2d'}
+
+
+def _torch_gpu_status(load_torch: bool | None = None) -> Dict[str, Any]:
     status: Dict[str, Any] = {
         'nvidia_visible_devices': os.getenv('NVIDIA_VISIBLE_DEVICES', ''),
         'cuda_visible_devices': os.getenv('CUDA_VISIBLE_DEVICES', ''),
         'torch_found': importlib.util.find_spec('torch') is not None,
+        'torch_checked': False,
         'cuda_available': False,
         'device_count': 0,
         'devices': [],
     }
     if not status['torch_found']:
         return status
+    if load_torch is None:
+        load_torch = _env_bool('DIGITAL_HUMAN_HEALTH_CHECK_TORCH', '0')
+    if not load_torch:
+        status['note'] = 'Set DIGITAL_HUMAN_HEALTH_CHECK_TORCH=1 to import torch during health checks.'
+        return status
     try:
         import torch
 
+        status['torch_checked'] = True
         status['torch_version'] = getattr(torch, '__version__', '')
         status['torch_cuda_version'] = getattr(torch.version, 'cuda', '')
         status['cuda_available'] = bool(torch.cuda.is_available())
@@ -141,7 +265,7 @@ def _torch_gpu_status() -> Dict[str, Any]:
 
 
 def _gpu_ready() -> bool:
-    status = _torch_gpu_status()
+    status = _torch_gpu_status(load_torch=True)
     return bool(status.get('cuda_available') and status.get('device_count'))
 
 
@@ -230,7 +354,35 @@ class VisionRequest(BaseModel):
     audio_path: str = ''
     image_path: str = ''
     model_type: str = ''
+    session_id: str = ''
+    turn_id: int = 0
+    segment_index: int = -1
     timeout_sec: Optional[int] = None
+
+
+class AvatarInitRequest(BaseModel):
+    avatar_id: str = ''
+    session_id: str = ''
+    image_path: str = ''
+    video_path: str = ''
+    force: bool = False
+    backend: str = ''
+    stream_mode: str = ''
+
+
+class AvatarSpeakRequest(BaseModel):
+    avatar_id: str = ''
+    session_id: str = ''
+    audio_path: str = ''
+    audio_url: str = ''
+    image_path: str = ''
+    video_path: str = ''
+    emotion: str = 'neutral'
+    expression: str = ''
+    text: str = ''
+    timeout_sec: Optional[int] = None
+    stream_mode: str = ''
+    fallback_video: bool = True
 
 
 class IdolRequest(BaseModel):
@@ -260,6 +412,9 @@ class VisionResponse(BaseModel):
     available: Dict[str, Any] | None = None
     image_url: str | None = None
     video_url: str | None = None
+    stream_url: str | None = None
+    stream_mode: str | None = None
+    webrtc: Dict[str, Any] | None = None
     output_path: str | None = None
     animation_data: Dict[str, Any] | None = None
     details: Dict[str, Any] | None = None
@@ -269,8 +424,9 @@ def _component_status() -> Dict[str, Any]:
     flashhead_entry = FLASHHEAD_ROOT / 'generate_video.py'
     idol_entry = IDOL_ROOT / 'run_demo.py'
     emotalk_entry = EMOTALK_ROOT / EMOTALK_ENTRY
-    dependency_modules = ['torch', 'torchvision', 'xformers', 'xfuser', 'diffusers', 'transformers', 'cv2', 'librosa', 'mediapipe', 'decord']
+    dependency_modules = ['torch', 'torchvision', 'xformers', 'xfuser', 'diffusers', 'transformers', 'cv2', 'librosa', 'mediapipe', 'decord', 'omegaconf', 'ffmpeg', 'moviepy']
     gpu = _torch_gpu_status()
+    musetalk_aux = _musetalk_aux_status()
     return {
         'enabled': DIGITAL_HUMAN_ENABLED,
         'async_enabled': DIGITAL_HUMAN_ASYNC_ENABLED,
@@ -279,12 +435,41 @@ def _component_status() -> Dict[str, Any]:
         'real_time_target_ms': DIGITAL_HUMAN_REALTIME_TARGET_MS,
         'flashhead_inprocess_enabled': FLASHHEAD_INPROCESS_ENABLED,
         'flashhead_pipeline_cache_size': len(_FLASHHEAD_PIPELINES),
+        'backend': DIGITAL_HUMAN_BACKEND,
+        'stream_mode': DIGITAL_HUMAN_STREAM_MODE,
         'default_mode': DIGITAL_HUMAN_DEFAULT_MODE,
         'output_dir': str(OUTPUT_DIR),
         'tts_audio_dir': str(TTS_AUDIO_DIR),
         'dependencies': {name: importlib.util.find_spec(name) is not None for name in dependency_modules},
         'gpu': gpu,
         'models': {
+            'livetalking_musetalk': {
+                'name': 'LiveTalking + MuseTalk 1.5',
+                'livetalking_dir': str(LIVETALKING_DIR),
+                'livetalking_repo_found': _livetalking_repo_ready(),
+                'livetalking_url': LIVETALKING_URL,
+                'livetalking_url_ready': _livetalking_url_ready(),
+                'musetalk_root': str(MUSETALK_ROOT),
+                'musetalk_repo_found': _musetalk_repo_ready(),
+                'musetalk_model_dir': str(MUSETALK_MODEL_DIR),
+                'musetalk_v15_model_dir': str(MUSETALK_V15_MODEL_DIR),
+                'musetalk_v15_found': _musetalk_v15_ready(),
+                'musetalk_aux': musetalk_aux,
+                'musetalk_official_ready': _musetalk_official_ready(),
+                'avatar_asset_dir': str(AVATAR_ASSET_DIR),
+                'default_image': str(MUSETALK_DEFAULT_IMAGE),
+                'default_image_found': MUSETALK_DEFAULT_IMAGE.exists(),
+                'default_video': str(MUSETALK_DEFAULT_VIDEO) if MUSETALK_DEFAULT_VIDEO else '',
+                'default_video_found': MUSETALK_DEFAULT_VIDEO.exists() if MUSETALK_DEFAULT_VIDEO else False,
+                'default_avatar_id': MUSETALK_DEFAULT_AVATAR_ID,
+                'fps': MUSETALK_FPS,
+                'batch_size': MUSETALK_BATCH_SIZE,
+                'cuda_visible_devices': MUSETALK_CUDA_VISIBLE_DEVICES,
+                'gpu_found': bool(gpu.get('cuda_available') and gpu.get('device_count')),
+                'command_template_configured': bool(MUSETALK_COMMAND_TEMPLATE),
+                'builtin_2d_fallback_enabled': DIGITAL_HUMAN_BUILTIN_2D_FALLBACK,
+                'builtin_2d_fps': DIGITAL_HUMAN_BUILTIN_2D_FPS,
+            },
             'soulx_flashhead_2d': {
                 'name': 'SoulX-FlashHead',
                 'repo_root': str(FLASHHEAD_ROOT),
@@ -346,7 +531,7 @@ def _patch_task(task_id: str, **updates: Any) -> None:
 def _queue_response(mode: str, task_id: str, req: VisionRequest) -> VisionResponse:
     return VisionResponse(
         status='queued',
-        message='FlashHead 真实视频推理已进入后台任务；前端先使用浏览器 2D 口型保证实时交互，视频完成后自动切换。',
+        message='FlashHead 真实视频推理已进入后台任务；前端保持真人照片预览，视频完成后自动切换播放。',
         mode=mode,
         enabled=True,
         task_id=task_id,
@@ -356,7 +541,7 @@ def _queue_response(mode: str, task_id: str, req: VisionRequest) -> VisionRespon
         available=_component_status(),
         animation_data={
             'talking': bool(req.audio_url or req.audio_urls or req.audio_path),
-            'source': 'browser_realtime_fallback',
+            'source': 'photo_video_pending',
             'target_ms': DIGITAL_HUMAN_REALTIME_TARGET_MS,
         },
     )
@@ -396,12 +581,12 @@ def _submit_flashhead_task(req: VisionRequest, mode: str) -> VisionResponse:
     if _count_active_tasks() >= DIGITAL_HUMAN_QUEUE_LIMIT:
         return VisionResponse(
             status='busy',
-            message='FlashHead 推理队列已满，前端继续使用浏览器 2D 数字人实时口型。',
+            message='FlashHead 推理队列已满，请稍后重试真人照片视频生成。',
             mode=mode,
             enabled=True,
             real_time_fallback=True,
             available=_component_status(),
-            animation_data={'talking': bool(req.audio_url or req.audio_urls or req.audio_path), 'source': 'browser_realtime_fallback'},
+            animation_data={'talking': bool(req.audio_url or req.audio_urls or req.audio_path), 'source': 'photo_video_pending'},
         )
     task_id = uuid.uuid4().hex
     _put_task(
@@ -504,16 +689,19 @@ def _resolve_audio_path(audio_path: str = '', audio_url: str = '', audio_urls: O
     return _audio_url_to_path(audio_url)
 
 
-def _run_command(cmd: List[str], cwd: Path, timeout_sec: int) -> Dict[str, Any]:
+def _run_command(cmd: List[str], cwd: Path, timeout_sec: int, env_overrides: Dict[str, str] | None = None) -> Dict[str, Any]:
     started_at = time.time()
     logger.info('Running digital human command cwd=%s cmd=%s', cwd, ' '.join(cmd))
+    env = os.environ.copy()
+    if env_overrides:
+        env.update(env_overrides)
     proc = subprocess.run(
         cmd,
         cwd=str(cwd),
         text=True,
         capture_output=True,
         timeout=timeout_sec,
-        env=os.environ.copy(),
+        env=env,
     )
     elapsed = round(time.time() - started_at, 3)
     result = {
@@ -528,8 +716,461 @@ def _run_command(cmd: List[str], cwd: Path, timeout_sec: int) -> Dict[str, Any]:
     return result
 
 
-def _output_file(suffix: str) -> Path:
+def _sanitize_output_token(raw: str, fallback: str = 'default') -> str:
+    clean = ''.join(ch if ch.isalnum() or ch in {'-', '_'} else '_' for ch in str(raw or '').strip())
+    clean = clean.strip('._')
+    return clean[:80] or fallback
+
+
+def _output_file(suffix: str, *, req: VisionRequest | None = None) -> Path:
+    if req is not None and int(getattr(req, 'segment_index', -1) or -1) >= 0:
+        session_id = _sanitize_output_token(str(getattr(req, 'session_id', '') or getattr(req, 'user_id', '') or 'default'))
+        turn_id = max(0, int(getattr(req, 'turn_id', 0) or 0))
+        segment_index = max(0, int(getattr(req, 'segment_index', 0) or 0))
+        filename = f'{session_id}_turn{turn_id:04d}_seg{segment_index:04d}{suffix}'
+        return OUTPUT_DIR / filename
     return OUTPUT_DIR / f'{uuid.uuid4().hex}{suffix}'
+
+
+def _avatar_id(raw: str = '') -> str:
+    return _sanitize_output_token(raw or MUSETALK_DEFAULT_AVATAR_ID, MUSETALK_DEFAULT_AVATAR_ID)
+
+
+def _stream_queue(session_id: str) -> "queue.Queue[Dict[str, Any]]":
+    sid = _sanitize_output_token(session_id or 'default')
+    with _AVATAR_LOCK:
+        q = _AVATAR_FRAME_QUEUES.get(sid)
+        if q is None:
+            q = queue.Queue(maxsize=300)
+            _AVATAR_FRAME_QUEUES[sid] = q
+        return q
+
+
+def _push_stream_event(session_id: str, event: Dict[str, Any]) -> None:
+    q = _stream_queue(session_id)
+    payload = dict(event)
+    payload.setdefault('session_id', session_id)
+    try:
+        q.put_nowait(payload)
+    except queue.Full:
+        try:
+            q.get_nowait()
+        except Exception:
+            pass
+        try:
+            q.put_nowait(payload)
+        except Exception:
+            logger.warning('avatar stream queue full session=%s event=%s', session_id, payload.get('type'))
+
+
+def _avatar_record(session_id: str, avatar_id: str = '') -> Dict[str, Any]:
+    sid = _sanitize_output_token(session_id or 'default')
+    aid = _avatar_id(avatar_id)
+    with _AVATAR_LOCK:
+        record = dict(_AVATAR_SESSIONS.get(sid) or {})
+        if not record:
+            record = {
+                'session_id': sid,
+                'avatar_id': aid,
+                'backend': DIGITAL_HUMAN_BACKEND,
+                'stream_mode': DIGITAL_HUMAN_STREAM_MODE,
+                'created_at': time.time(),
+                'prepared': False,
+            }
+        record['avatar_id'] = aid or record.get('avatar_id') or MUSETALK_DEFAULT_AVATAR_ID
+        _AVATAR_SESSIONS[sid] = record
+        return dict(record)
+
+
+def _set_avatar_record(session_id: str, updates: Dict[str, Any]) -> Dict[str, Any]:
+    sid = _sanitize_output_token(session_id or 'default')
+    with _AVATAR_LOCK:
+        record = dict(_AVATAR_SESSIONS.get(sid) or {'session_id': sid})
+        record.update(updates)
+        record['updated_at'] = time.time()
+        _AVATAR_SESSIONS[sid] = record
+        return dict(record)
+
+
+def _avatar_stream_url(session_id: str) -> str:
+    return f'/ws/avatar/{_sanitize_output_token(session_id or "default")}'
+
+
+def _avatar_output_dir(session_id: str, task_id: str) -> Path:
+    path = OUTPUT_DIR / 'musetalk_streams' / _sanitize_output_token(session_id or 'default') / task_id
+    path.mkdir(parents=True, exist_ok=True)
+    return path
+
+
+def _frame_patterns() -> List[str]:
+    return [item.strip() for item in MUSETALK_FRAME_GLOB.split(',') if item.strip()] or ['*.jpg', '*.png']
+
+
+def _read_frame_payload(path: Path, frame_index: int, session_id: str, task_id: str) -> Dict[str, Any]:
+    mime = 'image/png' if path.suffix.lower() == '.png' else 'image/jpeg'
+    data = base64.b64encode(path.read_bytes()).decode('ascii')
+    return {
+        'type': 'frame',
+        'session_id': session_id,
+        'task_id': task_id,
+        'frame_index': frame_index,
+        'mime': mime,
+        'data': data,
+        'timestamp': time.time(),
+    }
+
+
+def _stream_frames_from_dir(session_id: str, task_id: str, frame_dir: Path, stop_event: threading.Event) -> None:
+    seen: set[Path] = set()
+    frame_index = 0
+    idle_started = time.time()
+    while not stop_event.is_set():
+        files: List[Path] = []
+        for pattern in _frame_patterns():
+            files.extend(frame_dir.rglob(pattern))
+        files = sorted(set(files), key=lambda p: (p.stat().st_mtime_ns if p.exists() else 0, str(p)))
+        emitted = False
+        for path in files:
+            if path in seen or not path.is_file():
+                continue
+            try:
+                payload = _read_frame_payload(path, frame_index, session_id, task_id)
+            except Exception as exc:
+                logger.warning('failed to read musetalk frame %s: %s', path, exc)
+                seen.add(path)
+                continue
+            _push_stream_event(session_id, payload)
+            seen.add(path)
+            frame_index += 1
+            emitted = True
+        if emitted:
+            idle_started = time.time()
+        elif time.time() - idle_started > DIGITAL_HUMAN_STREAM_IDLE_TIMEOUT:
+            _push_stream_event(session_id, {'type': 'warning', 'task_id': task_id, 'message': 'MuseTalk frame directory has no new frames.'})
+            idle_started = time.time()
+        time.sleep(DIGITAL_HUMAN_FRAME_POLL_MS / 1000.0)
+
+
+def _format_musetalk_command(template: str, *, audio_path: Path, avatar_id: str, session_id: str, result_dir: Path) -> List[str]:
+    replacements = {
+        'audio_path': str(audio_path),
+        'avatar_id': avatar_id,
+        'session_id': session_id,
+        'result_dir': str(result_dir),
+        'musetalk_root': str(MUSETALK_ROOT),
+        'musetalk_model_dir': str(MUSETALK_MODEL_DIR),
+        'musetalk_v15_model_dir': str(MUSETALK_V15_MODEL_DIR),
+        'avatar_asset_dir': str(AVATAR_ASSET_DIR),
+        'fps': str(MUSETALK_FPS),
+    }
+    return shlex.split(template.format(**replacements))
+
+
+def _musetalk_source_path(req: AvatarSpeakRequest) -> Path:
+    for raw in (req.video_path, req.image_path, str(MUSETALK_DEFAULT_VIDEO) if MUSETALK_DEFAULT_VIDEO else '', str(MUSETALK_DEFAULT_IMAGE)):
+        if not raw:
+            continue
+        candidate = Path(raw)
+        if candidate.exists():
+            return candidate
+    return MUSETALK_DEFAULT_IMAGE
+
+
+def _write_musetalk_config(req: AvatarSpeakRequest, audio_path: Path, result_dir: Path, source_path: Path) -> tuple[Path, str]:
+    task_name = _sanitize_output_token(f'{req.session_id or "default"}_{uuid.uuid4().hex[:8]}', 'task')
+    output_name = f'{task_name}.mp4'
+    config_path = result_dir / f'{task_name}.yaml'
+    # MuseTalk's config is tiny and predictable; write it directly to avoid a
+    # runtime dependency on PyYAML in the service process.
+    config_path.write_text(
+        '\n'.join(
+            [
+                'task_0:',
+                f'  video_path: "{source_path}"',
+                f'  audio_path: "{audio_path}"',
+                f'  result_name: "{output_name}"',
+                '',
+            ]
+        ),
+        encoding='utf-8',
+    )
+    return config_path, output_name
+
+
+def _musetalk_public_video_url(path: Path) -> str:
+    try:
+        relative = path.relative_to(OUTPUT_DIR)
+    except ValueError:
+        public_video = OUTPUT_DIR / path.name
+        try:
+            public_video.write_bytes(path.read_bytes())
+            relative = public_video.relative_to(OUTPUT_DIR)
+        except Exception:
+            return ''
+    return f'/outputs/{relative.as_posix()}'
+
+
+def _run_musetalk_official_inference(task_id: str, req: AvatarSpeakRequest, audio_path: Path, result_dir: Path) -> Dict[str, Any]:
+    source_path = _musetalk_source_path(req)
+    if not source_path.exists():
+        raise RuntimeError(f'MuseTalk source image/video not found: {source_path}')
+    if not _musetalk_official_ready():
+        aux = _musetalk_aux_status()
+        raise RuntimeError(
+            'MuseTalk official inference is not ready. '
+            f'repo={_musetalk_repo_ready()} v15={_musetalk_v15_ready()} missing_aux={aux.get("missing")}'
+        )
+
+    config_path, output_name = _write_musetalk_config(req, audio_path, result_dir, source_path)
+    cmd = [
+        sys.executable,
+        '-m',
+        'scripts.inference',
+        '--inference_config',
+        str(config_path),
+        '--result_dir',
+        str(result_dir),
+        '--unet_model_path',
+        str(MUSETALK_V15_MODEL_DIR / 'unet.pth'),
+        '--unet_config',
+        str(MUSETALK_V15_MODEL_DIR / 'musetalk.json'),
+        '--whisper_dir',
+        str(MUSETALK_WHISPER_DIR),
+        '--vae_type',
+        str(MUSETALK_VAE_DIR),
+        '--version',
+        'v15',
+        '--fps',
+        str(MUSETALK_FPS),
+        '--batch_size',
+        str(MUSETALK_BATCH_SIZE),
+        '--extra_margin',
+        str(MUSETALK_EXTRA_MARGIN),
+        '--parsing_mode',
+        MUSETALK_PARSING_MODE,
+        '--output_vid_name',
+        output_name,
+    ]
+    if MUSETALK_USE_FLOAT16 and _gpu_ready():
+        cmd.append('--use_float16')
+    if MUSETALK_USE_SAVED_COORD:
+        cmd.append('--use_saved_coord')
+    if MUSETALK_SAVE_COORD:
+        cmd.append('--saved_coord')
+
+    env_overrides = {'CUDA_VISIBLE_DEVICES': MUSETALK_CUDA_VISIBLE_DEVICES} if MUSETALK_CUDA_VISIBLE_DEVICES else None
+    result = _run_command(cmd, MUSETALK_ROOT, _timeout(req.timeout_sec), env_overrides=env_overrides)
+    expected = result_dir / 'v15' / output_name
+    videos = [expected] if expected.exists() else []
+    videos.extend(path for path in sorted(result_dir.rglob('*.mp4'), key=lambda p: p.stat().st_mtime_ns if p.exists() else 0) if path not in videos)
+    if result['returncode'] != 0 or not videos:
+        result['expected_output'] = str(expected)
+        raise RuntimeError(f'MuseTalk official inference failed or produced no video: {result}')
+    output_path = videos[-1]
+    result.update(
+        {
+            'engine': 'official_musetalk_v15_inference',
+            'source_path': str(source_path),
+            'audio_path': str(audio_path),
+            'output_path': str(output_path),
+            'video_url': _musetalk_public_video_url(output_path),
+        }
+    )
+    return result
+
+
+def _call_livetalking_audio(session_id: str, audio_path: Path, avatar_id: str, text: str = '') -> Dict[str, Any]:
+    if not LIVETALKING_URL:
+        raise RuntimeError('LIVETALKING_URL is not configured.')
+    with audio_path.open('rb') as fh:
+        files = {'file': (audio_path.name, fh, 'audio/wav' if audio_path.suffix.lower() == '.wav' else 'application/octet-stream')}
+        data = {
+            'sessionid': session_id,
+            'session_id': session_id,
+            'avatar': avatar_id,
+            'avatar_id': avatar_id,
+            'type': 'echo',
+            'text': text or '',
+        }
+        resp = requests.post(f'{LIVETALKING_URL}/humanaudio', data=data, files=files, timeout=LIVETALKING_TIMEOUT)
+    try:
+        body = resp.json()
+    except Exception:
+        body = {'text': resp.text[-1000:]}
+    if resp.status_code >= 400:
+        raise RuntimeError(f'LiveTalking /humanaudio failed: HTTP {resp.status_code} {body}')
+    return {'status_code': resp.status_code, 'response': body}
+
+
+def _iter_builtin_2d_levels(audio_path: Path, fps: int) -> tuple[float, List[float]]:
+    """Return duration and normalized mouth levels for a local wav file.
+
+    The fallback is intentionally lightweight: it does not replace MuseTalk, but
+    it gives the frontend a real-time 2D avatar signal whenever model assets are
+    not mounted yet.
+    """
+    fps = max(8, min(30, int(fps or DIGITAL_HUMAN_BUILTIN_2D_FPS)))
+    try:
+        with wave.open(str(audio_path), 'rb') as src:
+            framerate = max(1, int(src.getframerate()))
+            sampwidth = max(1, int(src.getsampwidth()))
+            total_frames = max(1, int(src.getnframes()))
+            duration = min(max(total_frames / framerate, 0.8), float(os.getenv('DIGITAL_HUMAN_BUILTIN_2D_MAX_SEC', '30')))
+            frames_per_step = max(1, int(framerate / fps))
+            levels: List[float] = []
+            max_rms = float((1 << (8 * sampwidth - 1)) - 1) if sampwidth <= 4 else 32767.0
+            steps = max(1, int(duration * fps))
+            for _ in range(steps):
+                frames = src.readframes(frames_per_step)
+                if not frames:
+                    levels.append(0.0)
+                    continue
+                rms = audioop.rms(frames, sampwidth)
+                level = min(1.0, max(0.0, rms / max(1.0, max_rms) * 8.0))
+                levels.append(level)
+            return duration, levels
+    except Exception as exc:
+        logger.warning('builtin 2D audio envelope fallback session audio=%s err=%s', audio_path, exc)
+        duration = 2.0
+        levels = [
+            max(0.0, min(1.0, 0.35 + 0.28 * math.sin(i * 0.85) + 0.18 * math.sin(i * 1.7)))
+            for i in range(int(duration * fps))
+        ]
+        return duration, levels
+
+
+def _run_builtin_2d_stream_task(task_id: str, req: AvatarSpeakRequest, audio_path: Path) -> None:
+    session_id = _sanitize_output_token(req.session_id or 'default')
+    avatar_id = _avatar_id(req.avatar_id)
+    fps = DIGITAL_HUMAN_BUILTIN_2D_FPS
+    duration, levels = _iter_builtin_2d_levels(audio_path, fps)
+    _push_stream_event(
+        session_id,
+        {
+            'type': 'start',
+            'task_id': task_id,
+            'avatar_id': avatar_id,
+            'mode': 'builtin_2d',
+            'stream_mode': 'websocket',
+            'message': '内置 2D 数字人实时驱动已启动。',
+            'duration_sec': round(duration, 3),
+            'fps': fps,
+        },
+    )
+    started = time.time()
+    for frame_index, level in enumerate(levels):
+        target_time = started + frame_index / fps
+        delay = target_time - time.time()
+        if delay > 0:
+            time.sleep(delay)
+        blink = frame_index % (fps * 4) in {0, 1}
+        bob = math.sin(frame_index / max(1, fps) * math.pi * 2.0)
+        _push_stream_event(
+            session_id,
+            {
+                'type': 'avatar_state',
+                'task_id': task_id,
+                'avatar_id': avatar_id,
+                'mode': 'builtin_2d',
+                'frame_index': frame_index,
+                'mouth_level': round(float(level), 4),
+                'head_y': round(-0.8 - float(level) * 2.1 + bob * 0.45, 3),
+                'head_rotate': round(math.sin(frame_index / max(1, fps) * math.pi) * float(level) * 2.0, 3),
+                'eye_blink': bool(blink),
+                'speaking': bool(level > 0.025),
+                'timestamp': time.time(),
+            },
+        )
+    _push_stream_event(
+        session_id,
+        {
+            'type': 'done',
+            'task_id': task_id,
+            'avatar_id': avatar_id,
+            'mode': 'builtin_2d',
+            'message': '内置 2D 数字人片段播放完成。',
+            'duration_sec': round(duration, 3),
+            'frames': len(levels),
+        },
+    )
+
+
+def _run_musetalk_stream_task(task_id: str, req: AvatarSpeakRequest, audio_path: Path) -> None:
+    session_id = _sanitize_output_token(req.session_id or 'default')
+    avatar_id = _avatar_id(req.avatar_id)
+    result_dir = _avatar_output_dir(session_id, task_id)
+    stop_event = threading.Event()
+    frame_thread: threading.Thread | None = None
+    _push_stream_event(session_id, {'type': 'start', 'task_id': task_id, 'avatar_id': avatar_id, 'mode': 'livetalking_musetalk', 'stream_mode': DIGITAL_HUMAN_STREAM_MODE})
+    try:
+        if LIVETALKING_URL:
+            result = _call_livetalking_audio(session_id, audio_path, avatar_id, req.text)
+            _push_stream_event(session_id, {'type': 'livetalking_audio_accepted', 'task_id': task_id, 'details': result})
+            _push_stream_event(session_id, {'type': 'done', 'task_id': task_id, 'message': 'LiveTalking accepted the audio. Video is delivered by its WebRTC session.'})
+            return
+
+        if not _musetalk_repo_ready():
+            raise RuntimeError(f'MuseTalk repo not found: {MUSETALK_ROOT}')
+        if not _musetalk_v15_ready():
+            raise RuntimeError(f'MuseTalk 1.5 weights not found: {MUSETALK_V15_MODEL_DIR}')
+
+        frame_thread = threading.Thread(
+            target=_stream_frames_from_dir,
+            args=(session_id, task_id, result_dir, stop_event),
+            name=f'musetalk-frame-stream-{session_id}-{task_id}',
+            daemon=True,
+        )
+        frame_thread.start()
+        if MUSETALK_COMMAND_TEMPLATE:
+            cmd = _format_musetalk_command(
+                MUSETALK_COMMAND_TEMPLATE,
+                audio_path=audio_path,
+                avatar_id=avatar_id,
+                session_id=session_id,
+                result_dir=result_dir,
+            )
+            result = _run_command(cmd, MUSETALK_ROOT, _timeout(req.timeout_sec))
+            if result['returncode'] != 0:
+                raise RuntimeError(f'MuseTalk realtime command failed: {result}')
+            videos = sorted(result_dir.rglob('*.mp4'), key=lambda p: p.stat().st_mtime_ns if p.exists() else 0)
+            video_url = _musetalk_public_video_url(videos[-1]) if videos else ''
+        else:
+            aux = _musetalk_aux_status()
+            if not aux.get('ready'):
+                if DIGITAL_HUMAN_BUILTIN_2D_FALLBACK:
+                    _push_stream_event(
+                        session_id,
+                        {
+                            'type': 'backend_fallback',
+                            'task_id': task_id,
+                            'mode': 'builtin_2d',
+                            'message': 'MuseTalk 辅助权重未齐，已切换到内置实时 2D 数字人。',
+                            'missing': aux.get('missing', []),
+                        },
+                    )
+                    _run_builtin_2d_stream_task(task_id, req, audio_path)
+                    return
+                raise RuntimeError(f'MuseTalk auxiliary weights are missing: {aux.get("missing")}')
+            result = _run_musetalk_official_inference(task_id, req, audio_path, result_dir)
+            video_url = str(result.get('video_url') or '')
+        _push_stream_event(
+            session_id,
+            {
+                'type': 'done',
+                'task_id': task_id,
+                'message': 'MuseTalk 1.5 task completed.',
+                'mode': 'musetalk_v15',
+                'video_url': video_url,
+                'details': result,
+            },
+        )
+    except Exception as exc:
+        logger.exception('MuseTalk realtime task failed task_id=%s session=%s: %s', task_id, session_id, exc)
+        _push_stream_event(session_id, {'type': 'error', 'task_id': task_id, 'message': str(exc)})
+    finally:
+        stop_event.set()
+        if frame_thread is not None:
+            frame_thread.join(timeout=1.0)
 
 
 def _run_flashhead_inprocess(audio_path: Path, image_path: Path, output_path: Path, model_type: str) -> Dict[str, Any]:
@@ -637,7 +1278,7 @@ def _clone_2d_sync(req: VisionRequest) -> VisionResponse:
     if not audio_path:
         return _unavailable_response(mode, 'SoulX-FlashHead 需要 TTS/语音音频文件，当前请求未提供可解析音频。')
 
-    output_path = _output_file('.mp4')
+    output_path = _output_file('.mp4', req=req)
     model_type = req.model_type or FLASHHEAD_MODEL_TYPE
     if FLASHHEAD_INPROCESS_ENABLED:
         try:
@@ -707,9 +1348,178 @@ async def health() -> Dict[str, Any]:
         'status': 'healthy',
         'service': 'vision',
         'enabled': DIGITAL_HUMAN_ENABLED,
-        'models': ['SoulX-FlashHead', 'IDOL', 'Emotalk'],
+        'backend': DIGITAL_HUMAN_BACKEND,
+        'stream_mode': DIGITAL_HUMAN_STREAM_MODE,
+        'models': ['LiveTalking+MuseTalk1.5', 'SoulX-FlashHead', 'IDOL', 'Emotalk'],
         'components': components,
     }
+
+
+@app.post('/avatar/init', response_model=VisionResponse)
+async def avatar_init(req: AvatarInitRequest) -> VisionResponse:
+    session_id = _sanitize_output_token(req.session_id or uuid.uuid4().hex)
+    avatar_id = _avatar_id(req.avatar_id)
+    backend = (req.backend or DIGITAL_HUMAN_BACKEND or 'musetalk').strip()
+    stream_mode = (req.stream_mode or DIGITAL_HUMAN_STREAM_MODE or 'websocket').strip().lower()
+    avatar_path = AVATAR_ASSET_DIR / avatar_id
+    prepared = avatar_path.exists()
+
+    details: Dict[str, Any] = {
+        'avatar_path': str(avatar_path),
+        'avatar_found': prepared,
+        'musetalk_repo_found': _musetalk_repo_ready(),
+        'musetalk_v15_found': _musetalk_v15_ready(),
+        'musetalk_aux': _musetalk_aux_status(),
+        'musetalk_official_ready': _musetalk_official_ready(),
+        'default_source_found': _musetalk_source_path(AvatarSpeakRequest(image_path=req.image_path, video_path=req.video_path)).exists(),
+        'livetalking_repo_found': _livetalking_repo_ready(),
+        'livetalking_url_ready': _livetalking_url_ready(),
+    }
+    record = _set_avatar_record(
+        session_id,
+        {
+            'avatar_id': avatar_id,
+            'backend': backend,
+            'stream_mode': stream_mode,
+            'prepared': prepared,
+            'image_path': req.image_path,
+            'video_path': req.video_path,
+            'details': details,
+        },
+    )
+    _stream_queue(session_id)
+    status = 'success' if (prepared or LIVETALKING_URL or MUSETALK_COMMAND_TEMPLATE or _musetalk_official_ready() or DIGITAL_HUMAN_BUILTIN_2D_FALLBACK) else 'unavailable'
+    message = (
+        'LiveTalking + MuseTalk avatar session is ready.'
+        if status == 'success'
+        else 'Avatar assets or realtime backend are not ready. Mount MuseTalk 1.5 code/weights, configure LIVETALKING_URL/MUSETALK_COMMAND_TEMPLATE, or enable DIGITAL_HUMAN_BUILTIN_2D_FALLBACK.'
+    )
+    return VisionResponse(
+        status=status,
+        message=message,
+        mode=backend,
+        enabled=DIGITAL_HUMAN_ENABLED,
+        stream_url=_avatar_stream_url(session_id),
+        stream_mode=stream_mode,
+        available=_component_status(),
+        details={**details, 'session': record},
+    )
+
+
+def _submit_avatar_speak(req: AvatarSpeakRequest, audio_path: Path) -> VisionResponse:
+    session_id = _sanitize_output_token(req.session_id or uuid.uuid4().hex)
+    avatar_id = _avatar_id(req.avatar_id)
+    _avatar_record(session_id, avatar_id)
+
+    task_id = uuid.uuid4().hex
+    _set_avatar_record(
+        session_id,
+        {
+            'avatar_id': avatar_id,
+            'last_task_id': task_id,
+            'last_audio_path': str(audio_path),
+            'stream_mode': req.stream_mode or DIGITAL_HUMAN_STREAM_MODE,
+        },
+    )
+    _EXECUTOR.submit(_run_musetalk_stream_task, task_id, req.copy(update={'session_id': session_id, 'avatar_id': avatar_id}), audio_path)
+    stream_mode = (req.stream_mode or DIGITAL_HUMAN_STREAM_MODE or 'websocket').strip().lower()
+    response = VisionResponse(
+        status='streaming',
+        message='实时 2D 数字人任务已接收，前端可立即连接实时流。',
+        mode='livetalking_musetalk',
+        enabled=DIGITAL_HUMAN_ENABLED,
+        task_id=task_id,
+        stream_url=_avatar_stream_url(session_id),
+        stream_mode=stream_mode,
+        queued=True,
+        real_time_fallback=False,
+        available=_component_status(),
+        animation_data={'talking': True, 'source': 'musetalk_realtime_stream'},
+        details={'audio_path': str(audio_path), 'avatar_id': avatar_id},
+    )
+    if stream_mode == 'webrtc':
+        response.webrtc = {
+            'offer_url': '/avatar/offer',
+            'speak_url': '/avatar/speak',
+            'session_id': session_id,
+            'livetalking_url_configured': bool(LIVETALKING_URL),
+        }
+    return response
+
+
+@app.post('/avatar/speak', response_model=VisionResponse)
+async def avatar_speak(req: AvatarSpeakRequest) -> VisionResponse:
+    audio_path = _resolve_audio_path(req.audio_path, req.audio_url, [req.audio_url] if req.audio_url else [])
+    if not audio_path or not audio_path.exists():
+        return _unavailable_response('livetalking_musetalk', 'LiveTalking + MuseTalk 需要可访问的 TTS/语音音频文件。')
+    return _submit_avatar_speak(req, audio_path)
+
+
+@app.post('/avatar/speak/upload', response_model=VisionResponse)
+async def avatar_speak_upload(request: Request) -> VisionResponse:
+    """Upload audio without requiring python-multipart at import time.
+
+    The main chatbot path sends JSON audio paths from TTS. This raw-body upload
+    endpoint is a compatibility helper for smoke tests or external callers, so
+    query parameters are enough and keep the old Docker image bootable.
+    """
+    params = request.query_params
+    filename = str(params.get('filename') or 'upload.wav')
+    suffix = Path(filename).suffix or '.wav'
+    audio_path = UPLOAD_AUDIO_DIR / f'{uuid.uuid4().hex}{suffix}'
+    audio_bytes = await request.body()
+    if not audio_bytes:
+        return _unavailable_response('livetalking_musetalk', '上传音频为空。')
+    audio_path.write_bytes(audio_bytes)
+    req = AvatarSpeakRequest(
+        avatar_id=str(params.get('avatar_id') or ''),
+        session_id=str(params.get('session_id') or ''),
+        emotion=str(params.get('emotion') or 'neutral'),
+        expression=str(params.get('expression') or ''),
+        text=str(params.get('text') or ''),
+        stream_mode=str(params.get('stream_mode') or ''),
+    )
+    return _submit_avatar_speak(req, audio_path)
+
+
+@app.post('/avatar/offer')
+async def avatar_offer(payload: Dict[str, Any]) -> Dict[str, Any]:
+    if not LIVETALKING_URL:
+        return {'ok': False, 'status': 'unavailable', 'message': 'LIVETALKING_URL is not configured.'}
+    try:
+        resp = requests.post(f'{LIVETALKING_URL}/offer', json=payload, timeout=LIVETALKING_TIMEOUT)
+        data = resp.json() if resp.headers.get('content-type', '').startswith('application/json') else {'text': resp.text}
+        data['ok'] = resp.status_code < 400
+        data['status_code'] = resp.status_code
+        return data
+    except Exception as exc:
+        return {'ok': False, 'status': 'error', 'message': str(exc)}
+
+
+@app.websocket('/ws/avatar/{session_id}')
+async def avatar_ws(websocket: WebSocket, session_id: str) -> None:
+    sid = _sanitize_output_token(session_id or 'default')
+    await websocket.accept()
+    q = _stream_queue(sid)
+    await websocket.send_json(
+        {
+            'type': 'ready',
+            'session_id': sid,
+            'mode': 'livetalking_musetalk',
+            'stream_mode': DIGITAL_HUMAN_STREAM_MODE,
+            'message': 'Avatar websocket connected.',
+        }
+    )
+    try:
+        while True:
+            try:
+                event = await asyncio.to_thread(q.get, True, 1.0)
+            except queue.Empty:
+                await websocket.send_json({'type': 'heartbeat', 'session_id': sid, 'timestamp': time.time()})
+                continue
+            await websocket.send_json(event)
+    except WebSocketDisconnect:
+        logger.info('avatar websocket disconnected session=%s', sid)
 
 
 @app.post('/vision/generate', response_model=VisionResponse)
@@ -724,6 +1534,23 @@ async def generate_digital_human(req: VisionRequest) -> VisionResponse:
     logger.info('digital_human generate mode=%s user=%s text=%s', mode, req.user_id, req.text[:80])
     if not DIGITAL_HUMAN_ENABLED:
         return _disabled_response(mode)
+    if _is_realtime_2d_mode(mode):
+        audio = _resolve_audio_path(req.audio_path, req.audio_url, req.audio_urls)
+        if not audio:
+            return _unavailable_response('livetalking_musetalk', 'LiveTalking + MuseTalk 需要 TTS/语音音频文件，当前请求未提供可解析音频。')
+        return _submit_avatar_speak(
+            AvatarSpeakRequest(
+                avatar_id=MUSETALK_DEFAULT_AVATAR_ID,
+                session_id=req.session_id or req.user_id,
+                audio_path=str(audio),
+                image_path=req.image_path,
+                emotion=req.emotion,
+                text=req.text,
+                stream_mode=DIGITAL_HUMAN_STREAM_MODE,
+                timeout_sec=req.timeout_sec,
+            ),
+            audio,
+        )
     if mode in {'flashhead_2d', 'soulx_flashhead', '2d_clone'}:
         if DIGITAL_HUMAN_ASYNC_ENABLED:
             return _submit_flashhead_task(req, mode)

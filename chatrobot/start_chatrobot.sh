@@ -117,7 +117,7 @@ if [[ ! -f ".env" ]]; then
   fi
 fi
 
-mkdir -p logs record/tts_audio record/digital_human_outputs .runtime
+mkdir -p logs record/tts_audio record/digital_human_outputs record/digital_human_faces .runtime
 
 if [[ -z "${CHATROBOT_TTS_ENABLED}" ]]; then
   CHATROBOT_TTS_ENABLED="${TTS_ENABLED:-$(env_file_value TTS_ENABLED || true)}"
@@ -140,7 +140,7 @@ fi
 choose_port REDIS_PORT 6379 16379 chatrobot_rebuild_redis
 choose_port LLM_PORT 8000 18000 chatrobot_rebuild_llm
 choose_port SPEECH_PORT 8001 18001 chatrobot_rebuild_speech
-choose_port COGNITIVE_PORT 8002 18002 chatrobot_rebuild_cognitive_v2
+choose_port COGNITIVE_PORT 8002 18002 chatrobot_rebuild_cognitive
 choose_port VISION_PORT 8003 18003 chatrobot_rebuild_vision
 choose_port FRONTEND_PORT 8080 18080 chatrobot_rebuild_frontend
 

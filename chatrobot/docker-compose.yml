@@ -17,7 +17,7 @@ services:
     build:
       context: ./cognitive_module
     image: chatrobot-cognitive_service:rebuild
-    container_name: chatrobot_rebuild_cognitive_v2
+    container_name: chatrobot_rebuild_cognitive
     depends_on:
       - redis
       - speech_service
@@ -44,8 +44,12 @@ services:
       ASR_SERVICE_URL: ${ASR_SERVICE_URL:-http://speech_service:8001}
       VISION_SERVICE_URL: ${VISION_SERVICE_URL:-http://vision_service:8003}
       DIGITAL_HUMAN_CLIENT_ENABLED: ${DIGITAL_HUMAN_CLIENT_ENABLED:-1}
-      DIGITAL_HUMAN_MODE: ${DIGITAL_HUMAN_MODE:-flashhead_2d}
+      DIGITAL_HUMAN_MODE: ${DIGITAL_HUMAN_MODE:-livetalking_musetalk}
       DIGITAL_HUMAN_CLIENT_TIMEOUT: ${DIGITAL_HUMAN_CLIENT_TIMEOUT:-60}
+      DIGITAL_HUMAN_2D_ENABLED: ${DIGITAL_HUMAN_2D_ENABLED:-1}
+      DIGITAL_HUMAN_2D_SEGMENT_MODE: ${DIGITAL_HUMAN_2D_SEGMENT_MODE:-1}
+      DIGITAL_HUMAN_2D_FALLBACK_FULL_VIDEO: ${DIGITAL_HUMAN_2D_FALLBACK_FULL_VIDEO:-1}
+      DIGITAL_HUMAN_2D_MAX_CONCURRENT_SEGMENTS: ${DIGITAL_HUMAN_2D_MAX_CONCURRENT_SEGMENTS:-1}
       DIGITAL_HUMAN_FACE_DIR: /app/digital_human_faces
       MAX_DIGITAL_HUMAN_FACE_SIZE_MB: ${MAX_DIGITAL_HUMAN_FACE_SIZE_MB:-8}
       NOTIFICATION_PROVIDER: ${NOTIFICATION_PROVIDER:-mock_provider}
@@ -105,6 +109,11 @@ services:
     ports:
       - "${COGNITIVE_PORT:-8002}:8002"
     command: ["uvicorn", "cognitive_module.main:app", "--host", "0.0.0.0", "--port", "8002"]
+    healthcheck:
+      test: ["CMD-SHELL", "python -c \"import urllib.request; urllib.request.urlopen('http://127.0.0.1:8002/health', timeout=3).read()\""]
+      interval: 15s
+      timeout: 5s
+      retries: 12
     restart: unless-stopped
 
   speech_service:
@@ -113,9 +122,20 @@ services:
     image: chatrobot-speech_service:rebuild
     container_name: chatrobot_rebuild_speech
     environment:
+      ASR_BACKEND: ${ASR_BACKEND:-local}
       ASR_MODEL_PATH: ${ASR_MODEL_PATH:-/app/models/Qwen3-ASR-0.6B}
       QWEN_ASR_MODEL_DIR: ${ASR_MODEL_PATH:-/app/models/Qwen3-ASR-0.6B}
+      ASR_MAX_UPLOAD_BYTES: ${ASR_MAX_UPLOAD_BYTES:-26214400}
+      ASR_MAX_DURATION_SEC: ${ASR_MAX_DURATION_SEC:-120}
+      ASR_FFMPEG_CONVERT: ${ASR_FFMPEG_CONVERT:-1}
       DASHSCOPE_API_KEY: ${DASHSCOPE_API_KEY:-}
+      DASHSCOPE_ASR_BASE_URL: ${DASHSCOPE_ASR_BASE_URL:-https://dashscope.aliyuncs.com/compatible-mode/v1}
+      DASHSCOPE_ASR_MODEL: ${DASHSCOPE_ASR_MODEL:-qwen3-asr-flash}
+      DASHSCOPE_ASR_TIMEOUT_SEC: ${DASHSCOPE_ASR_TIMEOUT_SEC:-120}
+      DASHSCOPE_ASR_LANGUAGE: ${DASHSCOPE_ASR_LANGUAGE:-}
+      DASHSCOPE_ASR_ENABLE_ITN: ${DASHSCOPE_ASR_ENABLE_ITN:-0}
+      DASHSCOPE_ASR_CONTEXT: ${DASHSCOPE_ASR_CONTEXT:-}
+      DASHSCOPE_ASR_MAX_INLINE_BYTES: ${DASHSCOPE_ASR_MAX_INLINE_BYTES:-10485760}
       DASHSCOPE_TTS_BASE_URL: ${DASHSCOPE_TTS_BASE_URL:-https://dashscope.aliyuncs.com/api/v1}
       DASHSCOPE_TTS_MODEL: ${DASHSCOPE_TTS_MODEL:-qwen3-tts-instruct-flash}
       DASHSCOPE_TTS_REALTIME_MODEL: ${DASHSCOPE_TTS_REALTIME_MODEL:-qwen3-tts-instruct-flash-realtime}
@@ -139,6 +159,11 @@ services:
       - ${HOST_LOG_DIR:-./logs}:/app/logs
     ports:
       - "${SPEECH_PORT:-8001}:8001"
+    healthcheck:
+      test: ["CMD-SHELL", "python -c \"import urllib.request; urllib.request.urlopen('http://127.0.0.1:8001/health', timeout=3).read()\""]
+      interval: 15s
+      timeout: 5s
+      retries: 12
     restart: unless-stopped
 
   llm_service:
@@ -163,6 +188,11 @@ services:
       - ${HOST_LOG_DIR:-./logs}:/app/logs
     ports:
       - "${LLM_PORT:-8000}:8000"
+    healthcheck:
+      test: ["CMD-SHELL", "python -c \"import urllib.request; urllib.request.urlopen('http://127.0.0.1:8000/health', timeout=3).read()\""]
+      interval: 15s
+      timeout: 5s
+      retries: 12
     restart: unless-stopped
 
   vision_service:
@@ -171,6 +201,7 @@ services:
       network: host
       args:
         INSTALL_FLASHHEAD_DEPS: ${INSTALL_FLASHHEAD_DEPS:-1}
+        INSTALL_MUSETALK_DEPS: ${INSTALL_MUSETALK_DEPS:-1}
         FLASHHEAD_TORCH_VERSION: ${FLASHHEAD_TORCH_VERSION:-2.7.1}
         FLASHHEAD_TORCHVISION_VERSION: ${FLASHHEAD_TORCHVISION_VERSION:-0.22.1}
         FLASHHEAD_TORCH_INDEX_URL: ${FLASHHEAD_TORCH_INDEX_URL:-https://download.pytorch.org/whl/cu128}
@@ -184,11 +215,17 @@ services:
       NVIDIA_VISIBLE_DEVICES: ${NVIDIA_VISIBLE_DEVICES:-all}
       NVIDIA_DRIVER_CAPABILITIES: ${NVIDIA_DRIVER_CAPABILITIES:-compute,utility,video}
       DIGITAL_HUMAN_ENABLED: ${DIGITAL_HUMAN_ENABLED:-0}
-      DIGITAL_HUMAN_DEFAULT_MODE: ${DIGITAL_HUMAN_MODE:-flashhead_2d}
+      DIGITAL_HUMAN_DEFAULT_MODE: ${DIGITAL_HUMAN_MODE:-livetalking_musetalk}
+      DIGITAL_HUMAN_BACKEND: ${DIGITAL_HUMAN_BACKEND:-livetalking_musetalk}
+      DIGITAL_HUMAN_STREAM_MODE: ${DIGITAL_HUMAN_STREAM_MODE:-websocket}
       DIGITAL_HUMAN_ASYNC_ENABLED: ${DIGITAL_HUMAN_ASYNC_ENABLED:-1}
       DIGITAL_HUMAN_MAX_WORKERS: ${DIGITAL_HUMAN_MAX_WORKERS:-1}
       DIGITAL_HUMAN_QUEUE_LIMIT: ${DIGITAL_HUMAN_QUEUE_LIMIT:-4}
       DIGITAL_HUMAN_REALTIME_TARGET_MS: ${DIGITAL_HUMAN_REALTIME_TARGET_MS:-1200}
+      DIGITAL_HUMAN_2D_ENABLED: ${DIGITAL_HUMAN_2D_ENABLED:-1}
+      DIGITAL_HUMAN_2D_SEGMENT_MODE: ${DIGITAL_HUMAN_2D_SEGMENT_MODE:-1}
+      DIGITAL_HUMAN_2D_FALLBACK_FULL_VIDEO: ${DIGITAL_HUMAN_2D_FALLBACK_FULL_VIDEO:-1}
+      DIGITAL_HUMAN_2D_MAX_CONCURRENT_SEGMENTS: ${DIGITAL_HUMAN_2D_MAX_CONCURRENT_SEGMENTS:-1}
       SOULX_MODEL_PATH: ${SOULX_MODEL_PATH:-/models/digital_human/SoulX-FlashHead}
       FLASHHEAD_ROOT: ${FLASHHEAD_ROOT:-/models/digital_human/SoulX-FlashHead-code}
       FLASHHEAD_CKPT_DIR: ${SOULX_MODEL_PATH:-/models/digital_human/SoulX-FlashHead}
@@ -203,6 +240,29 @@ services:
       IDOL_ROOT: ${IDOL_ROOT:-/models/digital_human/IDOL}
       EMOTALK_MODEL_PATH: ${EMOTALK_MODEL_PATH:-/models/digital_human/Emotalk}
       EMOTALK_ROOT: ${EMOTALK_ROOT:-/models/digital_human/Emotalk}
+      LIVETALKING_DIR: ${LIVETALKING_DIR:-/models/digital_human/LiveTalking}
+      LIVETALKING_URL: ${LIVETALKING_URL:-}
+      MUSETALK_ROOT: ${MUSETALK_ROOT:-/models/digital_human/MuseTalk}
+      MUSETALK_MODEL_DIR: ${MUSETALK_MODEL_DIR:-/models/digital_human/musetalk}
+      MUSETALK_V15_MODEL_DIR: ${MUSETALK_V15_MODEL_DIR:-/models/digital_human/musetalkV15}
+      MUSETALK_VAE_DIR: ${MUSETALK_VAE_DIR:-/models/digital_human/sd-vae}
+      MUSETALK_WHISPER_DIR: ${MUSETALK_WHISPER_DIR:-/models/digital_human/whisper}
+      MUSETALK_DWPOSE_DIR: ${MUSETALK_DWPOSE_DIR:-/models/digital_human/dwpose}
+      MUSETALK_FACE_PARSE_DIR: ${MUSETALK_FACE_PARSE_DIR:-/models/digital_human/face-parse-bisent}
+      S3FD_CKPT_PATH: ${S3FD_CKPT_PATH:-/models/digital_human/face_detection/s3fd-619a316812.pth}
+      MUSETALK_DEFAULT_IMAGE: ${MUSETALK_DEFAULT_IMAGE:-/models/digital_human/SoulX-FlashHead-code/examples/girl.png}
+      MUSETALK_DEFAULT_VIDEO: ${MUSETALK_DEFAULT_VIDEO:-}
+      MUSETALK_COMMAND_TEMPLATE: ${MUSETALK_COMMAND_TEMPLATE:-}
+      AVATAR_ASSET_DIR: ${AVATAR_ASSET_DIR:-/models/digital_human/avatars}
+      MUSETALK_DEFAULT_AVATAR_ID: ${MUSETALK_DEFAULT_AVATAR_ID:-musetalk_avatar1}
+      MUSETALK_FPS: ${MUSETALK_FPS:-25}
+      MUSETALK_BATCH_SIZE: ${MUSETALK_BATCH_SIZE:-4}
+      MUSETALK_USE_FLOAT16: ${MUSETALK_USE_FLOAT16:-0}
+      MUSETALK_USE_SAVED_COORD: ${MUSETALK_USE_SAVED_COORD:-1}
+      MUSETALK_SAVE_COORD: ${MUSETALK_SAVE_COORD:-1}
+      MUSETALK_CUDA_VISIBLE_DEVICES: ${MUSETALK_CUDA_VISIBLE_DEVICES:-}
+      DIGITAL_HUMAN_BUILTIN_2D_FALLBACK: ${DIGITAL_HUMAN_BUILTIN_2D_FALLBACK:-1}
+      DIGITAL_HUMAN_BUILTIN_2D_FPS: ${DIGITAL_HUMAN_BUILTIN_2D_FPS:-20}
       DIGITAL_HUMAN_OUTPUT_DIR: /app/digital_human_outputs
       TTS_AUDIO_DIR: /app/tts_audio
       DIGITAL_HUMAN_FACE_DIR: /app/digital_human_faces
@@ -216,6 +276,11 @@ services:
       - ${HOST_LOG_DIR:-./logs}:/app/logs
     ports:
       - "${VISION_PORT:-8003}:8003"
+    healthcheck:
+      test: ["CMD-SHELL", "python -c \"import urllib.request; urllib.request.urlopen('http://127.0.0.1:8003/health', timeout=3).read()\""]
+      interval: 20s
+      timeout: 5s
+      retries: 15
     restart: unless-stopped
 
   frontend:
@@ -227,6 +292,11 @@ services:
       - cognitive_service
     ports:
       - "${FRONTEND_PORT:-8080}:80"
+    healthcheck:
+      test: ["CMD-SHELL", "wget -qO- http://127.0.0.1/ >/dev/null 2>&1 || exit 1"]
+      interval: 20s
+      timeout: 5s
+      retries: 10
     restart: unless-stopped
 
 volumes:

@@ -10,10 +10,22 @@ from pathlib import Path
 from typing import Any, Dict, Mapping, Optional
 
 import requests
+try:
+    from cognitive_module.frontend_state import redact_payload, redact_text
+except Exception:  # pragma: no cover
+    from frontend_state import redact_payload, redact_text
 
 
 def _env_bool(name: str, default: str = "0") -> bool:
     return os.getenv(name, default).strip().lower() in {"1", "true", "yes", "on"}
+
+
+def _env_int(name: str, default: int, low: int = 0, high: int = 10) -> int:
+    try:
+        value = int(os.getenv(name, str(default)))
+    except ValueError:
+        value = default
+    return max(low, min(high, value))
 
 
 def _utc_now_iso() -> str:
@@ -102,34 +114,49 @@ def _webhook_send(channel: str, message: str, target: str, metadata: Mapping[str
         "metadata": dict(metadata),
         "sent_at": sent_at,
     }
-    try:
-        resp = requests.post(url, json=payload, timeout=timeout)
-        ok = 200 <= resp.status_code < 300
-        return NotificationResult(
-            ok=ok,
-            status="sent" if ok else "failed",
-            channel=channel,
-            message_id=message_id,
-            sent_at=sent_at,
-            error="" if ok else f"webhook_http_{resp.status_code}",
-            provider="webhook_provider",
-            ack={"required": False, "status": "not_required"},
-            confirm={"required": False, "status": "not_required"},
-            escalation={"enabled": _env_bool("NOTIFICATION_ESCALATION_ENABLED", "0"), "status": "not_started"},
-        )
-    except Exception as exc:
-        return NotificationResult(
-            ok=False,
-            status="failed",
-            channel=channel,
-            message_id=message_id,
-            sent_at=sent_at,
-            error=str(exc),
-            provider="webhook_provider",
-            ack={"required": False, "status": "not_required"},
-            confirm={"required": False, "status": "not_required"},
-            escalation={"enabled": _env_bool("NOTIFICATION_ESCALATION_ENABLED", "0"), "status": "not_started"},
-        )
+    retries = _env_int("NOTIFICATION_MAX_RETRIES", 2, 0, 5)
+    backoff = max(0.1, float(os.getenv("NOTIFICATION_RETRY_BACKOFF_SEC", "0.5")))
+    last_error = ""
+    for attempt in range(retries + 1):
+        try:
+            resp = requests.post(url, json=payload, timeout=timeout)
+            ok = 200 <= resp.status_code < 300
+            if ok:
+                return NotificationResult(
+                    ok=True,
+                    status="sent",
+                    channel=channel,
+                    message_id=message_id,
+                    sent_at=sent_at,
+                    provider="webhook_provider",
+                    ack={"required": _env_bool("NOTIFICATION_ACK_REQUIRED", "0"), "status": "pending" if _env_bool("NOTIFICATION_ACK_REQUIRED", "0") else "not_required"},
+                    confirm={"required": _env_bool("NOTIFICATION_CONFIRM_REQUIRED", "0"), "status": "pending" if _env_bool("NOTIFICATION_CONFIRM_REQUIRED", "0") else "not_required"},
+                    escalation={"enabled": _env_bool("NOTIFICATION_ESCALATION_ENABLED", "0"), "status": "not_started", "attempt": attempt + 1},
+                )
+            last_error = f"webhook_http_{resp.status_code}"
+        except Exception as exc:
+            last_error = str(exc)
+        if attempt < retries:
+            time.sleep(backoff * (2 ** attempt))
+    escalation_enabled = _env_bool("NOTIFICATION_ESCALATION_ENABLED", "0")
+    escalation_target = os.getenv("NOTIFICATION_ESCALATION_TARGET", "care_center_backup").strip()
+    return NotificationResult(
+        ok=False,
+        status="failed",
+        channel=channel,
+        message_id=message_id,
+        sent_at=sent_at,
+        error=last_error,
+        provider="webhook_provider",
+        ack={"required": _env_bool("NOTIFICATION_ACK_REQUIRED", "0"), "status": "not_sent"},
+        confirm={"required": _env_bool("NOTIFICATION_CONFIRM_REQUIRED", "0"), "status": "not_sent"},
+        escalation={
+            "enabled": escalation_enabled,
+            "status": "queued" if escalation_enabled else "not_started",
+            "target": escalation_target if escalation_enabled else "",
+            "reason": "primary_notification_failed",
+        },
+    )
 
 
 def send_message(
@@ -157,8 +184,8 @@ def send_message(
         "provider": result.provider or provider,
         "channel": result.channel,
         "target": target,
-        "message": message,
-        "metadata": metadata,
+        "message": redact_text(message, max_chars=300),
+        "metadata": redact_payload(metadata),
         "result": result.to_dict(),
         "elapsed_ms": round((time.perf_counter() - started) * 1000, 2),
         "logged_at": _utc_now_iso(),

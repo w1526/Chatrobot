@@ -1786,7 +1786,6 @@ Action result (L): 已通过内容服务完成信息类查询。
 [Tavily REQUEST] {"url": "https://api.tavily.com/search", "query": "你好，今天上海天气如何\n（时间上下文：本地 2026-05-18 14:25:03 (Asia/Shanghai)，UTC 2026-05-18 06:25:03）", "search_depth": "basic", "max_results": 3, "include_answer": true, "api_key": "***REDACTED***"}
 [Tavily ERROR] HTTPSConnectionPool(host='api.tavily.com', port=443): Max retries exceeded with url: /search (Caused by SSLError(SSLEOFError(8, '[SSL: UNEXPECTED_EOF_WHILE_READING] EOF occurred in violation of protocol (_ssl.c:1017)')))
 
-========================================================================
 本地 2026-05-18 14:25:26 (Asia/Shanghai)，UTC 2026-05-18 06:25:26 | utc_iso=2026-05-18T06:25:26.195488+00:00
 [session] wangca
 [user] 你好，今天上海天气如何
@@ -1826,3 +1825,108 @@ Action result (L): 已通过内容服务完成信息类查询。
 请直接回复用户；体现关心；如果高风险，在回复中包含干预说明。不要输出标签。
 [LLM RESPONSE]
 今天上海天气多云，气温在21到29度之间，有点潮湿，出门记得穿轻薄透气的衣服哦。
+
+本地 2026-05-18 19:12:22 (Asia/Shanghai)，UTC 2026-05-18 11:12:22 | utc_iso=2026-05-18T11:12:22.472091+00:00
+[session] wangca
+[user] 昨天的CS比赛PGL阿斯塔纳站中猎鹰对战绿龙，最终谁获得了胜利？
+[Tavily REQUEST] {"url": "https://api.tavily.com/search", "query": "询问昨天CS比赛PGL阿斯塔纳站中猎鹰对战绿龙的胜负结果", "search_depth": "basic", "max_results": 3, "include_answer": true, "api_key": "***REDACTED***"}
+[Tavily RESPONSE] status=200 elapsed_ms=2734
+[Tavily answer] 猎鹰在PGL阿斯塔纳站半决赛中2-0击败了Magic。绿龙在决赛中击败了猎鹰，获得冠军。绿龙赢得了PGL阿斯塔纳站比赛。
+[Tavily result 1] title=PGL阿斯塔纳：猎鹰2-0轻取Magic，与绿龙会师决赛
+  url=https://www.leisu.com/news/view-625658
+  content=PGL阿斯塔纳：猎鹰2-0轻取Magic，与绿龙会师决赛 ... 雷速体育5月17日讯2026年PGL阿斯塔纳半决赛，刚刚组成新阵的Falcons两图轻松送走黑马Magic，这意味着大表哥
+[Tavily result 2] title=绿龙夺冠PGL阿斯塔纳站
+  url=https://www.sina.cn/news/detail/5299708941042099.html
+  content=恭喜cs主队绿龙夺得pgl阿斯塔纳站冠军 这条恭喜绿龙夺冠揪一杯 ... 换边zont1x抄后马枪、猎鹰再拿手枪局连追至6-9。长枪局猎鹰4A布下口袋阵
+[Tavily result 3] title=PGL冠軍賽！：獵鷹Faclons vs Spirit 綠龍
+  url=https://www.youtube.com/watch?v=1PX0-Ny-vuo
+  content=獵鷹有辦法在剛換陣就拿下冠軍嗎？ 還是是在上次大賽調整好狀態的綠龍呢？ 兩支精彩的強強對決！ 官方表定晚上八點開始！
+
+本地 2026-05-18 19:15:20 (Asia/Shanghai)，UTC 2026-05-18 11:15:20 | utc_iso=2026-05-18T11:15:20.373479+00:00
+[session] wangca
+[user] 那IEM亚特兰大站NAVI对战GL谁赢了
+[Tavily REQUEST] {"url": "https://api.tavily.com/search", "query": "那IEM亚特兰大站NAVI对战GL谁赢了", "search_depth": "basic", "max_results": 3, "include_answer": true, "api_key": "***REDACTED***"}
+[Tavily RESPONSE] status=200 elapsed_ms=7657
+[Tavily answer] NAVI defeated GL 2-1 in the IEM Atlanta 2026 match. GL managed to win the second map but NAVI won the final map to secure the victory. NAVI advanced to the playoffs.
+[Tavily result 1] title=IEM亚特兰大2026：苦战过关！NAVI 2-1 GL | 威客电竞
+  url=https://www.qzcbkz.com/news/220.html
+  content=NAVI尽管尝试追分，但GL的攻势如潮水般汹涌，最终以16-5的比分拿下第二图，将大比分扳平。这一局的胜利为GL注入了信心，也为决胜局的争夺带来了悬念。
+[Tavily result 2] title=IEM亚特兰大2026：苦战过关！NAVI 2-1 GL-新浪电竞_电竞赛事_直播报道_新浪电子竞技
+  url=https://dj.sina.com.cn/article/nhxtkrq9429322.shtml
+  content=# IEM亚特兰大2026：苦战过关！NAVI 2-1 GL. 2026-05-13 11:50作者：5eplay来源：5eplay. 手枪局GL先做进攻，土匪中路尝试夹A进攻成功通过道具配合下包，NAVI进入回防环节，iM先拿首杀后被补，b1t拿到双杀配合makazze和w0nderful成功回防，NAVI拿下手枪局。. 次回合GL选择刚枪，makazze顶香蕉道混烟先杀Tauson后被补，Aleksib补位配合iM双杀成功顶住攻势，NAVI再拿一分。第四回合长枪局，PR摸中路被逮捕，土匪集合进攻B包点，Tauson打掉makazze后成功下包，Aleksib回防拿下一换一，Snax阴暗埋伏偷掉两人奠定胜局，土匪仅剩b1t一人想教堂回防也被Tauson接住，GL拿下第一分。来到第六回合，Aleksib A1先拿首杀，土匪选择夹A进攻，w0nderful大坑大狙发力先杀PR再接REZ打停土匪攻势，GL瞬间仅剩两人无力组织进攻，NAVI再拿一分。下一回合，小李子和makazze顶香蕉道均拿到一换一，iM补位没抗住被接，土匪集合铺设道具进攻，Snax混烟再杀w0nderful，CT陷入b1t单人回防的局面但面对1V3的情况大b哥选择保枪，GL扳回一分。第九回合，土匪选择A1夹击，b1t架点没打过被PR反杀，CT丢失身位土匪铺设道具难以回防，CT果断选择保枪，GL再追一分。接下来的回合NAVI顶住对手反扑势头连拿三分，最终半场比分定格9-3。. 换边再战，CT重防A包点，b1t摸侧道先杀Tauson，土匪选择转战B区，但单人防守的PR立功拿到三杀，可惜回防的队友被Aleksib配合队友打掉成功下包，CT仅剩hypex一人警家回防也被b1t招呼，NAVI拿下手枪局。. 次回合的CT选择刚枪，iM上A二楼凭借队友闪光成功反清两人，w0nderful不幸被接，但包点最后一人Snax没能抗住攻势倒在b1t枪下，土匪成功下包CT仅剩两人也只好无奈保枪，NAVI再拿一分。下一回合NAVI关键局，CT枪械劣势，土匪两人侧道摸A1，Tauson先拿首杀但iM和小李子的补防也及时到位拿下双人四人，最后一名CT孤立无援也被w0nderful搜点击杀，NAVI轻松拿到图一赛点。随后的GL仅追回一分，NAVI还是顺利拿到了图一赛点。. 次回合CT选择强起，土匪B坡进攻，Aleksib先拿首杀，makazze拿到一换一，土匪重新组织进攻，REZ匪口打掉中路iM，双方人数持平，土匪集合再次进攻B包点，hypex拿下双杀成功下包，CT仅剩小李子一人无力回天，GL再拿一分。第四回合长枪局，REZ雷失误炸掉Tauson，makazze混烟匪口打掉REZ，土匪两人双架B坡箱上打掉小李子但立马被补，b1t一波三杀帮助队伍拿下第一分。接下来的回合GL连续拿分来到第八回合，w0nderful大狙甜甜圈拿到
+[Tavily result 3] title=WINNER TO PLAYOFFS! NAVI vs GamerLegion
+  url=https://www.youtube.com/watch?v=pNC6fdxSxpQ
+  content=#IEM #CS #ESL. WINNER TO PLAYOFFS! NAVI vs GamerLegion - HIGHLIGHTS - IEM Atlanta 2026 | CS2. 39K views · 5 days ago. #IEM #ESL #CS ...more. ESL
+
+本地 2026-05-18 20:04:29 (Asia/Shanghai)，UTC 2026-05-18 12:04:29 | utc_iso=2026-05-18T12:04:29.250182+00:00
+[session] wangca
+[user] 在《无畏契约》这款游戏中，ED是在什么时候夺得冠军赛冠军的？
+[Tavily REQUEST] {"url": "https://api.tavily.com/search", "query": "在《无畏契约》这款游戏中，ED是在什么时候夺得冠军赛冠军的？", "search_depth": "basic", "max_results": 3, "include_answer": true, "api_key": "***REDACTED***"}
+[Tavily ERROR] HTTPSConnectionPool(host='api.tavily.com', port=443): Max retries exceeded with url: /search (Caused by SSLError(SSLEOFError(8, '[SSL: UNEXPECTED_EOF_WHILE_READING] EOF occurred in violation of protocol (_ssl.c:1017)')))
+
+本地 2026-05-19 10:50:08 (Asia/Shanghai)，UTC 2026-05-19 02:50:08 | utc_iso=2026-05-19T02:50:08.686868+00:00
+[session] wangca
+[user] 给我推荐一些今天的科技新闻。
+[Tavily REQUEST] {"url": "https://api.tavily.com/search", "query": "推荐今天的科技新闻 最新新闻", "search_depth": "basic", "max_results": 3, "include_answer": true, "api_key": "***REDACTED***"}
+[Tavily RESPONSE] status=200 elapsed_ms=2331
+[Tavily answer] Today's top tech news includes updates on AI developments, a new quantum computing prototype, and successful satellite launches. Key highlights involve advancements in AI regulation and international tech collaborations.
+[Tavily result 1] title=TechNews 科技新報| 市場和業內人士關心的趨勢、內幕與新聞
+  url=https://technews.tw/
+  content=| 行動工商憑證正式上線，經部估一年內換發逾 18 萬張 || 作者 中央社|發布日期 2026 年 05 月 18 日 18:30 |  line share  Linkedin share  line share 分類  Fintech , 科技政策 , 資訊安全 | edit |. | Xperia 1 VIII 照片遭批修過頭，Sony 解釋「AI 攝影助理」為可選項並非拍完自動修圖 || 作者 TechNews 編輯台|發布日期 2026 年 05 月 18 日 18:20 |  line share  Linkedin share  line share 分類  3C手機 , AI 人工智慧 , Android 手機 | edit |. | 高通 QITC 入圍名單揭曉，主題聚焦邊緣 AI 應用 || 作者 林 妤柔|發布日期 2026 年 05 月 18 日 18:15 |  line share  Linkedin share  line share 分類  AI 人工智慧 , 科技教育 | edit |. | Mythos 資安機器人恐致金融網路風險，Anthropic 公司將說明 || 作者 中央社|發布日期 2026 年 05 月 18 日 18:10 |  line share  Linkedin share  line share 分類  AI 人工智慧 , 國際金融 , 資訊安全 | edit |. | 字節跳動砍三成 AI 專案、騰訊換船：中國 AI 應用進入成本與場景重整期 || 作者 TechNews 編輯台|發布日期 2026 年 05 月 18 日 18:00 |  line share  Linkedin share  line share 分類  AI 人工智慧 , 中國觀察 , 公司治理 | edit |.
+[Tavily result 2] title=科技新闻_央视网
+  url=https://news.cctv.com/tech/index.shtml
+  content=# 科技新闻_央视网(cctv.com). 使用合作网站账号登录Image 11: 微信Image 12: QQImage 13: 新浪网Image 14: 支付宝. #### 打开 央视影音手机客户端. #### 扫描二维码登录. ### 国产大模型“集体”更新后能力有多强？记者实测. 近期，国产大模型迎来密集更新。从模型性能、应用场景到落地能力全面提升，同时在海外开发者平台，Token调用量超过美国。. ### 我国成功发射千帆星座第9批组网卫星. 5月17日22时42分，在海南商业航天发射场，长征八号运载火箭将千帆星座第9批组网卫星顺利送入预定轨道，所有卫星状态正常，发射任务获得圆满成功。. *   Image 57 ### 国产大模型“集体”更新后能力有多强？记者实测. *   Image 58 ### 两幕“星月对话”登场：5月19日、20日金星木星先后“牵手”蛾眉月. ### 两幕“星月对话”登场：5月19日、20日金星木星先后“牵手... 5月19日、20日，天宇将接连上演金星合月、木星合月天象，两颗明亮行星依次与一弯蛾眉月近距离相伴。中国天文学会会员、天津市天文学会理事赖迪辉介绍，在行星合月中，金星和木星本身亮度出众，二者的合月现象更具观赏性。. *   Image 59 ### 科学家开发出人类心脏“生物起搏器”类器官. ### 科学家开发出人类心脏“生物起搏器”类器官. 记者从中国科学院分子细胞科学卓越创新中心获悉，该中心曾安研究组与合作者利用人多能干细胞，在培养皿中构建了人源“生物起搏器”——窦房结类器官，并将其与心脏神经丛类器官连接，实现了神经对心跳的调控。相关成果近日在国际学术期刊《细胞-... *   Image 60 ### 【天宫故事】聂海胜：推开太空家园之门的“天宫初记忆”. ### 【天宫故事】聂海胜：推开太空家园之门的“天宫初记忆”. 苍穹绘就中国轮廓，星海矗立天宫家园。《天宫故事》系列报道继续邀请空间站建设一线的工作者以及亲历空间站建造、应用与发展阶段的航天员乘组指令长，讲述他们的“天宫记忆”，聆听中国太空家园从蓝图变为现实的动人故事。. *   Image 61 ### 神二十一乘组工作Vlog“上新” 空间科学实（试）验有序推进. ### 神二十一乘组工作Vlog“上新” 空间科学实（试）验有序推进. 在中国空间站，神二十一乘组三名航天员张陆、武飞、张洪章目前在轨已经近200天，身心状态良好‌，各项任务有序推进。近日，乘组签收了由天舟十号送来的近6.2吨物资，并迅速投入到新一轮空间科学实（试）验中。. ### 神舟二十三号船箭组合体转运至发射区 计划近日择机发射. ### 这些黑科技，让残障人士有了更多可能. 在山东青岛一家医院的康复科病房，阳光透过玻璃窗，柔和地洒在康复训练区。一名因脊髓损伤导致下肢运动功能障碍的
+[Tavily result 3] title=科技- 纽约时报中文网
+  url=https://m.cn.nytimes.com/technology
+  content=这款名为OpenClaw的人工智能助手迅速崛起，引发了人们的广泛热情，科技公司纷纷也推出模仿版本。但中国政府近日警告称，OpenClaw存在严重安全风险。. 在中国，人工智能似乎无处不在。而调查显示，中国人是对AI技术最兴奋的人群之一，69%受访者认为该技术的好处大于风险。这与西方国家的主流观点有很大差距。. 从拜登到特朗普，美国政府多年来一直试图让硅谷摆脱对台湾的依赖，但警告、补贴和威胁都收效甚微。大科技公司只在意竞争和利润，固执地拒绝改变大部分芯片的来源地。. 62岁的杜达只说英语，57岁的梁红只讲普通话。他们依靠翻译软件沟通，将彼此的话转换成文字翻译。虽然面临各种障碍，也曾造成误解，但他们的婚姻依旧甜蜜。. ## 中国AI企业：既要发展又要“听话”. 中国政府正推动人工智能企业同时完成两项任务：一方面要加速发展，力争在这场技术变革中超越国际竞争对手、占据前沿地位；另一方面则要遵守日益复杂的监管规则。. ## 前谷歌员工窃取人工智能技术被定罪. ## TikTok分拆凸显中国企业“出海”难题. 怀揣全球化愿景的中国企业面临艰难抉择：在美国市场，它们不得不应对地缘政治裂痕及美国各界对中资企业的不信任；而若绕过美国，则意味着无缘进入全球最大的经济体。. ## TikTok美国方案正式落地. 甲骨文、银湖资本，以及阿联酋投资公司MGX将拥有新公司超过80%的股份。这项协议旨在切断TikTok与中国之间的联系，以解决美国的国家安全担忧。. ## 特朗普对部分外国半导体产品加征关税. 白宫表示，将对英伟达和AMD等公司生产、进口到美国后再出口到其他国家的人工智能芯片征收25%的关税。这将让美国政府在用于人工智能的高利润芯片销售中获利。. ## 硅谷精英为何痴迷“中国肽”. 灰色市场的肽类药物席卷美国科技圈，硅谷精英使用这类药物用于减肥、提高效率和健身等，许多人直接从中国工厂订货。个人使用肽制剂在美国合法，但多数医生持反对态度。. ## 中国对Meta收购Manus展开调查. 商务部表示，正在评估Meta这笔收购是否违反了中国技术出口和对外投资的相关法规。Manus总部设在新加坡，但由中国工程师创立，其母公司在中国。. ## 中国医生借助人工智能识别胰腺癌. ## 中国机器人行业是否已出现泡沫？. ## 台积电员工跳槽英特尔被检方调查. ## 中国获得英伟达先进芯片意味着什么？. ## 特朗普批准英伟达向中国出售先进芯片.
+
+本地 2026-05-19 11:02:26 (Asia/Shanghai)，UTC 2026-05-19 03:02:26 | utc_iso=2026-05-19T03:02:26.183357+00:00
+[session] wangca
+[user] 在无谓弃约下，中二零二四年的冠军赛是由哪个战队夺得冠军呢？
+[Tavily REQUEST] {"url": "https://api.tavily.com/search", "query": "在无谓弃约下，中二零二四年的冠军赛是由哪个战队夺得冠军呢？ 最新 结果 数据", "search_depth": "basic", "max_results": 3, "include_answer": true, "api_key": "***REDACTED***"}
+[Tavily ERROR] HTTPSConnectionPool(host='api.tavily.com', port=443): Max retries exceeded with url: /search (Caused by SSLError(SSLEOFError(8, '[SSL: UNEXPECTED_EOF_WHILE_READING] EOF occurred in violation of protocol (_ssl.c:1017)')))
+
+本地 2026-05-19 11:02:56 (Asia/Shanghai)，UTC 2026-05-19 03:02:56 | utc_iso=2026-05-19T03:02:56.840180+00:00
+[session] wangca
+[user] 无畏契约2024年哪支战队夺得冠军赛冠军
+[Tavily REQUEST] {"url": "https://api.tavily.com/search", "query": "无畏契约2024年哪支战队夺得冠军赛冠军 最新 结果 数据", "search_depth": "basic", "max_results": 3, "include_answer": true, "api_key": "***REDACTED***"}
+[Tavily RESPONSE] status=200 elapsed_ms=2254
+[Tavily answer] EDG战队在2024年无畏契约全球冠军赛中夺得总冠军，这是他们首次获得该赛事的冠军。这一成就也是中国大陆赛区战队在国际赛场上的最佳战绩。
+[Tavily result 1] title=中国战队获无畏契约全球总冠军 - 人民日报
+  url=http://paper.people.com.cn/rmrbhwb/html/2024-08/28/content_26077311.htm
+  content=... 2024年 ... 这是EDG首次夺得无畏契约全球赛事冠军，也创造了中国大陆赛区战队在国际赛场上的最佳战绩。 本届全球冠军赛汇聚了全球各大赛区的16支顶尖战队。
+[Tavily result 2] title=无畏契约冠军巡回赛/太平洋国际联赛 - 萌娘百科
+  url=https://zh.moegirl.org.cn/%E6%97%A0%E7%95%8F%E5%A5%91%E7%BA%A6%E5%86%A0%E5%86%9B%E5%B7%A1%E5%9B%9E%E8%B5%9B/%E5%A4%AA%E5%B9%B3%E6%B4%8B%E5%9B%BD%E9%99%85%E8%81%94%E8%B5%9B
+  content=2024年无畏契约太平洋联赛共有11支俱乐部战队参赛。经过2023年晋升赛的 ... 经过2024年晋升赛的角逐，Nongshim RedForce夺得冠军，Boom Esports
+[Tavily result 3] title=中国战队EDG夺得2024无畏契约全球冠军赛总冠军 - 央视体育
+  url=https://sports.cctv.com/2024/08/26/ARTIkQwoXXk2fAeivQmUKZHa240826.shtml
+  content=这是EDG首次夺得无畏契约全球赛事冠军，也创造了中国大陆赛区战队在国际赛场上的最佳战绩。 本届全球冠军赛汇聚了全球各大赛区的
+
+本地 2026-05-19 14:36:15 (Asia/Shanghai)，UTC 2026-05-19 06:36:15 | utc_iso=2026-05-19T06:36:15.843557+00:00
+[session] wangca
+[user] 今年夺得斯诺克世锦赛冠军的人的家乡在哪里？
+[Tavily REQUEST] {"url": "https://api.tavily.com/search", "query": "今年夺得斯诺克世锦赛冠军的人的家乡在哪里 最新 结果 数据", "search_depth": "basic", "max_results": 3, "include_answer": true, "api_key": "***REDACTED***"}
+[Tavily ERROR] HTTPSConnectionPool(host='api.tavily.com', port=443): Max retries exceeded with url: /search (Caused by SSLError(SSLEOFError(8, '[SSL: UNEXPECTED_EOF_WHILE_READING] EOF occurred in violation of protocol (_ssl.c:1017)')))
+
+本地 2026-05-19 14:36:58 (Asia/Shanghai)，UTC 2026-05-19 06:36:58 | utc_iso=2026-05-19T06:36:58.371786+00:00
+[session] wangca
+[user] 那你知道今年夺得斯斯诺克世锦赛冠军的人是谁吗？
+[Tavily REQUEST] {"url": "https://api.tavily.com/search", "query": "询问今年斯诺克世锦赛冠军的信息 最新 结果 数据", "search_depth": "basic", "max_results": 3, "include_answer": true, "api_key": "***REDACTED***"}
+[Tavily ERROR] HTTPSConnectionPool(host='api.tavily.com', port=443): Max retries exceeded with url: /search (Caused by SSLError(SSLEOFError(8, '[SSL: UNEXPECTED_EOF_WHILE_READING] EOF occurred in violation of protocol (_ssl.c:1017)')))
+
+========================================================================
+本地 2026-05-19 14:37:16 (Asia/Shanghai)，UTC 2026-05-19 06:37:16 | utc_iso=2026-05-19T06:37:16.368571+00:00
+[session] wangca
+[user] 你知道今年夺得斯诺克世锦赛冠军的人是谁吗
+[Tavily REQUEST] {"url": "https://api.tavily.com/search", "query": "你知道今年夺得斯诺克世锦赛冠军的人是谁吗 最新 结果 数据", "search_depth": "basic", "max_results": 3, "include_answer": true, "api_key": "***REDACTED***"}
+[Tavily RESPONSE] status=200 elapsed_ms=3135
+[Tavily answer] 吴宜泽在2026年斯诺克世锦赛决赛中击败尚恩・墨菲，成为第二位夺冠的中国选手。他在比赛中以18比17获胜。
+[Tavily result 1] title=中国斯诺克世锦赛夺冠_新浪新闻
+  url=https://www.sina.cn/news/detail/5297811115740258.html
+  content=然而今年5月，继赵心童后，吴宜泽夺得斯诺克世锦赛冠军，20余年时光 ... 祝贺吴宜泽夺得2026年斯诺克世锦赛冠军！为你高兴，也为中国斯诺克走到
+[Tavily result 2] title=约大牌｜斯诺克世锦赛冠军赵心童：坚持初心，期待更多 - 新华网
+  url=http://www.news.cn/sports/20250507/dc2d5672a35247e2bd263dac54ea44dc/c.html
+  content=5日在斯诺克“圣殿”克鲁斯堡剧院，28岁的赵心童顶住三届世锦赛冠军威廉姆斯最后阶段的反扑，以18:12力克对手，成为第一位夺得斯诺克世锦赛冠军的亚洲球员。 5
+[Tavily result 3] title=中国首位、亚洲首位！赵心童夺得斯诺克世锦赛冠军_民声频道_央视网(cctv.com)
+  url=https://people.cctv.com/2025/05/06/ARTIq8YNq6XFT5C5UzquqKdL250506.shtml
+  content=# 中国首位、亚洲首位！赵心童夺得斯诺克世锦赛冠军. 来源：央视新闻 | 2025年05月06日 06:38. ###### 原标题：. 北京时间5月6日，斯诺克世锦赛决赛第四阶段比赛结束，中国选手赵心童总比分18比12战胜马克·威廉姆斯**夺得冠军**，**成为中国首位，也是亚洲首位斯诺克世锦赛冠军，创造了斯诺克运动的历史。**. 赵心童以17比8的比分领先威廉姆斯，拿到赛点结束第三阶段。第四阶段伊始，威廉姆斯找回状态，先后打出单杆101分、96分、73分，连下四城将比分追至12比17。局休之后，赵心童打出单杆87分，最终以18比12的比分获得比赛胜利，创造历史。. 整场决赛，赵心童打出两杆破百（100、104）和十一杆50+（77、57、83、71、56、96、71、58、52、67、87）。. 2025斯诺克世锦赛决赛采用35局18胜赛制，分四个阶段（8/9/8/10）进行。. 5月4日，在决赛第一阶段中，赵心童状态神勇，7比1领先马克·威廉姆斯。. 斯诺克世锦赛半决赛采取33局17胜制，赵心童17比7击败奥沙利文，生涯**首次晋级世锦赛决赛**，也是继丁俊晖后，**第二位打进世锦赛决赛的中国选手。**. 4月30日，在1/4决赛中，中国选手赵心童13比5战胜英国选手韦克林，**晋级世锦赛四强。**. 4月27日，在与雷佩凡进行的“中国德比”中，赵心童13比10胜出，**成功跻身八强。**.

@@ -9,6 +9,7 @@ import base64
 import hashlib
 import json
 import logging
+import mimetypes
 import os
 import queue
 import re
@@ -78,6 +79,20 @@ def _runtime_dir(primary: str, fallback: str) -> Path:
 # ================= 配置与路径统一 =================
 LOG_PATH = _runtime_path(os.getenv('SPEECH_LOG_PATH', '/app/logs/speech_service.log'), '/tmp/chatrobot/logs/speech_service.log')
 
+
+def _bool_env(name: str, default: str = '0') -> bool:
+    return os.getenv(name, default).strip().lower() in ('1', 'true', 'yes', 'on', '开')
+
+
+def _int_env(name: str, default: int, min_value: int | None = None) -> int:
+    try:
+        value = int(os.getenv(name, str(default)))
+    except ValueError:
+        value = default
+    if min_value is not None:
+        value = max(min_value, value)
+    return value
+
 # 模型路径 (挂载在宿主机的 models 目录下)
 QWEN_ASR_MODEL_DIR = Path(os.getenv('QWEN_ASR_MODEL_DIR') or os.getenv('ASR_MODEL_PATH') or '/app/models/Qwen3-ASR-0.6B')
 SENSEVOICE_MODEL_DIR = Path(os.getenv('SENSEVOICE_MODEL_DIR') or os.getenv('SENSEVOICE_MODEL_PATH') or '/app/models/SenseVoiceSmall')
@@ -95,6 +110,14 @@ QWEN_TTS_WARMUP_TEXT = os.getenv('QWEN_TTS_WARMUP_TEXT', '你好。').strip() or
 ENABLE_VOICE_PROFILE_CACHE = os.getenv('ENABLE_VOICE_PROFILE_CACHE', '1').strip().lower() in ('1', 'true', 'yes', 'on')
 VOICE_PROFILE_CACHE_MAX_ITEMS = max(1, int(os.getenv('VOICE_PROFILE_CACHE_MAX_ITEMS', '32')))
 DASHSCOPE_API_KEY = os.getenv('DASHSCOPE_API_KEY', '').strip()
+DASHSCOPE_ASR_BASE_URL = os.getenv('DASHSCOPE_ASR_BASE_URL', 'https://dashscope.aliyuncs.com/compatible-mode/v1').strip().rstrip('/')
+DASHSCOPE_ASR_MODEL = os.getenv('DASHSCOPE_ASR_MODEL', 'qwen3-asr-flash').strip() or 'qwen3-asr-flash'
+DASHSCOPE_ASR_TIMEOUT_SEC = _int_env('DASHSCOPE_ASR_TIMEOUT_SEC', 120, 10)
+DASHSCOPE_ASR_ENABLE_ITN = _bool_env('DASHSCOPE_ASR_ENABLE_ITN', '0')
+DASHSCOPE_ASR_LANGUAGE = os.getenv('DASHSCOPE_ASR_LANGUAGE', '').strip()
+DASHSCOPE_ASR_CONTEXT = os.getenv('DASHSCOPE_ASR_CONTEXT', '').strip()
+DASHSCOPE_ASR_MAX_INLINE_BYTES = _int_env('DASHSCOPE_ASR_MAX_INLINE_BYTES', 10 * 1024 * 1024, 1)
+DASHSCOPE_ASR_ENDPOINT = f'{DASHSCOPE_ASR_BASE_URL}/chat/completions'
 DASHSCOPE_TTS_BASE_URL = os.getenv('DASHSCOPE_TTS_BASE_URL', 'https://dashscope.aliyuncs.com/api/v1').strip().rstrip('/')
 DASHSCOPE_TTS_GENERATION_URL = f'{DASHSCOPE_TTS_BASE_URL}/services/aigc/multimodal-generation/generation'
 DASHSCOPE_TTS_CUSTOMIZATION_URL = f'{DASHSCOPE_TTS_BASE_URL}/services/audio/tts/customization'
@@ -119,9 +142,12 @@ try:
 except ValueError:
     DASHSCOPE_TTS_DOWNLOAD_TIMEOUT_SEC = 120
 
-ASR_MAX_UPLOAD_BYTES = 25 * 1024 * 1024
-ASR_MAX_DURATION_SEC = 120.0
-ASR_FFMPEG_CONVERT = True
+ASR_BACKEND = os.getenv('ASR_BACKEND', os.getenv('CHATROBOT_ASR_BACKEND', 'local')).strip().lower() or 'local'
+if ASR_BACKEND in {'api', 'remote', 'dashscope_api'}:
+    ASR_BACKEND = 'dashscope'
+ASR_MAX_UPLOAD_BYTES = _int_env('ASR_MAX_UPLOAD_BYTES', 25 * 1024 * 1024, 1)
+ASR_MAX_DURATION_SEC = float(_int_env('ASR_MAX_DURATION_SEC', 120, 1))
+ASR_FFMPEG_CONVERT = _bool_env('ASR_FFMPEG_CONVERT', '1')
 ASR_VAD_VERIFY = os.getenv('ASR_VAD_VERIFY', '1').strip().lower() in ('1', 'true', 'yes', 'on')
 ASR_VAD_FRAME_MS = max(10, min(100, int(os.getenv('ASR_VAD_FRAME_MS', '30'))))
 ASR_VAD_RMS_THRESHOLD = max(1, int(os.getenv('ASR_VAD_RMS_THRESHOLD', '350')))
@@ -502,6 +528,101 @@ def _cleanup_audio_workdir(audio_path: Path) -> None:
     except OSError:
         pass
 
+
+def _mime_type_for_audio(path: Path, upload_content_type: str | None = None) -> str:
+    content_type = (upload_content_type or '').strip()
+    if content_type and content_type != 'application/octet-stream':
+        return content_type
+    guessed, _ = mimetypes.guess_type(path.name)
+    return guessed or 'audio/wav'
+
+
+def _extract_openai_compatible_asr_text(data: dict[str, Any]) -> tuple[str, dict[str, Any]]:
+    choices = data.get('choices')
+    if not isinstance(choices, list) or not choices:
+        return '', {}
+    message = choices[0].get('message') if isinstance(choices[0], dict) else None
+    if not isinstance(message, dict):
+        return '', {}
+    text = str(message.get('content') or '').strip()
+    annotations = message.get('annotations')
+    audio_info: dict[str, Any] = {}
+    if isinstance(annotations, list):
+        for item in annotations:
+            if isinstance(item, dict) and item.get('type') == 'audio_info':
+                audio_info = dict(item)
+                break
+    return text, audio_info
+
+
+def _transcribe_dashscope_asr(audio_path: Path, upload_content_type: str | None = None) -> tuple[str, dict[str, Any]]:
+    if not DASHSCOPE_API_KEY:
+        raise RuntimeError('DASHSCOPE_API_KEY missing')
+    audio_bytes = audio_path.read_bytes()
+    if len(audio_bytes) > DASHSCOPE_ASR_MAX_INLINE_BYTES:
+        raise RuntimeError(f'dashscope_asr_audio_too_large max_inline_bytes={DASHSCOPE_ASR_MAX_INLINE_BYTES}')
+
+    mime_type = _mime_type_for_audio(audio_path, upload_content_type)
+    data_url = f'data:{mime_type};base64,{base64.b64encode(audio_bytes).decode("ascii")}'
+    messages: list[dict[str, Any]] = []
+    if DASHSCOPE_ASR_CONTEXT:
+        messages.append({'role': 'system', 'content': [{'text': DASHSCOPE_ASR_CONTEXT}]})
+    messages.append(
+        {
+            'role': 'user',
+            'content': [
+                {
+                    'type': 'input_audio',
+                    'input_audio': {'data': data_url},
+                }
+            ],
+        }
+    )
+    asr_options: dict[str, Any] = {'enable_itn': DASHSCOPE_ASR_ENABLE_ITN}
+    if DASHSCOPE_ASR_LANGUAGE:
+        asr_options['language'] = DASHSCOPE_ASR_LANGUAGE
+    payload = {
+        'model': DASHSCOPE_ASR_MODEL,
+        'messages': messages,
+        'stream': False,
+        'asr_options': asr_options,
+    }
+    logger.info(
+        'dashscope_asr.start endpoint=%s model=%s bytes=%d mime=%s language=%s enable_itn=%s',
+        DASHSCOPE_ASR_ENDPOINT,
+        DASHSCOPE_ASR_MODEL,
+        len(audio_bytes),
+        mime_type,
+        DASHSCOPE_ASR_LANGUAGE or 'auto',
+        DASHSCOPE_ASR_ENABLE_ITN,
+    )
+    resp = requests.post(
+        DASHSCOPE_ASR_ENDPOINT,
+        headers={
+            'Authorization': f'Bearer {DASHSCOPE_API_KEY}',
+            'Content-Type': 'application/json',
+        },
+        json=payload,
+        timeout=DASHSCOPE_ASR_TIMEOUT_SEC,
+    )
+    try:
+        data = resp.json()
+    except ValueError as exc:
+        raise RuntimeError(f'dashscope_asr_invalid_json status={resp.status_code}') from exc
+    if resp.status_code != 200:
+        raise RuntimeError(f'dashscope_asr_http_{resp.status_code}: {str(data)[:300]}')
+    text, audio_info = _extract_openai_compatible_asr_text(data)
+    if not text:
+        raise RuntimeError(f'dashscope_asr_empty_text: {str(data)[:300]}')
+    meta = {
+        'provider': 'dashscope',
+        'model': data.get('model') or DASHSCOPE_ASR_MODEL,
+        'request_id': data.get('id') or data.get('request_id'),
+        'usage': data.get('usage') if isinstance(data.get('usage'), dict) else {},
+        'audio_info': audio_info,
+    }
+    return text, meta
+
 # ================= 模型全局变量 =================
 ASR_MODEL = None
 ASR_ERROR = None
@@ -524,25 +645,29 @@ def startup_event() -> None:
     global ASR_MODEL, ASR_ERROR, SENSEVOICE_MODEL, SV_ERROR
 
     if torch is None:
-        ASR_ERROR = f'torch_not_available: {TORCH_IMPORT_ERROR}'
+        ASR_ERROR = None if ASR_BACKEND == 'dashscope' else f'torch_not_available: {TORCH_IMPORT_ERROR}'
         SV_ERROR = f'torch_not_available: {TORCH_IMPORT_ERROR}'
         logger.error('torch import failed; speech models disabled: %s', TORCH_IMPORT_ERROR)
     else:
         device = 'cuda:0' if torch.cuda.is_available() else 'cpu'
 
         # 1. Load ASR
-        try:
-            from qwen_asr import Qwen3ASRModel
-            target = str(QWEN_ASR_MODEL_DIR) if QWEN_ASR_MODEL_DIR.exists() else 'Qwen/Qwen3-ASR-0.6B'
-            ASR_MODEL = Qwen3ASRModel.from_pretrained(
-                target,
-                dtype=torch.bfloat16 if device == 'cuda:0' else torch.float32,
-                device_map=device
-            )
-            logger.info(f"ASR Model loaded: {target}")
-        except Exception as e:
-            ASR_ERROR = str(e)
-            logger.error(f"ASR load failed: {e}")
+        if ASR_BACKEND == 'dashscope':
+            ASR_ERROR = None if DASHSCOPE_API_KEY else 'DASHSCOPE_API_KEY missing'
+            logger.info('ASR backend=dashscope; local Qwen3-ASR model loading skipped')
+        else:
+            try:
+                from qwen_asr import Qwen3ASRModel
+                target = str(QWEN_ASR_MODEL_DIR) if QWEN_ASR_MODEL_DIR.exists() else 'Qwen/Qwen3-ASR-0.6B'
+                ASR_MODEL = Qwen3ASRModel.from_pretrained(
+                    target,
+                    dtype=torch.bfloat16 if device == 'cuda:0' else torch.float32,
+                    device_map=device
+                )
+                logger.info(f"ASR Model loaded: {target}")
+            except Exception as e:
+                ASR_ERROR = str(e)
+                logger.error(f"ASR load failed: {e}")
 
         # 2. Load SenseVoice
         try:
@@ -578,9 +703,12 @@ def startup_event() -> None:
 
 @app.get('/health')
 def health() -> dict[str, Any]:
+    asr_ok = bool(DASHSCOPE_API_KEY) if ASR_BACKEND == 'dashscope' else ASR_MODEL is not None
+    asr_error = ASR_ERROR if ASR_BACKEND == 'local' else (None if DASHSCOPE_API_KEY else 'DASHSCOPE_API_KEY missing')
     return {
-        'asr': {'ok': ASR_MODEL is not None, 'error': ASR_ERROR},
+        'asr': {'ok': asr_ok, 'error': asr_error},
         'asr_mode': {
+            'backend': ASR_BACKEND,
             'transport': 'http_multipart_chunked',
             'streaming': True,
             'vad_verify': ASR_VAD_VERIFY,
@@ -591,6 +719,12 @@ def health() -> dict[str, Any]:
             'vad_trim_silence': ASR_VAD_TRIM_SILENCE,
             'vad_trim_padding_ms': ASR_VAD_TRIM_PADDING_MS,
             'model_dir': str(QWEN_ASR_MODEL_DIR),
+            'dashscope_model': DASHSCOPE_ASR_MODEL,
+            'dashscope_endpoint': DASHSCOPE_ASR_ENDPOINT,
+            'dashscope_api_key_configured': bool(DASHSCOPE_API_KEY),
+            'dashscope_language': DASHSCOPE_ASR_LANGUAGE or 'auto',
+            'dashscope_enable_itn': DASHSCOPE_ASR_ENABLE_ITN,
+            'dashscope_max_inline_bytes': DASHSCOPE_ASR_MAX_INLINE_BYTES,
         },
         'sensevoice': {'ok': SENSEVOICE_MODEL is not None, 'error': SV_ERROR},
         'tts': {
@@ -631,8 +765,12 @@ async def transcribe(
     is_final: bool = Form(True),
     vad_verify: bool = Form(ASR_VAD_VERIFY),
 ) -> dict[str, Any]:
-    if ASR_MODEL is None:
+    if ASR_BACKEND == 'local' and ASR_MODEL is None:
         return {'ok': False, 'text': '', 'error': ASR_ERROR or 'model_not_loaded'}
+    if ASR_BACKEND == 'dashscope' and not DASHSCOPE_API_KEY:
+        return {'ok': False, 'text': '', 'error': 'DASHSCOPE_API_KEY missing'}
+    if ASR_BACKEND not in {'local', 'dashscope'}:
+        return {'ok': False, 'text': '', 'error': f'unsupported_asr_backend:{ASR_BACKEND}'}
 
     t_total = time.perf_counter()
     audio_bytes = await file.read()
@@ -675,26 +813,38 @@ async def transcribe(
                 )
 
         # 使用 asyncio.to_thread 防止阻塞主事件循环
-        def _run_asr():
+        def _run_local_asr():
             try:
                 return ASR_MODEL.transcribe(audio=str(asr_audio_path), language=None)
             except TypeError:
                 return ASR_MODEL.transcribe(audio=str(asr_audio_path))
 
-        logger.info('asr.start path=%s bytes=%d filename=%s content_type=%s', asr_audio_path, asr_audio_path.stat().st_size, file.filename, file.content_type)
+        logger.info(
+            'asr.start backend=%s path=%s bytes=%d filename=%s content_type=%s',
+            ASR_BACKEND,
+            asr_audio_path,
+            asr_audio_path.stat().st_size,
+            file.filename,
+            file.content_type,
+        )
         t_asr = time.perf_counter()
-        results = await asyncio.to_thread(_run_asr)
-        asr_ms = (time.perf_counter() - t_asr) * 1000
-        if isinstance(results, list) and results:
-            first = results[0]
-            text = str(first.get('text', '') if isinstance(first, dict) else getattr(first, 'text', '')).strip()
-        elif isinstance(results, dict):
-            text = str(results.get('text', '')).strip()
+        dashscope_meta: dict[str, Any] | None = None
+        if ASR_BACKEND == 'dashscope':
+            text, dashscope_meta = await asyncio.to_thread(_transcribe_dashscope_asr, asr_audio_path, 'audio/wav')
         else:
-            text = str(getattr(results, 'text', '')).strip()
+            results = await asyncio.to_thread(_run_local_asr)
+            if isinstance(results, list) and results:
+                first = results[0]
+                text = str(first.get('text', '') if isinstance(first, dict) else getattr(first, 'text', '')).strip()
+            elif isinstance(results, dict):
+                text = str(results.get('text', '')).strip()
+            else:
+                text = str(getattr(results, 'text', '')).strip()
+        asr_ms = (time.perf_counter() - t_asr) * 1000
         total_ms = (time.perf_counter() - t_total) * 1000
         logger.info(
-            'asr.done path=%s asr_ms=%.2f total_ms=%.2f upload_bytes=%d text_len=%d text_preview=%s',
+            'asr.done backend=%s path=%s asr_ms=%.2f total_ms=%.2f upload_bytes=%d text_len=%d text_preview=%s',
+            ASR_BACKEND,
             asr_audio_path,
             asr_ms,
             total_ms,
@@ -703,15 +853,19 @@ async def transcribe(
             text[:80],
         )
         
-        return {
+        result = {
             'ok': True,
             'text': text,
             'audio_bytes': len(audio_bytes),
             'asr_ms': round(asr_ms, 2),
+            'backend': ASR_BACKEND,
             'vad': vad_info,
             'vad_trim': trim_info,
             'streaming': {'session_id': session_id, 'chunk_id': chunk_id, 'is_final': is_final},
         }
+        if dashscope_meta is not None:
+            result['dashscope'] = dashscope_meta
+        return result
     except Exception as e:
         logger.exception(f'asr failed: {e}')
         return {'ok': False, 'text': '', 'error': str(e)}

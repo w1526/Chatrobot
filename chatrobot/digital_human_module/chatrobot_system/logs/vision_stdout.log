@@ -57,3 +57,325 @@
 2026-05-17 08:46:56,192 [INFO] digital_human generate mode=flashhead_2d user=wangca text=今天上海天气晴朗，气温大约21到28度，有点潮湿闷热，出门记得穿轻薄透气的衣服哦。
 2026-05-18 06:25:26,218 [INFO] digital_human generate mode=flashhead_2d user=wangca text=今天上海天气多云，气温在21到29度之间，有点潮湿，出门记得穿轻薄透气的衣服哦。
 2026-05-18 06:27:47,565 [INFO] digital_human generate mode=flashhead_2d user=wangca text=哎呀，身体不舒服啊，先别着急嘛。你最近是不是又熬夜了？多休息一下，喝点热水，看看能不能舒服点。如果还是不好，记得给家人说一声哦。今天天气还可以，等身体好点再去散
+2026-05-18 06:59:27,634 [INFO] digital_human generate mode=flashhead_2d user=wangca text=上海今天天气阴，气温大约在20.2到28.9℃之间，不用带伞哦。有啥需要帮忙的再告诉我哈。
+2026-05-18 08:02:09,546 [INFO] digital_human generate mode=flashhead_2d user=wangca text=去年澳网冠军的信息我这儿没有呢，您想了解哪位冠军的家乡呀？可以具体说一下名字，我好帮您查一哈。
+2026-05-18 11:12:34,815 [INFO] generated new fontManager
+2026-05-18 11:13:07,491 [INFO] digital_human generate mode=flashhead_2d user=wangca text=昨天的比赛中，绿龙击败了猎鹰，赢得了PGL阿斯塔纳站的比赛。绿龙表现得很出色哦。
+2026-05-19 03:04:24,427 [INFO] digital_human generate mode=flashhead_2d user=wangca text=嬢嬢，您问的是2024年哪支队伍获得了冠军，这个信息我暂时查不到哦。您可以试试看网上最新的体育新闻，应该能找到答案。有啥其他想了解的，尽管问我哈。
+2026-05-19 03:04:46,920 [INFO] digital_human generate mode=flashhead_2d user=wangca text=嬢嬢，2024年无畏契约全球冠军赛冠军是EDG战队哦，这是他们第一次拿到这个比赛的冠军，好厉害嘛！有其他想了解的也可以问我哈。
+2026-05-19 06:36:24,189 [INFO] generated new fontManager
+2026-05-19 06:37:39,196 [INFO] digital_human generate mode=flashhead_2d user=wangca text=嬢嬢，今年斯诺克世锦赛冠军的家乡信息我现在查不到哦。等会儿再试试看哈，或者您可以看看最新的体育新闻，应该能找到答案的。有啥其他想知道的不？
+2026-05-19 06:38:06,737 [INFO] digital_human generate mode=flashhead_2d user=wangca text=嬢嬢，今年斯诺克世锦赛冠军的信息我现在查不到哦。您可以看看最新的体育新闻，应该能找到答案的。有啥其他想知道的不？
+2026-05-19 06:38:25,569 [INFO] digital_human generate mode=flashhead_2d user=wangca text=嬢嬢，今年斯诺克世锦赛冠军是吴宜泽哦。他打败了尚恩·墨菲，成为第二位夺冠的中国选手。有啥其他想了解的不？
+2026-05-19 07:27:48,575 [INFO] digital_human generate mode=flashhead_2d user=wangca text=上海今天天气阴，温度大约21.8到28.0℃，雨很大，出门记得带伞哦。
+2026-05-19 08:35:52,147 [ERROR] Form data requires "python-multipart" to be installed. 
+You can install "python-multipart" with: 
+
+pip install python-multipart
+
+2026-05-19 08:35:57,518 [ERROR] Form data requires "python-multipart" to be installed. 
+You can install "python-multipart" with: 
+
+pip install python-multipart
+
+2026-05-19 08:36:01,287 [ERROR] Form data requires "python-multipart" to be installed. 
+You can install "python-multipart" with: 
+
+pip install python-multipart
+
+2026-05-19 08:36:05,517 [ERROR] Form data requires "python-multipart" to be installed. 
+You can install "python-multipart" with: 
+
+pip install python-multipart
+
+2026-05-19 08:36:09,558 [ERROR] Form data requires "python-multipart" to be installed. 
+You can install "python-multipart" with: 
+
+pip install python-multipart
+
+2026-05-19 08:36:13,706 [ERROR] Form data requires "python-multipart" to be installed. 
+You can install "python-multipart" with: 
+
+pip install python-multipart
+
+2026-05-19 08:36:19,017 [ERROR] Form data requires "python-multipart" to be installed. 
+You can install "python-multipart" with: 
+
+pip install python-multipart
+
+2026-05-19 08:36:27,212 [ERROR] Form data requires "python-multipart" to be installed. 
+You can install "python-multipart" with: 
+
+pip install python-multipart
+
+2026-05-19 08:36:42,044 [ERROR] Form data requires "python-multipart" to be installed. 
+You can install "python-multipart" with: 
+
+pip install python-multipart
+
+2026-05-19 08:37:11,876 [ERROR] Form data requires "python-multipart" to be installed. 
+You can install "python-multipart" with: 
+
+pip install python-multipart
+
+2026-05-19 08:38:10,416 [ERROR] Form data requires "python-multipart" to be installed. 
+You can install "python-multipart" with: 
+
+pip install python-multipart
+
+2026-05-19 08:39:12,757 [ERROR] Form data requires "python-multipart" to be installed. 
+You can install "python-multipart" with: 
+
+pip install python-multipart
+
+2026-05-19 08:40:21,305 [ERROR] Form data requires "python-multipart" to be installed. 
+You can install "python-multipart" with: 
+
+pip install python-multipart
+
+2026-05-19 08:41:28,704 [ERROR] Form data requires "python-multipart" to be installed. 
+You can install "python-multipart" with: 
+
+pip install python-multipart
+
+2026-05-19 08:57:21,535 [ERROR] Form data requires "python-multipart" to be installed. 
+You can install "python-multipart" with: 
+
+pip install python-multipart
+
+2026-05-19 08:57:24,697 [ERROR] Form data requires "python-multipart" to be installed. 
+You can install "python-multipart" with: 
+
+pip install python-multipart
+
+2026-05-19 08:57:26,907 [ERROR] Form data requires "python-multipart" to be installed. 
+You can install "python-multipart" with: 
+
+pip install python-multipart
+
+2026-05-19 08:57:30,341 [ERROR] Form data requires "python-multipart" to be installed. 
+You can install "python-multipart" with: 
+
+pip install python-multipart
+
+2026-05-19 08:57:33,706 [ERROR] Form data requires "python-multipart" to be installed. 
+You can install "python-multipart" with: 
+
+pip install python-multipart
+
+2026-05-19 08:57:37,502 [ERROR] Form data requires "python-multipart" to be installed. 
+You can install "python-multipart" with: 
+
+pip install python-multipart
+
+2026-05-19 08:57:42,567 [ERROR] Form data requires "python-multipart" to be installed. 
+You can install "python-multipart" with: 
+
+pip install python-multipart
+
+2026-05-19 08:57:50,850 [ERROR] Form data requires "python-multipart" to be installed. 
+You can install "python-multipart" with: 
+
+pip install python-multipart
+
+2026-05-19 08:58:05,399 [ERROR] Form data requires "python-multipart" to be installed. 
+You can install "python-multipart" with: 
+
+pip install python-multipart
+
+2026-05-19 08:58:33,234 [ERROR] Form data requires "python-multipart" to be installed. 
+You can install "python-multipart" with: 
+
+pip install python-multipart
+
+2026-05-19 08:59:26,016 [ERROR] Form data requires "python-multipart" to be installed. 
+You can install "python-multipart" with: 
+
+pip install python-multipart
+
+2026-05-19 09:00:27,655 [ERROR] Form data requires "python-multipart" to be installed. 
+You can install "python-multipart" with: 
+
+pip install python-multipart
+
+2026-05-19 09:01:29,250 [ERROR] Form data requires "python-multipart" to be installed. 
+You can install "python-multipart" with: 
+
+pip install python-multipart
+
+2026-05-19 09:02:30,737 [ERROR] Form data requires "python-multipart" to be installed. 
+You can install "python-multipart" with: 
+
+pip install python-multipart
+
+2026-05-19 09:03:32,333 [ERROR] Form data requires "python-multipart" to be installed. 
+You can install "python-multipart" with: 
+
+pip install python-multipart
+
+2026-05-19 09:04:34,005 [ERROR] Form data requires "python-multipart" to be installed. 
+You can install "python-multipart" with: 
+
+pip install python-multipart
+
+2026-05-19 09:05:35,613 [ERROR] Form data requires "python-multipart" to be installed. 
+You can install "python-multipart" with: 
+
+pip install python-multipart
+
+2026-05-19 09:06:37,141 [ERROR] Form data requires "python-multipart" to be installed. 
+You can install "python-multipart" with: 
+
+pip install python-multipart
+
+2026-05-19 09:07:38,712 [ERROR] Form data requires "python-multipart" to be installed. 
+You can install "python-multipart" with: 
+
+pip install python-multipart
+
+2026-05-19 09:08:40,361 [ERROR] Form data requires "python-multipart" to be installed. 
+You can install "python-multipart" with: 
+
+pip install python-multipart
+
+2026-05-19 09:09:41,982 [ERROR] Form data requires "python-multipart" to be installed. 
+You can install "python-multipart" with: 
+
+pip install python-multipart
+
+2026-05-19 09:10:43,626 [ERROR] Form data requires "python-multipart" to be installed. 
+You can install "python-multipart" with: 
+
+pip install python-multipart
+
+2026-05-19 09:11:45,203 [ERROR] Form data requires "python-multipart" to be installed. 
+You can install "python-multipart" with: 
+
+pip install python-multipart
+
+2026-05-19 09:12:46,803 [ERROR] Form data requires "python-multipart" to be installed. 
+You can install "python-multipart" with: 
+
+pip install python-multipart
+
+2026-05-19 09:13:48,446 [ERROR] Form data requires "python-multipart" to be installed. 
+You can install "python-multipart" with: 
+
+pip install python-multipart
+
+2026-05-19 09:14:50,103 [ERROR] Form data requires "python-multipart" to be installed. 
+You can install "python-multipart" with: 
+
+pip install python-multipart
+
+2026-05-19 09:15:51,679 [ERROR] Form data requires "python-multipart" to be installed. 
+You can install "python-multipart" with: 
+
+pip install python-multipart
+
+2026-05-19 09:16:53,364 [ERROR] Form data requires "python-multipart" to be installed. 
+You can install "python-multipart" with: 
+
+pip install python-multipart
+
+2026-05-19 09:17:55,074 [ERROR] Form data requires "python-multipart" to be installed. 
+You can install "python-multipart" with: 
+
+pip install python-multipart
+
+2026-05-19 09:18:56,702 [ERROR] Form data requires "python-multipart" to be installed. 
+You can install "python-multipart" with: 
+
+pip install python-multipart
+
+2026-05-19 09:19:59,317 [ERROR] Form data requires "python-multipart" to be installed. 
+You can install "python-multipart" with: 
+
+pip install python-multipart
+
+2026-05-19 09:21:00,881 [ERROR] Form data requires "python-multipart" to be installed. 
+You can install "python-multipart" with: 
+
+pip install python-multipart
+
+2026-05-19 09:22:02,456 [ERROR] Form data requires "python-multipart" to be installed. 
+You can install "python-multipart" with: 
+
+pip install python-multipart
+
+2026-05-19 09:23:04,143 [ERROR] Form data requires "python-multipart" to be installed. 
+You can install "python-multipart" with: 
+
+pip install python-multipart
+
+2026-05-19 09:24:05,741 [ERROR] Form data requires "python-multipart" to be installed. 
+You can install "python-multipart" with: 
+
+pip install python-multipart
+
+2026-05-19 09:25:07,226 [ERROR] Form data requires "python-multipart" to be installed. 
+You can install "python-multipart" with: 
+
+pip install python-multipart
+
+2026-05-19 09:26:08,854 [ERROR] Form data requires "python-multipart" to be installed. 
+You can install "python-multipart" with: 
+
+pip install python-multipart
+
+2026-05-19 09:27:10,472 [ERROR] Form data requires "python-multipart" to be installed. 
+You can install "python-multipart" with: 
+
+pip install python-multipart
+
+2026-05-19 09:28:12,121 [ERROR] Form data requires "python-multipart" to be installed. 
+You can install "python-multipart" with: 
+
+pip install python-multipart
+
+2026-05-19 09:29:13,727 [ERROR] Form data requires "python-multipart" to be installed. 
+You can install "python-multipart" with: 
+
+pip install python-multipart
+
+2026-05-19 09:30:15,250 [ERROR] Form data requires "python-multipart" to be installed. 
+You can install "python-multipart" with: 
+
+pip install python-multipart
+
+2026-05-19 09:31:16,815 [ERROR] Form data requires "python-multipart" to be installed. 
+You can install "python-multipart" with: 
+
+pip install python-multipart
+
+2026-05-19 09:32:18,460 [ERROR] Form data requires "python-multipart" to be installed. 
+You can install "python-multipart" with: 
+
+pip install python-multipart
+
+2026-05-19 09:33:19,949 [ERROR] Form data requires "python-multipart" to be installed. 
+You can install "python-multipart" with: 
+
+pip install python-multipart
+
+2026-05-19 11:35:51,691 [INFO] avatar websocket disconnected session=musetalk_smoke_ws
+2026-05-19 15:57:18,487 [INFO] Running digital human command cwd=/models/digital_human/MuseTalk cmd=/usr/bin/python3 -m scripts.inference --inference_config /app/digital_human_outputs/musetalk_streams/musetalk_real_smoke/f3505cf31f534dc0b651ee3564c81636/musetalk_real_smoke_b24a8f6e.yaml --result_dir /app/digital_human_outputs/musetalk_streams/musetalk_real_smoke/f3505cf31f534dc0b651ee3564c81636 --unet_model_path /models/digital_human/musetalkV15/unet.pth --unet_config /models/digital_human/musetalkV15/musetalk.json --whisper_dir /models/digital_human/whisper --vae_type /models/digital_human/sd-vae --version v15 --fps 25 --batch_size 4 --extra_margin 10 --parsing_mode jaw --output_vid_name musetalk_real_smoke_b24a8f6e.mp4 --use_saved_coord --saved_coord
+2026-05-19 15:57:38,124 [ERROR] Digital human command failed: {'returncode': 1, 'elapsed_sec': 19.638, 'stdout_tail': '', 'stderr_tail': 'Traceback (most recent call last):\n  File "/usr/lib/python3.10/runpy.py", line 196, in _run_module_as_main\n    return _run_code(code, main_globals, None,\n  File "/usr/lib/python3.10/runpy.py", line 86, in _run_code\n    exec(code, run_globals)\n  File "/models/digital_human/MuseTalk/scripts/inference.py", line 21, in <module>\n    from musetalk.utils.preprocessing import get_landmark_and_bbox, read_imgs, coord_placeholder\n  File "/models/digital_human/MuseTalk/musetalk/utils/preprocessing.py", line 10, in <module>\n    from mmpose.apis import inference_topdown, init_model\nModuleNotFoundError: No module named \'mmpose\'\n', 'cmd': '/usr/bin/python3 -m scripts.inference --inference_config /app/digital_human_outputs/musetalk_streams/musetalk_real_smoke/f3505cf31f534dc0b651ee3564c81636/musetalk_real_smoke_b24a8f6e.yaml --result_dir /app/digital_human_outputs/musetalk_streams/musetalk_real_smoke/f3505cf31f534dc0b651ee3564c81636 --unet_model_path /models/digital_human/musetalkV15/unet.pth --unet_config /models/digital_human/musetalkV15/musetalk.json --whisper_dir /models/digital_human/whisper --vae_type /models/digital_human/sd-vae --version v15 --fps 25 --batch_size 4 --extra_margin 10 --parsing_mode jaw --output_vid_name musetalk_real_smoke_b24a8f6e.mp4 --use_saved_coord --saved_coord'}
+2026-05-19 15:57:38,126 [ERROR] MuseTalk realtime task failed task_id=f3505cf31f534dc0b651ee3564c81636 session=musetalk_real_smoke: MuseTalk official inference failed or produced no video: {'returncode': 1, 'elapsed_sec': 19.638, 'stdout_tail': '', 'stderr_tail': 'Traceback (most recent call last):\n  File "/usr/lib/python3.10/runpy.py", line 196, in _run_module_as_main\n    return _run_code(code, main_globals, None,\n  File "/usr/lib/python3.10/runpy.py", line 86, in _run_code\n    exec(code, run_globals)\n  File "/models/digital_human/MuseTalk/scripts/inference.py", line 21, in <module>\n    from musetalk.utils.preprocessing import get_landmark_and_bbox, read_imgs, coord_placeholder\n  File "/models/digital_human/MuseTalk/musetalk/utils/preprocessing.py", line 10, in <module>\n    from mmpose.apis import inference_topdown, init_model\nModuleNotFoundError: No module named \'mmpose\'\n', 'cmd': '/usr/bin/python3 -m scripts.inference --inference_config /app/digital_human_outputs/musetalk_streams/musetalk_real_smoke/f3505cf31f534dc0b651ee3564c81636/musetalk_real_smoke_b24a8f6e.yaml --result_dir /app/digital_human_outputs/musetalk_streams/musetalk_real_smoke/f3505cf31f534dc0b651ee3564c81636 --unet_model_path /models/digital_human/musetalkV15/unet.pth --unet_config /models/digital_human/musetalkV15/musetalk.json --whisper_dir /models/digital_human/whisper --vae_type /models/digital_human/sd-vae --version v15 --fps 25 --batch_size 4 --extra_margin 10 --parsing_mode jaw --output_vid_name musetalk_real_smoke_b24a8f6e.mp4 --use_saved_coord --saved_coord', 'expected_output': '/app/digital_human_outputs/musetalk_streams/musetalk_real_smoke/f3505cf31f534dc0b651ee3564c81636/v15/musetalk_real_smoke_b24a8f6e.mp4'}
+Traceback (most recent call last):
+  File "/app/vision_server.py", line 1148, in _run_musetalk_stream_task
+    result = _run_musetalk_official_inference(task_id, req, audio_path, result_dir)
+  File "/app/vision_server.py", line 962, in _run_musetalk_official_inference
+    raise RuntimeError(f'MuseTalk official inference failed or produced no video: {result}')
+RuntimeError: MuseTalk official inference failed or produced no video: {'returncode': 1, 'elapsed_sec': 19.638, 'stdout_tail': '', 'stderr_tail': 'Traceback (most recent call last):\n  File "/usr/lib/python3.10/runpy.py", line 196, in _run_module_as_main\n    return _run_code(code, main_globals, None,\n  File "/usr/lib/python3.10/runpy.py", line 86, in _run_code\n    exec(code, run_globals)\n  File "/models/digital_human/MuseTalk/scripts/inference.py", line 21, in <module>\n    from musetalk.utils.preprocessing import get_landmark_and_bbox, read_imgs, coord_placeholder\n  File "/models/digital_human/MuseTalk/musetalk/utils/preprocessing.py", line 10, in <module>\n    from mmpose.apis import inference_topdown, init_model\nModuleNotFoundError: No module named \'mmpose\'\n', 'cmd': '/usr/bin/python3 -m scripts.inference --inference_config /app/digital_human_outputs/musetalk_streams/musetalk_real_smoke/f3505cf31f534dc0b651ee3564c81636/musetalk_real_smoke_b24a8f6e.yaml --result_dir /app/digital_human_outputs/musetalk_streams/musetalk_real_smoke/f3505cf31f534dc0b651ee3564c81636 --unet_model_path /models/digital_human/musetalkV15/unet.pth --unet_config /models/digital_human/musetalkV15/musetalk.json --whisper_dir /models/digital_human/whisper --vae_type /models/digital_human/sd-vae --version v15 --fps 25 --batch_size 4 --extra_margin 10 --parsing_mode jaw --output_vid_name musetalk_real_smoke_b24a8f6e.mp4 --use_saved_coord --saved_coord', 'expected_output': '/app/digital_human_outputs/musetalk_streams/musetalk_real_smoke/f3505cf31f534dc0b651ee3564c81636/v15/musetalk_real_smoke_b24a8f6e.mp4'}
+2026-05-19 15:57:39,129 [INFO] avatar websocket disconnected session=musetalk_real_smoke
+2026-05-19 16:08:51,020 [INFO] Running digital human command cwd=/models/digital_human/MuseTalk cmd=/usr/bin/python3 -m scripts.inference --inference_config /app/digital_human_outputs/musetalk_streams/musetalk_real_smoke2/25242ef695754a69912b988bcb76f4a5/musetalk_real_smoke2_41ea1d97.yaml --result_dir /app/digital_human_outputs/musetalk_streams/musetalk_real_smoke2/25242ef695754a69912b988bcb76f4a5 --unet_model_path /models/digital_human/musetalkV15/unet.pth --unet_config /models/digital_human/musetalkV15/musetalk.json --whisper_dir /models/digital_human/whisper --vae_type /models/digital_human/sd-vae --version v15 --fps 25 --batch_size 4 --extra_margin 10 --parsing_mode jaw --output_vid_name musetalk_real_smoke2_41ea1d97.mp4 --use_saved_coord --saved_coord
+2026-05-19 16:08:59,778 [ERROR] Digital human command failed: {'returncode': 1, 'elapsed_sec': 8.757, 'stdout_tail': '', 'stderr_tail': ' in build_model_from_cfg\n    return build_from_cfg(cfg, registry, default_args)\n  File "/usr/local/lib/python3.10/dist-packages/mmengine/registry/build_functions.py", line 98, in build_from_cfg\n    obj_cls = registry.get(obj_type)\n  File "/usr/local/lib/python3.10/dist-packages/mmengine/registry/registry.py", line 451, in get\n    self.import_from_location()\n  File "/usr/local/lib/python3.10/dist-packages/mmengine/registry/registry.py", line 376, in import_from_location\n    import_module(loc)\n  File "/usr/lib/python3.10/importlib/__init__.py", line 126, in import_module\n    return _bootstrap._gcd_import(name[level:], package, level)\n  File "/usr/local/lib/python3.10/dist-packages/mmdet/models/__init__.py", line 2, in <module>\n    from .backbones import *  # noqa: F401,F403\n  File "/usr/local/lib/python3.10/dist-packages/mmdet/models/backbones/__init__.py", line 2, in <module>\n    from .csp_darknet import CSPDarknet\n  File "/usr/local/lib/python3.10/dist-packages/mmdet/models/backbones/csp_darknet.py", line 11, in <module>\n    from ..layers import CSPLayer\n  File "/usr/local/lib/python3.10/dist-packages/mmdet/models/layers/__init__.py", line 3, in <module>\n    from .bbox_nms import fast_nms, multiclass_nms\n  File "/usr/local/lib/python3.10/dist-packages/mmdet/models/layers/bbox_nms.py", line 5, in <module>\n    from mmcv.ops.nms import batched_nms\n  File "/usr/local/lib/python3.10/dist-packages/mmcv/ops/__init__.py", line 2, in <module>\n    from .active_rotated_filter import active_rotated_filter\n  File "/usr/local/lib/python3.10/dist-packages/mmcv/ops/active_rotated_filter.py", line 10, in <module>\n    ext_module = ext_loader.load_ext(\n  File "/usr/local/lib/python3.10/dist-packages/mmcv/utils/ext_loader.py", line 13, in load_ext\n    ext = importlib.import_module(\'mmcv.\' + name)\n  File "/usr/lib/python3.10/importlib/__init__.py", line 126, in import_module\n    return _bootstrap._gcd_import(name[level:], package, level)\nModuleNotFoundError: No module named \'mmcv._ext\'\n', 'cmd': '/usr/bin/python3 -m scripts.inference --inference_config /app/digital_human_outputs/musetalk_streams/musetalk_real_smoke2/25242ef695754a69912b988bcb76f4a5/musetalk_real_smoke2_41ea1d97.yaml --result_dir /app/digital_human_outputs/musetalk_streams/musetalk_real_smoke2/25242ef695754a69912b988bcb76f4a5 --unet_model_path /models/digital_human/musetalkV15/unet.pth --unet_config /models/digital_human/musetalkV15/musetalk.json --whisper_dir /models/digital_human/whisper --vae_type /models/digital_human/sd-vae --version v15 --fps 25 --batch_size 4 --extra_margin 10 --parsing_mode jaw --output_vid_name musetalk_real_smoke2_41ea1d97.mp4 --use_saved_coord --saved_coord'}
+2026-05-19 16:08:59,779 [ERROR] MuseTalk realtime task failed task_id=25242ef695754a69912b988bcb76f4a5 session=musetalk_real_smoke2: MuseTalk official inference failed or produced no video: {'returncode': 1, 'elapsed_sec': 8.757, 'stdout_tail': '', 'stderr_tail': ' in build_model_from_cfg\n    return build_from_cfg(cfg, registry, default_args)\n  File "/usr/local/lib/python3.10/dist-packages/mmengine/registry/build_functions.py", line 98, in build_from_cfg\n    obj_cls = registry.get(obj_type)\n  File "/usr/local/lib/python3.10/dist-packages/mmengine/registry/registry.py", line 451, in get\n    self.import_from_location()\n  File "/usr/local/lib/python3.10/dist-packages/mmengine/registry/registry.py", line 376, in import_from_location\n    import_module(loc)\n  File "/usr/lib/python3.10/importlib/__init__.py", line 126, in import_module\n    return _bootstrap._gcd_import(name[level:], package, level)\n  File "/usr/local/lib/python3.10/dist-packages/mmdet/models/__init__.py", line 2, in <module>\n    from .backbones import *  # noqa: F401,F403\n  File "/usr/local/lib/python3.10/dist-packages/mmdet/models/backbones/__init__.py", line 2, in <module>\n    from .csp_darknet import CSPDarknet\n  File "/usr/local/lib/python3.10/dist-packages/mmdet/models/backbones/csp_darknet.py", line 11, in <module>\n    from ..layers import CSPLayer\n  File "/usr/local/lib/python3.10/dist-packages/mmdet/models/layers/__init__.py", line 3, in <module>\n    from .bbox_nms import fast_nms, multiclass_nms\n  File "/usr/local/lib/python3.10/dist-packages/mmdet/models/layers/bbox_nms.py", line 5, in <module>\n    from mmcv.ops.nms import batched_nms\n  File "/usr/local/lib/python3.10/dist-packages/mmcv/ops/__init__.py", line 2, in <module>\n    from .active_rotated_filter import active_rotated_filter\n  File "/usr/local/lib/python3.10/dist-packages/mmcv/ops/active_rotated_filter.py", line 10, in <module>\n    ext_module = ext_loader.load_ext(\n  File "/usr/local/lib/python3.10/dist-packages/mmcv/utils/ext_loader.py", line 13, in load_ext\n    ext = importlib.import_module(\'mmcv.\' + name)\n  File "/usr/lib/python3.10/importlib/__init__.py", line 126, in import_module\n    return _bootstrap._gcd_import(name[level:], package, level)\nModuleNotFoundError: No module named \'mmcv._ext\'\n', 'cmd': '/usr/bin/python3 -m scripts.inference --inference_config /app/digital_human_outputs/musetalk_streams/musetalk_real_smoke2/25242ef695754a69912b988bcb76f4a5/musetalk_real_smoke2_41ea1d97.yaml --result_dir /app/digital_human_outputs/musetalk_streams/musetalk_real_smoke2/25242ef695754a69912b988bcb76f4a5 --unet_model_path /models/digital_human/musetalkV15/unet.pth --unet_config /models/digital_human/musetalkV15/musetalk.json --whisper_dir /models/digital_human/whisper --vae_type /models/digital_human/sd-vae --version v15 --fps 25 --batch_size 4 --extra_margin 10 --parsing_mode jaw --output_vid_name musetalk_real_smoke2_41ea1d97.mp4 --use_saved_coord --saved_coord', 'expected_output': '/app/digital_human_outputs/musetalk_streams/musetalk_real_smoke2/25242ef695754a69912b988bcb76f4a5/v15/musetalk_real_smoke2_41ea1d97.mp4'}
+Traceback (most recent call last):
+  File "/app/vision_server.py", line 1148, in _run_musetalk_stream_task
+    result = _run_musetalk_official_inference(task_id, req, audio_path, result_dir)
+  File "/app/vision_server.py", line 962, in _run_musetalk_official_inference
+    raise RuntimeError(f'MuseTalk official inference failed or produced no video: {result}')
+RuntimeError: MuseTalk official inference failed or produced no video: {'returncode': 1, 'elapsed_sec': 8.757, 'stdout_tail': '', 'stderr_tail': ' in build_model_from_cfg\n    return build_from_cfg(cfg, registry, default_args)\n  File "/usr/local/lib/python3.10/dist-packages/mmengine/registry/build_functions.py", line 98, in build_from_cfg\n    obj_cls = registry.get(obj_type)\n  File "/usr/local/lib/python3.10/dist-packages/mmengine/registry/registry.py", line 451, in get\n    self.import_from_location()\n  File "/usr/local/lib/python3.10/dist-packages/mmengine/registry/registry.py", line 376, in import_from_location\n    import_module(loc)\n  File "/usr/lib/python3.10/importlib/__init__.py", line 126, in import_module\n    return _bootstrap._gcd_import(name[level:], package, level)\n  File "/usr/local/lib/python3.10/dist-packages/mmdet/models/__init__.py", line 2, in <module>\n    from .backbones import *  # noqa: F401,F403\n  File "/usr/local/lib/python3.10/dist-packages/mmdet/models/backbones/__init__.py", line 2, in <module>\n    from .csp_darknet import CSPDarknet\n  File "/usr/local/lib/python3.10/dist-packages/mmdet/models/backbones/csp_darknet.py", line 11, in <module>\n    from ..layers import CSPLayer\n  File "/usr/local/lib/python3.10/dist-packages/mmdet/models/layers/__init__.py", line 3, in <module>\n    from .bbox_nms import fast_nms, multiclass_nms\n  File "/usr/local/lib/python3.10/dist-packages/mmdet/models/layers/bbox_nms.py", line 5, in <module>\n    from mmcv.ops.nms import batched_nms\n  File "/usr/local/lib/python3.10/dist-packages/mmcv/ops/__init__.py", line 2, in <module>\n    from .active_rotated_filter import active_rotated_filter\n  File "/usr/local/lib/python3.10/dist-packages/mmcv/ops/active_rotated_filter.py", line 10, in <module>\n    ext_module = ext_loader.load_ext(\n  File "/usr/local/lib/python3.10/dist-packages/mmcv/utils/ext_loader.py", line 13, in load_ext\n    ext = importlib.import_module(\'mmcv.\' + name)\n  File "/usr/lib/python3.10/importlib/__init__.py", line 126, in import_module\n    return _bootstrap._gcd_import(name[level:], package, level)\nModuleNotFoundError: No module named \'mmcv._ext\'\n', 'cmd': '/usr/bin/python3 -m scripts.inference --inference_config /app/digital_human_outputs/musetalk_streams/musetalk_real_smoke2/25242ef695754a69912b988bcb76f4a5/musetalk_real_smoke2_41ea1d97.yaml --result_dir /app/digital_human_outputs/musetalk_streams/musetalk_real_smoke2/25242ef695754a69912b988bcb76f4a5 --unet_model_path /models/digital_human/musetalkV15/unet.pth --unet_config /models/digital_human/musetalkV15/musetalk.json --whisper_dir /models/digital_human/whisper --vae_type /models/digital_human/sd-vae --version v15 --fps 25 --batch_size 4 --extra_margin 10 --parsing_mode jaw --output_vid_name musetalk_real_smoke2_41ea1d97.mp4 --use_saved_coord --saved_coord', 'expected_output': '/app/digital_human_outputs/musetalk_streams/musetalk_real_smoke2/25242ef695754a69912b988bcb76f4a5/v15/musetalk_real_smoke2_41ea1d97.mp4'}
+2026-05-19 16:09:00,781 [INFO] avatar websocket disconnected session=musetalk_real_smoke2

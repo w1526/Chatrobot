@@ -37,6 +37,8 @@ class ASRVadEndpointTest(unittest.TestCase):
     def setUp(self):
         self.orig_model = main.ASR_MODEL
         self.orig_error = main.ASR_ERROR
+        self.orig_backend = main.ASR_BACKEND
+        self.orig_api_key = main.DASHSCOPE_API_KEY
         self.orig_to_thread = main.asyncio.to_thread
 
         class FakeResult:
@@ -57,6 +59,8 @@ class ASRVadEndpointTest(unittest.TestCase):
     def tearDown(self):
         main.ASR_MODEL = self.orig_model
         main.ASR_ERROR = self.orig_error
+        main.ASR_BACKEND = self.orig_backend
+        main.DASHSCOPE_API_KEY = self.orig_api_key
         main.asyncio.to_thread = self.orig_to_thread
 
     def test_silence_is_rejected_by_server_vad(self):
@@ -93,6 +97,64 @@ class ASRVadEndpointTest(unittest.TestCase):
         self.assertEqual(data['text'], '你好，测试通过')
         self.assertTrue(data['vad']['has_speech'])
         self.assertEqual(data['streaming']['chunk_id'], 2)
+
+    def test_dashscope_backend_transcribes_without_local_model(self):
+        calls = []
+        orig_post = main.requests.post
+        main.ASR_BACKEND = 'dashscope'
+        main.DASHSCOPE_API_KEY = 'test-key'
+        main.ASR_MODEL = None
+
+        class FakeResp:
+            status_code = 200
+
+            def json(self):
+                return {
+                    'id': 'chatcmpl-test',
+                    'model': 'qwen3-asr-flash',
+                    'choices': [
+                        {
+                            'message': {
+                                'role': 'assistant',
+                                'content': '云端识别通过',
+                                'annotations': [{'type': 'audio_info', 'language': 'zh', 'emotion': 'neutral'}],
+                            }
+                        }
+                    ],
+                    'usage': {'seconds': 1},
+                }
+
+        def fake_post(url, headers=None, json=None, timeout=None):
+            calls.append({'url': url, 'headers': headers, 'json': json, 'timeout': timeout})
+            return FakeResp()
+
+        main.requests.post = fake_post
+        try:
+            samples = [math.sin(2 * math.pi * 440 * i / 16000) * 8000 for i in range(16000)]
+            upload = FakeUpload('voice.wav', _wav_bytes(samples))
+            data = asyncio.run(
+                main.transcribe(
+                    file=upload,
+                    session_id='dashscope-test',
+                    chunk_id=3,
+                    is_final=True,
+                    vad_verify=True,
+                )
+            )
+        finally:
+            main.requests.post = orig_post
+
+        self.assertTrue(data['ok'])
+        self.assertEqual(data['backend'], 'dashscope')
+        self.assertEqual(data['text'], '云端识别通过')
+        self.assertEqual(data['dashscope']['audio_info']['language'], 'zh')
+        self.assertEqual(len(calls), 1)
+        payload = calls[0]['json']
+        self.assertEqual(payload['model'], main.DASHSCOPE_ASR_MODEL)
+        self.assertFalse(payload['stream'])
+        self.assertEqual(payload['asr_options']['enable_itn'], main.DASHSCOPE_ASR_ENABLE_ITN)
+        audio_data = payload['messages'][-1]['content'][0]['input_audio']['data']
+        self.assertTrue(audio_data.startswith('data:audio/wav;base64,'))
 
 
 if __name__ == '__main__':

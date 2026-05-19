@@ -54,6 +54,7 @@ class UnitsAnomalyDetector:
         requested_now = _num((signals or {}).get("timestamp"))
         fallback_now = requested_now or time.time()
         samples = self._coerce_samples(signals, fallback_now)
+        quality = _quality_check(signals or {}, samples)
         now = requested_now or max((float(s.get("timestamp") or fallback_now) for s in samples), default=fallback_now)
         window = self._append_window(str(session_id or "default"), samples, now)
         cleaned = _clean_window(window)
@@ -70,6 +71,7 @@ class UnitsAnomalyDetector:
             "risk_level": final["risk_level"],
             "alerts": alerts,
             "sensor_risk_context": {
+                "data_quality": quality,
                 "window": {
                     "seconds": self.window_seconds,
                     "points_raw": len(window),
@@ -217,6 +219,38 @@ def _clean_window(window: List[Dict[str, Any]]) -> List[Dict[str, Any]]:
             if row.get(ch) is None:
                 row[ch] = fill
     return cleaned
+
+
+def _quality_check(raw: Mapping[str, Any], samples: List[Dict[str, Any]]) -> Dict[str, Any]:
+    issues: List[str] = []
+    if not samples:
+        issues.append("empty_or_unrecognized_sensor_payload")
+    present_counts = {ch: 0 for ch in CHANNELS}
+    out_of_range = {ch: 0 for ch in CHANNELS}
+    for sample in samples:
+        for ch in CHANNELS:
+            value = _num(sample.get(ch))
+            if value is None:
+                continue
+            present_counts[ch] += 1
+            if not _in_physical_range(ch, value):
+                out_of_range[ch] += 1
+    missing_channels = [ch for ch, count in present_counts.items() if count == 0]
+    if missing_channels:
+        issues.append("missing_channels:" + ",".join(missing_channels))
+    bad_channels = [ch for ch, count in out_of_range.items() if count]
+    if bad_channels:
+        issues.append("out_of_physical_range:" + ",".join(bad_channels))
+    timestamps = [float(s.get("timestamp") or 0) for s in samples if s.get("timestamp") is not None]
+    if len(timestamps) >= 2 and timestamps != sorted(timestamps):
+        issues.append("timestamps_not_monotonic")
+    return {
+        "ok": not issues,
+        "issues": issues,
+        "points": len(samples),
+        "channels_present": [ch for ch, count in present_counts.items() if count > 0],
+        "raw_keys": sorted(str(k) for k in raw.keys())[:30],
+    }
 
 
 def _window_stats(cleaned: List[Dict[str, Any]]) -> Dict[str, Any]:

@@ -57,6 +57,24 @@ try:
     from cognitive_module.notification import send_message
 except Exception:
     from notification import send_message
+try:
+    from cognitive_module.frontend_state import (
+        ERROR_CODES,
+        FRONTEND_STATES,
+        frontend_state_event,
+        redact_payload,
+        redact_text,
+        state_for_stream_event,
+    )
+except Exception:
+    from frontend_state import (
+        ERROR_CODES,
+        FRONTEND_STATES,
+        frontend_state_event,
+        redact_payload,
+        redact_text,
+        state_for_stream_event,
+    )
 
 def _runtime_path(primary: str, fallback: str) -> Path:
     for raw in (primary, fallback):
@@ -175,6 +193,25 @@ MEMORY_CLEANUP_ENABLED = os.getenv('MEMORY_CLEANUP_ENABLED', '1').strip().lower(
 MEMORY_CLEANUP_DELETE_CONFLICTS = os.getenv('MEMORY_CLEANUP_DELETE_CONFLICTS', '0').strip().lower() in ('1', 'true', 'yes', 'on')
 DIGITAL_HUMAN_CLIENT_ENABLED = os.getenv('DIGITAL_HUMAN_CLIENT_ENABLED', '0').strip().lower() in ('1', 'true', 'yes', 'on')
 DIGITAL_HUMAN_MODE = os.getenv('DIGITAL_HUMAN_MODE', 'flashhead_2d').strip() or 'flashhead_2d'
+DIGITAL_HUMAN_2D_ENABLED = os.getenv(
+    'DIGITAL_HUMAN_2D_ENABLED',
+    '1' if DIGITAL_HUMAN_CLIENT_ENABLED else '0',
+).strip().lower() in ('1', 'true', 'yes', 'on')
+DIGITAL_HUMAN_2D_SEGMENT_MODE = DIGITAL_HUMAN_2D_ENABLED and os.getenv(
+    'DIGITAL_HUMAN_2D_SEGMENT_MODE',
+    '1',
+).strip().lower() in ('1', 'true', 'yes', 'on')
+DIGITAL_HUMAN_2D_FALLBACK_FULL_VIDEO = os.getenv(
+    'DIGITAL_HUMAN_2D_FALLBACK_FULL_VIDEO',
+    '1',
+).strip().lower() in ('1', 'true', 'yes', 'on')
+try:
+    DIGITAL_HUMAN_2D_MAX_CONCURRENT_SEGMENTS = max(
+        1,
+        min(4, int(os.getenv('DIGITAL_HUMAN_2D_MAX_CONCURRENT_SEGMENTS', '1'))),
+    )
+except ValueError:
+    DIGITAL_HUMAN_2D_MAX_CONCURRENT_SEGMENTS = 1
 try:
     MEMORY_CLEANUP_MAX_SCAN = max(10, min(5000, int(os.getenv('MEMORY_CLEANUP_MAX_SCAN', '200'))))
 except ValueError:
@@ -2517,6 +2554,10 @@ class ChatState(TypedDict):
     risk_level: str
     memory_retrieved: Dict[str, Any]  # E memory_retriever 输出
     memory_cleanup: Dict[str, Any]
+    tool_router_decision: Dict[str, Any]
+    need_external_search: bool
+    tool_needed: str
+    external_search_failed: bool
     mcp_context: str  # N MCP内容服务
     mcp_request: Dict[str, Any]
     mcp_result: Dict[str, Any]
@@ -2762,7 +2803,7 @@ FLOW_NODE_SERVICES: List[Dict[str, Any]] = [
         'endpoint': '/api/nodes/digital_human_http 或 vision_service:/vision/generate',
         'status': 'implemented_2d_with_browser_fallback',
         'implemented': True,
-        'notes': '聊天链路会调用 vision_service /vision/generate；FlashHead 模型未启用时前端使用 TTS 驱动的 2D 浏览器形象。',
+        'notes': '聊天链路会调用 vision_service /vision/generate；上传真人照片后会作为 FlashHead 参考图生成说话视频。',
     },
     {
         'id': 'memory_writer',
@@ -2861,9 +2902,13 @@ def merge_incremental_transcript(session_id: str, new_text: str, is_final: bool 
             clean_new = new_text.strip()
             compact_current = _compact_transcript_for_overlap(current)
             compact_new = _compact_transcript_for_overlap(clean_new)
+            if is_final:
+                # 业务主流程只信任 final ASR 文本；partial 若曾进入缓存，仅用于 UI
+                # 反馈，不能参与意图触发或记忆写入，避免重复拼接。
+                sess['accum_text'] = clean_new
             # 前端 final blob 是累积音频时，final ASR 通常已经包含 partial 文本。
             # 此时用 final 替换 partial，避免“你好，今天。 你好，今天天气怎么样？”。
-            if current and compact_current and compact_new.startswith(compact_current):
+            elif current and compact_current and compact_new.startswith(compact_current):
                 sess['accum_text'] = clean_new
             elif current and compact_new and compact_current.endswith(compact_new):
                 pass
@@ -2887,11 +2932,405 @@ def clear_audio_session(session_id: str):
         audio_sessions.pop(sid, None)
 
 
+_EXPLICIT_SEARCH_HINTS: Tuple[str, ...] = (
+    '查一下',
+    '查一查',
+    '帮我查',
+    '帮我搜',
+    '搜一下',
+    '搜一搜',
+    '搜索',
+    '检索',
+)
+_TIME_SENSITIVE_HINTS: Tuple[str, ...] = (
+    '最新',
+    '最近',
+    '今天',
+    '今日',
+    '现在',
+    '当前',
+    '刚刚',
+    '目前',
+    '今年',
+    '去年',
+    '昨晚',
+    '昨天',
+    '本周',
+    '本月',
+)
+_NEWS_HINTS: Tuple[str, ...] = ('新闻', '头条', '热点', '资讯', '快讯')
+_FACT_QUERY_HINTS: Tuple[str, ...] = (
+    '谁',
+    '哪里',
+    '哪儿',
+    '哪国',
+    '哪个地方',
+    '什么时候',
+    '哪一年',
+    '出生',
+    '家乡',
+    '冠军',
+    '亚军',
+    '比分',
+    '结果',
+    '政策',
+    '规定',
+    '地点',
+    '首都',
+    '位于',
+    '来自',
+    '创始人',
+)
+_HEALTH_SEARCH_HINTS: Tuple[str, ...] = (
+    '原因',
+    '可能是什么',
+    '怎么办',
+    '注意事项',
+    '科普',
+    '症状',
+    '风险',
+    '需要就医',
+)
+_SELF_MEMORY_QUERY_HINTS: Tuple[str, ...] = (
+    '你记得我',
+    '你知道我',
+    '我喜欢什么',
+    '我叫什么',
+    '我是谁',
+    '我住在哪里',
+    '我之前说过',
+)
+_ASSISTANT_META_QUERY_HINTS: Tuple[str, ...] = (
+    '你是谁',
+    '你叫什么',
+    '你是做什么的',
+    '你会什么',
+    '你能做什么',
+)
+_SPORTS_FACT_HINTS: Tuple[str, ...] = ('澳网', '温网', '法网', '美网', '世界杯', '奥运', '比赛', '赛事')
+_SPORTS_RESULT_HINTS: Tuple[str, ...] = (
+    '谁赢了',
+    '谁胜了',
+    '谁获得了胜利',
+    '谁取得了胜利',
+    '谁获胜',
+    '谁赢得了',
+    '赢了吗',
+    '赢了没',
+    '胜利',
+    '获胜',
+    '比分',
+    '几比几',
+    '战绩',
+    '结果',
+    '赛果',
+    '夺冠',
+    '冠军',
+    '亚军',
+)
+_RESULT_HINTS: Tuple[str, ...] = (
+    '谁赢了',
+    '谁胜了',
+    '谁获得了胜利',
+    '谁取得了胜利',
+    '谁获胜',
+    '谁赢得了',
+    '结果',
+    '赛果',
+    '结局',
+    '最终',
+    '输赢',
+    '胜负',
+    '夺冠',
+    '冠军',
+    '亚军',
+    '排名',
+    '名次',
+)
+_NUMERIC_FACT_HINTS: Tuple[str, ...] = (
+    '多少',
+    '几比几',
+    '比分',
+    '得分',
+    '票房',
+    '销量',
+    '价格',
+    '股价',
+    '汇率',
+    '市值',
+    '时间',
+    '日期',
+    '规模',
+    '数量',
+)
+_EVENT_ENTITY_HINTS: Tuple[str, ...] = (
+    '比赛',
+    '赛事',
+    '对战',
+    '对阵',
+    '战队',
+    '球队',
+    '战绩',
+    '发布会',
+    '选举',
+    '政策',
+    '规定',
+    '法案',
+    '事故',
+    '案件',
+    '演唱会',
+    '电影节',
+)
+
+
+def _strip_search_request_prefix(text: str) -> str:
+    cleaned = (text or '').strip()
+    patterns = [
+        r'^(?:你|请你|麻烦你|帮我|麻烦帮我)?(?:查一下|查一查|搜一下|搜一搜|搜索|检索)\s*',
+        r'^(?:你|请你|麻烦你|帮我)?(?:帮我查一下|帮我搜一下)\s*',
+    ]
+    for pattern in patterns:
+        cleaned = re.sub(pattern, '', cleaned).strip()
+    return cleaned or (text or '').strip()
+
+
+def _looks_like_explicit_search_request(text: str) -> bool:
+    value = text or ''
+    return any(hint in value for hint in _EXPLICIT_SEARCH_HINTS)
+
+
+def _looks_like_time_sensitive_query(text: str) -> bool:
+    value = text or ''
+    return any(hint in value for hint in _TIME_SENSITIVE_HINTS)
+
+
+def _looks_like_news_query(text: str) -> bool:
+    value = text or ''
+    return any(hint in value for hint in _NEWS_HINTS)
+
+
+def _looks_like_self_memory_lookup(text: str) -> bool:
+    value = text or ''
+    return any(hint in value for hint in _SELF_MEMORY_QUERY_HINTS)
+
+
+def _looks_like_assistant_meta_query(text: str) -> bool:
+    value = text or ''
+    return any(hint in value for hint in _ASSISTANT_META_QUERY_HINTS)
+
+
+def _looks_like_encyclopedic_fact_query(text: str) -> bool:
+    value = (text or '').strip()
+    if not value:
+        return False
+    has_question_shape = any(mark in value for mark in ('?', '？', '谁', '哪里', '哪儿', '什么时候', '哪一年', '多少'))
+    has_fact_hint = any(hint in value for hint in _FACT_QUERY_HINTS) or (
+        any(hint in value for hint in _SPORTS_FACT_HINTS) and any(hint in value for hint in ('冠军', '结果', '比分'))
+    )
+    return has_question_shape and has_fact_hint
+
+
+def _looks_like_health_search_query(text: str) -> bool:
+    value = text or ''
+    return any(hint in value for hint in _HEALTH_SEARCH_HINTS)
+
+
+def _looks_like_dynamic_fact_query(text: str) -> bool:
+    value = (text or '').strip().lower()
+    if not value:
+        return False
+    has_time = _looks_like_time_sensitive_query(value)
+    has_result = any(hint in value for hint in _RESULT_HINTS)
+    has_numeric = any(hint in value for hint in _NUMERIC_FACT_HINTS)
+    has_event = any(hint in value for hint in _EVENT_ENTITY_HINTS) or any(hint in value for hint in _SPORTS_FACT_HINTS)
+    has_versus = any(hint in value for hint in ('vs', 'v.s', '对战', '对阵'))
+    return bool(
+        (has_time and (has_result or has_numeric))
+        or (has_result and (has_event or has_versus))
+        or (has_numeric and has_event)
+    )
+
+
+def _build_health_search_query(text: str, slots: Mapping[str, Any]) -> str:
+    symptom = str((slots or {}).get('symptom') or '').strip()
+    base = _strip_search_request_prefix(text)
+    target = symptom or base
+    if any(hint in target for hint in _HEALTH_SEARCH_HINTS):
+        return f"{target} 权威健康科普 风险提示 就医信号"
+    return f"{target} 可能原因 权威健康科普 风险提示 就医信号"
+
+
+def build_search_decision(
+    intent: str,
+    slots: Mapping[str, Any] | None,
+    user_text: str,
+    normalized_text: str = '',
+    *,
+    default_city: str = '',
+) -> Dict[str, Any]:
+    """通用联网决策：不依赖固定 intent，可用于 chat/health/memory/content 等任意轮次。"""
+    resolved_intent = canonicalize_intent(intent)
+    slot_map = dict(slots or {})
+    text = (normalized_text or user_text or '').strip()
+    cleaned = _strip_search_request_prefix(text)
+    if not text:
+        return {
+            'need_external_search': False,
+            'tool_needed': 'none',
+            'search_query': '',
+            'reason': 'empty_text',
+            'append_time_context': False,
+            'max_results': TAVILY_MAX_RESULTS,
+            'intent': resolved_intent,
+        }
+
+    explicit_search = _looks_like_explicit_search_request(text)
+    time_sensitive = _looks_like_time_sensitive_query(text)
+    news_query = _looks_like_news_query(text)
+    fact_query = _looks_like_encyclopedic_fact_query(text)
+    health_search = _looks_like_health_search_query(text)
+    dynamic_fact_query = _looks_like_dynamic_fact_query(text)
+    self_memory_query = _looks_like_self_memory_lookup(text)
+    assistant_meta_query = _looks_like_assistant_meta_query(text)
+    outdoor_query = (
+        any(hint in text for hint in ('出门', '外出', '散步'))
+        and any(hint in text for hint in ('适合', '能不能', '要不要', '方便不方便'))
+        and any(hint in text for hint in ('今天', '明天', '天气', '现在'))
+    )
+
+    decision: Dict[str, Any] = {
+        'need_external_search': False,
+        'tool_needed': 'none',
+        'search_query': '',
+        'reason': 'no_external_search_needed',
+        'append_time_context': False,
+        'max_results': TAVILY_MAX_RESULTS,
+        'intent': resolved_intent,
+        'signals': {
+            'explicit_search': explicit_search,
+            'time_sensitive': time_sensitive,
+            'news_query': news_query,
+            'fact_query': fact_query,
+            'health_search': health_search,
+            'dynamic_fact_query': dynamic_fact_query,
+            'self_memory_query': self_memory_query,
+            'assistant_meta_query': assistant_meta_query,
+            'outdoor_query': outdoor_query,
+        },
+    }
+
+    if assistant_meta_query:
+        decision['reason'] = 'assistant_meta_query'
+        return decision
+
+    if resolved_intent == 'memory_query' and self_memory_query:
+        decision['reason'] = 'self_memory_lookup'
+        return decision
+
+    if resolved_intent == 'weather_query':
+        city = str(slot_map.get('city') or slot_map.get('location') or default_city or '').strip()
+        date = str(slot_map.get('date') or '').strip()
+        date_text = {'today': '今天', 'tomorrow': '明天'}.get(date, date or '今天')
+        decision.update(
+            {
+                'need_external_search': True,
+                'tool_needed': 'weather_lookup' if is_today_like(date) and city else 'tavily_search',
+                'search_query': f"{city}{date_text}天气预报".strip(),
+                'reason': 'weather_query',
+                'append_time_context': bool(date and not is_today_like(date)),
+            }
+        )
+        return decision
+
+    if resolved_intent == 'content_request':
+        content_type = str(slot_map.get('content_type') or '').strip()
+        topic = str(slot_map.get('topic') or '').strip()
+        mood = str(slot_map.get('mood') or '').strip()
+        if content_type == 'news':
+            decision.update(
+                {
+                    'need_external_search': True,
+                    'tool_needed': 'tavily_search',
+                    'search_query': f"{topic or cleaned or text} 最新新闻".strip(),
+                    'reason': 'content_news_request',
+                    'append_time_context': True,
+                    'max_results': max(3, TAVILY_MAX_RESULTS),
+                }
+            )
+            return decision
+        if content_type in {'story', 'music', 'soothing', 'relaxing'}:
+            if not explicit_search and not time_sensitive:
+                decision['reason'] = 'content_request_local_default'
+                return decision
+            decision.update(
+                {
+                    'need_external_search': True,
+                    'tool_needed': 'tavily_search',
+                    'search_query': ' '.join(part for part in (topic, mood, cleaned or text) if part).strip() or text,
+                    'reason': 'content_request_search',
+                }
+            )
+            return decision
+
+    if resolved_intent == 'health_consult' and (explicit_search or time_sensitive or health_search):
+        decision.update(
+            {
+                'need_external_search': True,
+                'tool_needed': 'tavily_search',
+                'search_query': _build_health_search_query(text, slot_map),
+                'reason': 'health_consult_search',
+                'append_time_context': time_sensitive,
+            }
+        )
+        return decision
+
+    if news_query:
+        decision.update(
+            {
+                'need_external_search': True,
+                'tool_needed': 'tavily_search',
+                'search_query': f"{cleaned or text} 最新新闻".strip(),
+                'reason': 'news_or_latest_query',
+                'append_time_context': True,
+                'max_results': max(3, TAVILY_MAX_RESULTS),
+            }
+        )
+        return decision
+
+    if dynamic_fact_query:
+        decision.update(
+            {
+                'need_external_search': True,
+                'tool_needed': 'tavily_search',
+                'search_query': f"{cleaned or text} 最新 结果 数据".strip(),
+                'reason': 'dynamic_fact_search',
+                'append_time_context': True,
+                'max_results': max(3, TAVILY_MAX_RESULTS),
+            }
+        )
+        return decision
+
+    if explicit_search or fact_query or outdoor_query:
+        query = cleaned or text
+        if resolved_intent == 'health_consult':
+            query = _build_health_search_query(text, slot_map)
+        decision.update(
+            {
+                'need_external_search': True,
+                'tool_needed': 'tavily_search',
+                'search_query': query,
+                'reason': 'generic_external_search',
+                'append_time_context': bool(time_sensitive),
+            }
+        )
+        return decision
+
+    return decision
+
+
 def should_search(text: str) -> bool:
-    """根据关键词与问号启发式判断本轮是否需要触发 Tavily。"""
-    q = (text or '').lower()
-    keys = ['搜索', '查一下', '查一查', '最新', '新闻', '天气', '股价', '汇率', '今天', 'recent']
-    return any(k in q for k in keys) or ('?' in q) or ('？' in q)
+    """兼容旧调用方的简化判断；真实决策请使用 build_search_decision。"""
+    return bool(build_search_decision('chat', {}, text, text).get('need_external_search'))
 
 
 WEATHER_CITY_COORDS: Dict[str, Tuple[float, float, str]] = {
@@ -3295,6 +3734,29 @@ def _tavily_result_items(data: Mapping[str, Any], limit: int = 5) -> List[Dict[s
             }
         )
     return items
+
+
+def _search_preview_text(data: Mapping[str, Any], limit: int = 2, max_chars: int = 280) -> str:
+    if not isinstance(data, Mapping):
+        return ''
+    parts: List[str] = []
+    answer = str(data.get('answer') or '').strip()
+    if answer:
+        parts.append(answer)
+    for item in _tavily_result_items(data, limit=limit):
+        title = str(item.get('title') or '').strip()
+        content = str(item.get('content') or item.get('snippet') or '').strip()
+        snippet = content[:120].strip()
+        if title and snippet:
+            parts.append(f'{title}: {snippet}')
+        elif snippet:
+            parts.append(snippet)
+    if not parts and data.get('error'):
+        parts.append(f"搜索失败：{data.get('error')}")
+    preview = ' | '.join(part for part in parts if part).strip()
+    if len(preview) > max_chars:
+        preview = preview[: max_chars - 1].rstrip() + '…'
+    return preview
 
 
 def fetch_sensevoice_emotion_coarse(audio_bytes: bytes) -> Optional[str]:
@@ -4417,8 +4879,300 @@ def _public_vision_url(url: str) -> str:
     return '/' + clean
 
 
+def _is_flashhead_2d_mode(mode: str) -> bool:
+    return str(mode or '').strip().lower() in {'flashhead_2d', 'soulx_flashhead', '2d_clone'}
+
+
+def _is_realtime_2d_mode(mode: str) -> bool:
+    return str(mode or '').strip().lower() in {
+        'musetalk',
+        'musetalk_v15',
+        'livetalking',
+        'livetalking_musetalk',
+        'realtime_2d',
+    }
+
+
+class DigitalHumanSegmentEventStreamer:
+    """Forward TTS segment outputs to the 2D digital-human realtime branch."""
+
+    def __init__(
+        self,
+        session_id: str,
+        turn_id: int,
+        emotion: str,
+        mode: str,
+        face_profile: Optional[Dict[str, Any]] = None,
+    ) -> None:
+        self.session_id = str(session_id or 'default')
+        self.turn_id = int(turn_id or 0)
+        self.emotion = str(emotion or 'neutral')
+        self.mode = str(mode or DIGITAL_HUMAN_MODE or 'flashhead_2d')
+        self.face_profile = dict(face_profile or {})
+        self.enabled = bool(
+            DIGITAL_HUMAN_CLIENT_ENABLED
+            and DIGITAL_HUMAN_2D_ENABLED
+            and DIGITAL_HUMAN_2D_SEGMENT_MODE
+            and (_is_flashhead_2d_mode(self.mode) or _is_realtime_2d_mode(self.mode))
+        )
+        self.segment_queue: 'queue.Queue[Optional[Dict[str, Any]]]' = queue.Queue()
+        self.event_queue: 'queue.Queue[Dict[str, Any]]' = queue.Queue()
+        self.segment_count = 0
+        self.success_count = 0
+        self.error_count = 0
+        self._finished_input = False
+        self._thread: Optional[threading.Thread] = None
+        if self.enabled:
+            self._thread = threading.Thread(
+                target=self._run,
+                name=f'dh-segments-{self.session_id}-{self.turn_id}',
+                daemon=True,
+            )
+            self._thread.start()
+
+    def snapshot(self) -> Dict[str, Any]:
+        if not self.enabled:
+            return {}
+        return {
+            'ok': True,
+            'status': 'streaming' if _is_realtime_2d_mode(self.mode) else 'segment_streaming',
+            'mode': self.mode,
+            'message': '2D 数字人已切换为实时流模式。' if _is_realtime_2d_mode(self.mode) else '2D 数字人已切换为按 TTS 片段生成并队列播放。',
+            'segment_mode_active': True,
+            'real_request_sent': True,
+            'turn_id': self.turn_id,
+            'session_id': self.session_id,
+            'stream_url': f'/ws/avatar/{self.session_id}' if _is_realtime_2d_mode(self.mode) else '',
+            'stream_mode': 'websocket' if _is_realtime_2d_mode(self.mode) else '',
+            'video_url': '',
+        }
+
+    def enqueue_from_tts_event(
+        self,
+        evt: Mapping[str, Any],
+        segment_meta: Mapping[int, Dict[str, Any]],
+    ) -> None:
+        if not self.enabled or str(evt.get('type') or '') != 'tts_segment_end':
+            return
+        try:
+            segment_id = int(evt.get('segment_id') if evt.get('segment_id') is not None else -1)
+        except Exception:
+            segment_id = -1
+        meta = dict(segment_meta.get(segment_id, {})) if segment_id >= 0 else {}
+        if meta.get('quick_ack'):
+            return
+        audio_url = str(evt.get('audio_url') or '').strip()
+        if not audio_url:
+            logger.warning(
+                'digital human segment skipped session=%s turn=%s segment_id=%s reason=missing_audio_url',
+                self.session_id,
+                self.turn_id,
+                segment_id,
+            )
+            return
+        text = str(evt.get('text') or '').strip()
+        segment_index = self.segment_count
+        self.segment_count += 1
+        self.segment_queue.put(
+            {
+                'session_id': self.session_id,
+                'turn_id': self.turn_id,
+                'segment_index': segment_index,
+                'segment_id': segment_id,
+                'text': text,
+                'audio_url': audio_url,
+                'sample_rate': int(evt.get('sample_rate') or 0),
+            }
+        )
+
+    def finish(self) -> None:
+        if not self.enabled or self._finished_input:
+            return
+        self._finished_input = True
+        self.segment_queue.put(None)
+
+    def drain_events(self) -> Iterator[Dict[str, Any]]:
+        while True:
+            try:
+                evt = self.event_queue.get_nowait()
+            except queue.Empty:
+                return
+            if evt is not None:
+                yield evt
+
+    def iter_until_done(self) -> Iterator[Dict[str, Any]]:
+        if not self.enabled:
+            return
+        while (self._thread and self._thread.is_alive()) or not self.event_queue.empty():
+            try:
+                evt = self.event_queue.get(timeout=0.1)
+            except queue.Empty:
+                continue
+            if evt is not None:
+                yield evt
+        for evt in self.drain_events():
+            yield evt
+
+    def should_fallback_full_video(self) -> bool:
+        return bool(
+            self.enabled
+            and DIGITAL_HUMAN_2D_FALLBACK_FULL_VIDEO
+            and self.segment_count > 0
+            and self.success_count == 0
+        )
+
+    def _segment_payload(self, item: Mapping[str, Any]) -> Dict[str, Any]:
+        payload = {
+            'text': str(item.get('text') or ''),
+            'emotion': self.emotion,
+            'user_id': self.session_id,
+            'mode': self.mode,
+            'audio_url': str(item.get('audio_url') or ''),
+            'audio_urls': [str(item.get('audio_url') or '')],
+            'session_id': self.session_id,
+            'turn_id': self.turn_id,
+            'segment_index': int(item.get('segment_index') or 0),
+        }
+        if self.face_profile.get('reference_image_path'):
+            payload['image_path'] = str(self.face_profile.get('reference_image_path') or '')
+        return payload
+
+    def _request_segment(self, item: Mapping[str, Any]) -> Dict[str, Any]:
+        payload = self._segment_payload(item)
+        segment_index = int(item.get('segment_index') or 0)
+        audio_url = str(item.get('audio_url') or '')
+        endpoint = '/avatar/speak' if _is_realtime_2d_mode(self.mode) else '/vision/clone2d'
+        try:
+            resp = requests.post(
+                f'{VISION_SERVICE_URL}{endpoint}',
+                json=payload,
+                timeout=DIGITAL_HUMAN_CLIENT_TIMEOUT,
+            )
+            data = resp.json() if resp.headers.get('content-type', '').startswith('application/json') else {}
+            video_url = _public_vision_url(str(data.get('video_url') or ''))
+            stream_url = _public_vision_url(str(data.get('stream_url') or ''))
+            if resp.status_code < 400 and _is_realtime_2d_mode(self.mode) and str(data.get('status') or '') in {'streaming', 'queued', 'success'} and stream_url:
+                self.success_count += 1
+                return {
+                    'type': 'digital_human_stream',
+                    'session_id': self.session_id,
+                    'turn_id': self.turn_id,
+                    'segment_index': segment_index,
+                    'text': str(item.get('text') or ''),
+                    'audio_url': audio_url,
+                    'stream_url': stream_url,
+                    'stream_mode': data.get('stream_mode') or 'websocket',
+                    'task_id': data.get('task_id') or '',
+                    'mode': data.get('mode') or self.mode,
+                    'message': data.get('message') or '实时数字人流已接收音频片段。',
+                    'details': data.get('details') or {},
+                    'video_includes_audio': False,
+                    'is_final': False,
+                }
+            if resp.status_code < 400 and str(data.get('status') or '') == 'success' and video_url:
+                self.success_count += 1
+                return {
+                    'type': 'digital_human_segment',
+                    'session_id': self.session_id,
+                    'turn_id': self.turn_id,
+                    'segment_index': segment_index,
+                    'text': str(item.get('text') or ''),
+                    'audio_url': audio_url,
+                    'video_url': video_url,
+                    'mode': data.get('mode') or self.mode,
+                    'message': data.get('message') or '2D 数字人视频片段已生成。',
+                    'details': data.get('details') or {},
+                    'video_includes_audio': True,
+                    'is_final': False,
+                }
+            status = str(data.get('status') or f'http_{resp.status_code}')
+            message = str(data.get('message') or status or 'digital_human_segment_failed')
+            raise RuntimeError(message)
+        except Exception as exc:
+            self.error_count += 1
+            logger.warning(
+                'digital human segment failed session=%s turn=%s segment=%s audio=%s err=%s',
+                self.session_id,
+                self.turn_id,
+                segment_index,
+                audio_url,
+                exc,
+            )
+            return {
+                'type': 'digital_human_segment_error',
+                'session_id': self.session_id,
+                'turn_id': self.turn_id,
+                'segment_index': segment_index,
+                'text': str(item.get('text') or ''),
+                'audio_url': audio_url,
+                'error': str(exc),
+                'mode': self.mode,
+            }
+
+    def _run(self) -> None:
+        input_done = False
+        pending: Dict[int, concurrent.futures.Future[Dict[str, Any]]] = {}
+        max_workers = max(1, DIGITAL_HUMAN_2D_MAX_CONCURRENT_SEGMENTS)
+        with concurrent.futures.ThreadPoolExecutor(
+            max_workers=max_workers,
+            thread_name_prefix=f'dh-seg-{self.session_id}-{self.turn_id}',
+        ) as executor:
+            while True:
+                while not input_done and len(pending) < max_workers:
+                    try:
+                        item = self.segment_queue.get(timeout=0.05)
+                    except queue.Empty:
+                        break
+                    try:
+                        if item is None:
+                            input_done = True
+                            continue
+                        segment_index = int(item.get('segment_index') or 0)
+                        pending[segment_index] = executor.submit(self._request_segment, item)
+                    finally:
+                        self.segment_queue.task_done()
+
+                finished: List[int] = []
+                for segment_index, future in list(pending.items()):
+                    if not future.done():
+                        continue
+                    try:
+                        self.event_queue.put(future.result())
+                    except Exception as exc:
+                        self.error_count += 1
+                        self.event_queue.put(
+                            {
+                                'type': 'digital_human_segment_error',
+                                'session_id': self.session_id,
+                                'turn_id': self.turn_id,
+                                'segment_index': segment_index,
+                                'error': str(exc),
+                                'mode': self.mode,
+                            }
+                        )
+                    finished.append(segment_index)
+                for segment_index in finished:
+                    pending.pop(segment_index, None)
+
+                if input_done and not pending:
+                    self.event_queue.put(
+                        {
+                            'type': 'digital_human_segment_done',
+                            'session_id': self.session_id,
+                            'turn_id': self.turn_id,
+                            'total_segments': self.segment_count,
+                            'success_segments': self.success_count,
+                            'failed_segments': self.error_count,
+                            'mode': self.mode,
+                        }
+                    )
+                    return
+                if not finished:
+                    time.sleep(0.01)
+
+
 def _generate_digital_human(state: Dict[str, Any]) -> Dict[str, Any]:
-    """Call vision_service for 2D digital-human video, with browser avatar fallback."""
+    """Call vision_service for talking-image digital-human video."""
     audio_urls = [str(url) for url in (state.get('tts_audio_urls') or []) if str(url or '').strip()]
     audio_url = str(state.get('tts_audio_url') or (audio_urls[0] if audio_urls else '') or '')
     session_id = str(state.get('session_id') or 'default')
@@ -4438,7 +5192,7 @@ def _generate_digital_human(state: Dict[str, Any]) -> Dict[str, Any]:
             'ok': True,
             'status': 'browser_fallback',
             'mode': DIGITAL_HUMAN_MODE,
-            'message': '后端数字人视频生成未启用，前端使用 2D 浏览器形象随 TTS 播放。',
+            'message': '后端数字人视频生成未启用；请启用 DIGITAL_HUMAN_CLIENT_ENABLED 和 vision_service 后驱动真人照片。',
             'request': payload,
             'face_profile': face_profile or {},
             'real_request_sent': False,
@@ -4453,6 +5207,7 @@ def _generate_digital_human(state: Dict[str, Any]) -> Dict[str, Any]:
         )
         data = resp.json() if resp.headers.get('content-type', '').startswith('application/json') else {}
         video_url = _public_vision_url(str(data.get('video_url') or ''))
+        stream_url = _public_vision_url(str(data.get('stream_url') or ''))
         return {
             'ok': resp.status_code < 400 and str(data.get('status') or '') in {'success', 'queued', 'busy', 'disabled', 'unavailable'},
             'status_code': resp.status_code,
@@ -4464,6 +5219,9 @@ def _generate_digital_human(state: Dict[str, Any]) -> Dict[str, Any]:
             'queued': bool(data.get('queued')),
             'real_time_fallback': bool(data.get('real_time_fallback')),
             'video_url': video_url,
+            'stream_url': stream_url,
+            'stream_mode': data.get('stream_mode') or '',
+            'webrtc': data.get('webrtc') or {},
             'output_path': data.get('output_path') or '',
             'animation_data': data.get('animation_data') or {'talking': bool(audio_urls or audio_url)},
             'available': data.get('available') or {},
@@ -4844,6 +5602,7 @@ class ChatGraph:
         workflow.add_node('memory_retriever', lambda s: self._node_timed('memory_retriever', self._memory_retriever_node, s))  # E
         workflow.add_node('memory_writer', lambda s: self._node_timed('memory_writer', self._memory_writer_node, s))  # write memory
         workflow.add_node('memory_cleanup', lambda s: self._node_timed('memory_cleanup', self._memory_cleanup_node, s))  # cleanup
+        workflow.add_node('tool_router', lambda s: self._node_timed('tool_router', self._tool_router_node, s))
         workflow.add_node('units', lambda s: self._node_timed('units', self._units_node, s))  # I
         workflow.add_node('mcp_content', lambda s: self._node_timed('mcp_content', self._mcp_content_node, s))  # N
         workflow.add_node('llm_decision_hub', self._llm_decision_hub_node)  # J (renamed from respond, convergence point)
@@ -4867,7 +5626,8 @@ class ChatGraph:
             {'wait_user': END, 'to_hub': 'memory_retriever'},
         )
 
-        workflow.add_edge('memory_retriever', 'units')
+        workflow.add_edge('memory_retriever', 'tool_router')
+        workflow.add_edge('tool_router', 'units')
         workflow.add_edge('units', 'action')
         workflow.add_edge('action', 'mcp_content')
         workflow.add_edge('mcp_content', 'llm_decision_hub')
@@ -4903,10 +5663,12 @@ class ChatGraph:
         turn_id = self._session_turns.get(session_id, 0) + 1
         self._session_turns[session_id] = turn_id
         pending = self._pending_clarifications.get(session_id)
+        dialog_context = list(self._session_memory.get(session_id, [])[-6:])
 
         state['raw_text'] = text
         state['pending_before'] = dict(pending or {})
-        state['llm_prompt_summary'] = build_prompt_summary(pending)
+        state['intent_dialog_context'] = dialog_context
+        state['llm_prompt_summary'] = build_prompt_summary(pending, dialog_context)
         state['llm_raw_output'] = ''
         state['intent_result_before_validation'] = {}
         state['intent_result_after_validation'] = {}
@@ -4927,7 +5689,12 @@ class ChatGraph:
 
         extracted = None
         try:
-            extracted = self._dashscope_intent_slots.extract(text, raw_user_text=text, pending_state=pending)
+            extracted = self._dashscope_intent_slots.extract(
+                text,
+                raw_user_text=text,
+                pending_state=pending,
+                dialog_context=dialog_context,
+            )
         except TypeError:
             extracted = self._dashscope_intent_slots.extract(text)
         except Exception as exc:
@@ -4972,7 +5739,7 @@ class ChatGraph:
             state['missing_slots'] = []
             state['should_execute_action'] = False
             state['next_node'] = 'memory_retriever'
-            state['route'] = ['dialect_normalizer', 'intent_slot', 'memory_retriever', 'units', 'action_executor', 'mcp_content', 'llm_decision_hub', 'response_generator', 'memory_writer']
+            state['route'] = ['dialect_normalizer', 'intent_slot', 'memory_retriever', 'tool_router', 'units', 'action_executor', 'mcp_content', 'llm_decision_hub', 'response_generator', 'memory_writer']
             return state
 
         if state['missing_slots'] and state['intent_strength'] == 'strong':
@@ -5003,7 +5770,7 @@ class ChatGraph:
             state['need_clarification'] = False
             state['requires_clarification'] = False
             state['missing_slots'] = []
-            state['route'] = ['dialect_normalizer', 'intent_slot', 'memory_retriever', 'units', 'action_executor', 'mcp_content', 'llm_decision_hub', 'response_generator', 'memory_writer']
+            state['route'] = ['dialect_normalizer', 'intent_slot', 'memory_retriever', 'tool_router', 'units', 'action_executor', 'mcp_content', 'llm_decision_hub', 'response_generator', 'memory_writer']
         state['clarification_cancelled'] = False
         state['requires_clarification'] = bool(state['missing_slots'])
         return state
@@ -5117,6 +5884,26 @@ class ChatGraph:
         )
         return state
 
+    def _tool_router_node(self, state: ChatState) -> ChatState:
+        """通用工具路由：在生成回复前统一判断是否需要外部搜索。"""
+        decision = build_search_decision(
+            state.get('intent', 'chat'),
+            state.get('slots', {}) if isinstance(state.get('slots'), dict) else {},
+            state.get('user_text', ''),
+            state.get('normalized_text', ''),
+            default_city=self._default_city,
+        )
+        state['tool_router_decision'] = decision
+        state['need_external_search'] = bool(decision.get('need_external_search'))
+        state['tool_needed'] = str(decision.get('tool_needed') or 'none')
+        state['external_search_failed'] = False
+        route = list(state.get('route') or [])
+        if 'tool_router' not in route:
+            insert_at = route.index('memory_retriever') + 1 if 'memory_retriever' in route else len(route)
+            route.insert(insert_at, 'tool_router')
+            state['route'] = route
+        return state
+
     def _memory_writer_node(self, state: ChatState) -> ChatState:
         """显式长期记忆写入节点：只在最终回复生成后写入候选记忆，不再生成最终回复。"""
         session_id = state['session_id']
@@ -5192,6 +5979,7 @@ class ChatGraph:
         state['mcp_search_query'] = request.get('query', '')
         state['mcp_tool_name'] = request.get('tool_name', '')
         state['mcp_result'] = {}
+        state['search_context'] = ''
         if not request.get('should_call'):
             state['mcp_context'] = ''
             logger.info(
@@ -5238,6 +6026,7 @@ class ChatGraph:
             'query': query,
             'answer': str(result.get('answer') or ''),
             'results': _tavily_result_items(result, limit=int(request.get('max_results') or TAVILY_MAX_RESULTS)),
+            'preview_text': _search_preview_text(result, limit=2),
             'error': result.get('error'),
             'http_status': result.get('http_status'),
             'elapsed_ms': result.get('elapsed_ms', 0),
@@ -5246,6 +6035,8 @@ class ChatGraph:
         }
         state['mcp_result'] = structured
         state['mcp_context'] = context
+        state['search_context'] = context
+        state['external_search_failed'] = not structured['ok']
         logger.info(
             'mcp content tavily session=%s tool=%s query=%s ok=%s hits=%s error=%s',
             state.get('session_id'),
@@ -5266,13 +6057,18 @@ class ChatGraph:
         query = normalized
         tool_name = 'content.search'
         max_results = TAVILY_MAX_RESULTS
+        tool_decision = state.get('tool_router_decision') if isinstance(state.get('tool_router_decision'), dict) else {}
+        if tool_decision.get('need_external_search'):
+            query = str(tool_decision.get('search_query') or normalized or user_text).strip()
+            tool_name = str(tool_decision.get('tool_needed') or 'content.search')
+            max_results = int(tool_decision.get('max_results') or TAVILY_MAX_RESULTS)
 
         if intent == 'weather_query':
             city = str(slots.get('city') or slots.get('location') or self._default_city or '').strip()
             date = str(slots.get('date') or '').strip()
             date_text = {'today': '今天', 'tomorrow': '明天'}.get(date, date or '今天')
             query = f"{city}{date_text}天气预报"
-            tool_name = 'content.weather.search'
+            tool_name = str(tool_decision.get('tool_needed') or 'content.weather.search')
         elif intent == 'content_request':
             content_type = str(slots.get('content_type') or '').strip()
             topic = str(slots.get('topic') or '').strip()
@@ -5292,17 +6088,22 @@ class ChatGraph:
                 tool_name = 'content.joke.search'
             else:
                 query = ' '.join(str(v) for v in [content_type, topic, mood] if v).strip() or normalized
-        elif intent == 'health_consult':
+        elif intent == 'health_consult' and not tool_decision.get('need_external_search'):
             symptom = str(slots.get('symptom') or '').strip()
             query = f"{symptom or normalized} 权威健康科普 注意事项"
             tool_name = 'content.health.search'
 
+        explicit_action = bool(state.get('should_execute_action') or state.get('is_action_request'))
+        if intent == 'weather_query':
+            explicit_action = True
+        if intent == 'content_request' and not explicit_action and not tool_decision.get('need_external_search'):
+            action_type = ''
         should_call = bool(
-            action_type == 'mcp_content_service'
-            or intent in {'weather_query', 'content_request', 'health_consult'}
-            or should_search(query)
+            tool_decision.get('need_external_search')
+            or (action_type == 'mcp_content_service' and explicit_action)
+            or (intent == 'weather_query')
         )
-        reason = 'content_service_required' if should_call else 'not_content_search_turn'
+        reason = str(tool_decision.get('reason') or ('content_service_required' if should_call else 'not_content_search_turn'))
         return {
             'should_call': should_call,
             'reason': reason,
@@ -5313,6 +6114,7 @@ class ChatGraph:
             'intent': intent,
             'action_type': action_type,
             'slots': dict(slots),
+            'need_external_search': bool(tool_decision.get('need_external_search')),
         }
 
     def _llm_decision_hub_node(self, state: ChatState) -> ChatState:
@@ -5345,10 +6147,10 @@ class ChatGraph:
             message=message,
             metadata={
                 'session_id': state.get('session_id', ''),
-                'user_text': state.get('user_text', ''),
+                'user_text_summary': redact_text(state.get('user_text', ''), max_chars=120),
                 'intent': state.get('intent', ''),
                 'risk_level': state.get('risk_level', 'low'),
-                'units_alerts': state.get('units_alerts', []),
+                'units_alerts': redact_payload(state.get('units_alerts', [])),
                 'notify_targets': (state.get('action_plan') or {}).get('notify_targets', ['家属', '护理中心']),
                 'ack': {'reserved': True},
                 'confirm': {'reserved': True},
@@ -5481,19 +6283,23 @@ class ChatGraph:
 
         existing_mcp_context = str(state.get('mcp_context') or '').strip()
         existing_mcp_result = state.get('mcp_result') if isinstance(state.get('mcp_result'), dict) else {}
-        search_attempted = should_search(effective_user_text) and not existing_mcp_context
+        tool_decision = state.get('tool_router_decision') if isinstance(state.get('tool_router_decision'), dict) else {}
+        search_attempted = bool(tool_decision.get('need_external_search')) and not existing_mcp_context
         search_context = existing_mcp_context
         tavily_data: Dict[str, Any] = dict(existing_mcp_result or {})
 
         clock = format_clock_context()
         if search_attempted:
             t0 = time.perf_counter()
-            tavily_query = f"{effective_user_text}\n（时间上下文：{clock}）"
+            tavily_query = str(tool_decision.get('search_query') or effective_user_text).strip() or effective_user_text
+            if tool_decision.get('append_time_context'):
+                tavily_query = f"{tavily_query}\n（时间上下文：{clock}）"
             tavily_data = tavily_search(tavily_query, session_id=session_id, user_text=effective_user_text)
             search_context = build_search_context_from_tavily(tavily_data)
             if not search_context:
                 err = tavily_data.get('error') or 'no snippets'
                 search_context = f'联网检索(Tavily)未得到有效摘要或结果。原因: {err}'
+                state['external_search_failed'] = True
             timing_parts.extend(timing_chunk('respond.tavily', t0))
 
         prompt = self._build_prompt(state, clock, search_context, user_text, effective_user_text)
@@ -5506,6 +6312,7 @@ class ChatGraph:
             'user_text': user_text,
             'timing_parts': timing_parts,
             'search_context': search_context,
+            'tool_router_decision': dict(tool_decision),
         }
         return 'llm', info
 
@@ -5540,6 +6347,16 @@ class ChatGraph:
 
         state['search_context'] = search_context
         state['response'] = answer
+        state['decision_result'] = {
+            'response_draft': answer,
+            'intent': state.get('intent', ''),
+            'slots': state.get('slots', {}),
+            'tool_router_decision': info.get('tool_router_decision', {}),
+            'search_attempted': search_attempted,
+            'search_context_available': bool(search_context.strip()),
+            'external_search_failed': bool(state.get('external_search_failed', False)),
+            'search_preview_text': _search_preview_text(tavily_data, limit=2),
+        }
         logger.info(
             'chat done session=%s emotion=%s search_attempted=%s tavily_hits=%s',
             session_id,
@@ -5634,6 +6451,10 @@ class ChatGraph:
             memory_str,
         )
         mcp_str = state.get('mcp_context', search_context) or '无'
+        tool_router = state.get('tool_router_decision') or {}
+        tool_router_str = json.dumps(tool_router, ensure_ascii=False)
+        if len(tool_router_str) > 800:
+            tool_router_str = tool_router_str[:800] + '...'
         sensor_risk_context = state.get('sensor_risk_context') or {}
         sensor_risk_str = json.dumps(sensor_risk_context, ensure_ascii=False)
         if len(sensor_risk_str) > 1200:
@@ -5656,6 +6477,7 @@ class ChatGraph:
             f"已提取槽位: {json.dumps(state.get('slots', {}), ensure_ascii=False)}\n"
             f"UniTS传感器风险上下文(I，仅供内部决策，不要逐字段复述): {sensor_risk_str or '无'}\n"
             f"记忆检索 (E): {memory_str or '无'}\n"
+            f"工具路由决策: {tool_router_str}\n"
             f"MCP/检索参考 (N): {mcp_str}\n"
             f"Action result (L): {state.get('action_result', '无')}\n"
             f"用户原始输入: {user_text}\n"
@@ -5663,6 +6485,9 @@ class ChatGraph:
             f"{length_instruction}\n"
             '记忆使用规则：只能使用记忆检索中明确存在的信息；记忆为空时自然说明目前还没记住这方面信息；'
             '若记忆标记冲突，需请用户确认，不要输出互相矛盾的结论；健康状态记忆只用于关怀提醒，不能作医疗诊断。\n'
+            '检索使用规则：如果 MCP/检索参考里有事实信息，优先依据检索结果回答；'
+            '如果工具路由判断本轮需要联网，但检索结果为空、报错或不可靠，必须诚实说明这次没有查到可靠结果，不要编造。\n'
+            '健康问题即使参考了检索内容，也不要给确定诊断；要说明常见可能性、风险提示，并建议症状持续、加重或出现胸痛/呼吸困难等情况时及时就医。\n'
             '请直接回复用户；体现关心；如果高风险，在回复中包含干预说明。不要输出标签。'
         )
 
@@ -5858,6 +6683,10 @@ class ChatGraph:
             'memory_context': [],
             'memory_conflicts': [],
             'memory_cleanup': {},
+            'tool_router_decision': {},
+            'need_external_search': False,
+            'tool_needed': 'none',
+            'external_search_failed': False,
             'mcp_context': '',
             'mcp_request': {},
             'mcp_result': {},
@@ -5914,10 +6743,15 @@ class ChatGraph:
             'notification_result': state.get('notification_result', {}),
             'high_risk_notification': state.get('high_risk_notification', {}),
             'mcp_context': state.get('mcp_context', ''),
+            'tool_router_decision': state.get('tool_router_decision', {}),
+            'need_external_search': state.get('need_external_search', False),
+            'tool_needed': state.get('tool_needed', 'none'),
+            'external_search_failed': state.get('external_search_failed', False),
             'mcp_request': state.get('mcp_request', {}),
             'mcp_result': state.get('mcp_result', {}),
             'mcp_search_query': state.get('mcp_search_query', ''),
             'mcp_tool_name': state.get('mcp_tool_name', ''),
+            'search_preview_text': str(((state.get('decision_result') or {}).get('search_preview_text') or '')),
             'memory_retrieved': state.get('memory_retrieved', {}),
             'memory_context': state.get('memory_context', []),
             'memory_conflicts': state.get('memory_conflicts', []),
@@ -6000,10 +6834,108 @@ class ChatGraph:
         state: Dict[str, Any],
         events: Iterator[Dict[str, Any]],
         t_wall: float,
+        *,
+        tts_streamer: Optional[TTSAudioEventStreamer] = None,
+        digital_human_streamer: Optional[DigitalHumanSegmentEventStreamer] = None,
     ) -> Iterator[Dict[str, Any]]:
         for evt in events:
             self._record_first_audio_output(state, evt, t_wall)
+            evt_state = state_for_stream_event(evt)
+            if evt.get('type') in {'tts_segment_start', 'tts_error'}:
+                yield frontend_state_event(
+                    evt_state,
+                    phase=str(evt.get('type') or 'tts'),
+                    session_id=str(state.get('session_id') or ''),
+                    turn_id=int(state.get('turn_id') or 0),
+                    message=str(evt.get('error') or evt.get('text') or ''),
+                    error_code='TTS_FAILED' if evt_state == 'error' else '',
+                )
             yield evt
+            if digital_human_streamer is not None and tts_streamer is not None:
+                digital_human_streamer.enqueue_from_tts_event(evt, tts_streamer.segment_meta)
+                for dh_evt in digital_human_streamer.drain_events():
+                    yield frontend_state_event(
+                        state_for_stream_event(dh_evt),
+                        phase=str(dh_evt.get('type') or 'digital_human'),
+                        session_id=str(state.get('session_id') or ''),
+                        turn_id=int(state.get('turn_id') or 0),
+                        message='数字人片段状态更新',
+                    )
+                    yield dh_evt
+        if digital_human_streamer is not None:
+            for dh_evt in digital_human_streamer.drain_events():
+                yield frontend_state_event(
+                    state_for_stream_event(dh_evt),
+                    phase=str(dh_evt.get('type') or 'digital_human'),
+                    session_id=str(state.get('session_id') or ''),
+                    turn_id=int(state.get('turn_id') or 0),
+                    message='数字人片段状态更新',
+                )
+                yield dh_evt
+
+    def _maybe_create_digital_human_segment_streamer(self, state: ChatState) -> Optional[DigitalHumanSegmentEventStreamer]:
+        if not (
+            DIGITAL_HUMAN_CLIENT_ENABLED
+            and DIGITAL_HUMAN_2D_ENABLED
+            and DIGITAL_HUMAN_2D_SEGMENT_MODE
+            and (_is_flashhead_2d_mode(DIGITAL_HUMAN_MODE) or _is_realtime_2d_mode(DIGITAL_HUMAN_MODE))
+        ):
+            return None
+        session_id = str(state.get('session_id') or 'default')
+        return DigitalHumanSegmentEventStreamer(
+            session_id=session_id,
+            turn_id=int(state.get('turn_id') or 0),
+            emotion=str(state.get('emotion') or 'neutral'),
+            mode=DIGITAL_HUMAN_MODE,
+            face_profile=get_active_digital_human_face(session_id) or {},
+        )
+
+    def _segment_stream_start_event(self, state: ChatState, streamer: DigitalHumanSegmentEventStreamer) -> Dict[str, Any]:
+        return {
+            'type': 'digital_human_start',
+            'mode': DIGITAL_HUMAN_MODE,
+            'session_id': str(state.get('session_id') or 'default'),
+            'turn_id': int(state.get('turn_id') or 0),
+            'segment_mode': True,
+            'stream_url': f'/ws/avatar/{str(state.get("session_id") or "default")}' if _is_realtime_2d_mode(DIGITAL_HUMAN_MODE) else '',
+            'stream_mode': 'websocket' if _is_realtime_2d_mode(DIGITAL_HUMAN_MODE) else '',
+            'message': '2D 数字人已切换为 LiveTalking + MuseTalk 1.5 实时流模式。' if _is_realtime_2d_mode(DIGITAL_HUMAN_MODE) else '2D 数字人已切换为音频片段驱动的视频片段队列模式。',
+        }
+
+    def _run_full_digital_human_stream(self, state: ChatState, *, fallback_full_video: bool = False) -> Iterator[Dict[str, Any]]:
+        t_dh = time.perf_counter()
+        start_evt = {
+            'type': 'digital_human_start',
+            'mode': DIGITAL_HUMAN_MODE,
+            'session_id': str(state.get('session_id') or 'default'),
+            'turn_id': int(state.get('turn_id') or 0),
+        }
+        if fallback_full_video:
+            start_evt['fallback_full_video'] = True
+            start_evt['message'] = '片段模式未成功生成视频，回退到整段 2D 数字人视频生成。'
+        yield start_evt
+        state['digital_human'] = _generate_digital_human(state)
+        state['digital_human_video_url'] = str((state.get('digital_human') or {}).get('video_url') or '')
+        state['node_timings'] = list(state.get('node_timings') or []) + timing_chunk('digital_human_http', t_dh)
+        payload = dict(state.get('digital_human') or {})
+        payload.setdefault('turn_id', int(state.get('turn_id') or 0))
+        payload.setdefault('session_id', str(state.get('session_id') or 'default'))
+        if fallback_full_video:
+            payload['fallback_full_video'] = True
+        yield {'type': 'digital_human_done', **payload}
+
+    def _drain_segment_streamer_after_done(
+        self,
+        state: ChatState,
+        streamer: Optional[DigitalHumanSegmentEventStreamer],
+    ) -> Iterator[Dict[str, Any]]:
+        if streamer is None or not streamer.enabled:
+            return
+        streamer.finish()
+        for evt in streamer.iter_until_done():
+            yield evt
+        if streamer.should_fallback_full_video():
+            yield from self._run_full_digital_human_stream(state, fallback_full_video=True)
 
     def _tts_policy_for_state(self, state: ChatState) -> Dict[str, Any]:
         slots = state.get('slots') or {}
@@ -6029,50 +6961,66 @@ class ChatGraph:
         t_wall = time.perf_counter()
         s = self._init_run_state(session_id, user_text, units)
         voice_profile = get_active_voice_profile(session_id)
+        digital_human_segment_streamer = self._maybe_create_digital_human_segment_streamer(s)
         if voice_profile:
             s['tts_mode'] = 'voice_clone'
             s['tts_voice_clone'] = dict(voice_profile)
         if emotion_preset:
             s['emotion_preset'] = emotion_preset
+        yield frontend_state_event('thinking', phase='chat.accepted', session_id=session_id, message='请求已进入 LangGraph 主流程')
+        if digital_human_segment_streamer is not None and digital_human_segment_streamer.enabled:
+            yield self._segment_stream_start_event(s, digital_human_segment_streamer)
         s = merge_chat_state_timings(s, self._node_timed('dialect_normalizer', self._dialect_normalizer_node, s))
         s = merge_chat_state_timings(s, self._node_timed('emotion', self._emotion_node, s))
         s = merge_chat_state_timings(s, self._node_timed('intent_slot', self._intent_slot_node, s))
         if s.get('terminal_response'):
             tts_streamer = TTSAudioEventStreamer(session_id, s.get('emotion', 'neutral'), voice_profile, self._tts_policy_for_state(s))
             tts_streamer.push_final_text(s.get('response') or s.get('terminal_response') or '')
-            for evt in self._iter_tts_events_with_first_audio(s, tts_streamer.iter_until_done(), t_wall):
+            for evt in self._iter_tts_events_with_first_audio(
+                s,
+                tts_streamer.iter_until_done(),
+                t_wall,
+                tts_streamer=tts_streamer,
+                digital_human_streamer=digital_human_segment_streamer,
+            ):
                 yield evt
             _attach_tts_state(s, tts_streamer)
-            t_dh = time.perf_counter()
-            yield {'type': 'digital_human_start', 'mode': DIGITAL_HUMAN_MODE}
-            s['digital_human'] = _generate_digital_human(s)
-            s['digital_human_video_url'] = str((s.get('digital_human') or {}).get('video_url') or '')
-            s['node_timings'] = list(s.get('node_timings') or []) + timing_chunk('digital_human_http', t_dh)
-            yield {'type': 'digital_human_done', **dict(s.get('digital_human') or {})}
+            if digital_human_segment_streamer is not None and digital_human_segment_streamer.enabled:
+                s['digital_human'] = digital_human_segment_streamer.snapshot()
+                s['digital_human_video_url'] = ''
+            else:
+                yield from self._run_full_digital_human_stream(s)
             pipeline_wall_ms = (time.perf_counter() - t_wall) * 1000
             logger.info('stream terminal response session=%s wall_ms=%.2f', session_id, pipeline_wall_ms)
             yield self._stream_emit_done(
                 session_id, user_text, s, pipeline_wall_ms, trace_source, extra_node_timings_prefix
             )
+            yield from self._drain_segment_streamer_after_done(s, digital_human_segment_streamer)
             return
         if s.get('need_clarification'):
             s = merge_chat_state_timings(s, self._node_timed('clarify', self._clarify_node, s))
             tts_streamer = TTSAudioEventStreamer(session_id, s.get('emotion', 'neutral'), voice_profile, self._tts_policy_for_state(s))
             tts_streamer.push_final_text(s.get('response', ''))
-            for evt in self._iter_tts_events_with_first_audio(s, tts_streamer.iter_until_done(), t_wall):
+            for evt in self._iter_tts_events_with_first_audio(
+                s,
+                tts_streamer.iter_until_done(),
+                t_wall,
+                tts_streamer=tts_streamer,
+                digital_human_streamer=digital_human_segment_streamer,
+            ):
                 yield evt
             _attach_tts_state(s, tts_streamer)
-            t_dh = time.perf_counter()
-            yield {'type': 'digital_human_start', 'mode': DIGITAL_HUMAN_MODE}
-            s['digital_human'] = _generate_digital_human(s)
-            s['digital_human_video_url'] = str((s.get('digital_human') or {}).get('video_url') or '')
-            s['node_timings'] = list(s.get('node_timings') or []) + timing_chunk('digital_human_http', t_dh)
-            yield {'type': 'digital_human_done', **dict(s.get('digital_human') or {})}
+            if digital_human_segment_streamer is not None and digital_human_segment_streamer.enabled:
+                s['digital_human'] = digital_human_segment_streamer.snapshot()
+                s['digital_human_video_url'] = ''
+            else:
+                yield from self._run_full_digital_human_stream(s)
             pipeline_wall_ms = (time.perf_counter() - t_wall) * 1000
             logger.info('stream clarify session=%s wall_ms=%.2f', session_id, pipeline_wall_ms)
             yield self._stream_emit_done(
                 session_id, user_text, s, pipeline_wall_ms, trace_source, extra_node_timings_prefix
             )
+            yield from self._drain_segment_streamer_after_done(s, digital_human_segment_streamer)
             return
 
         if s.get('next_node') == 'memory_writer' or s.get('intent') == 'memory_update':
@@ -6080,26 +7028,61 @@ class ChatGraph:
             s = merge_chat_state_timings(s, self._node_timed('memory_cleanup', self._memory_cleanup_node, s))
             tts_streamer = TTSAudioEventStreamer(session_id, s.get('emotion', 'neutral'), voice_profile, self._tts_policy_for_state(s))
             tts_streamer.push_final_text(s.get('response', ''))
-            for evt in self._iter_tts_events_with_first_audio(s, tts_streamer.iter_until_done(), t_wall):
+            for evt in self._iter_tts_events_with_first_audio(
+                s,
+                tts_streamer.iter_until_done(),
+                t_wall,
+                tts_streamer=tts_streamer,
+                digital_human_streamer=digital_human_segment_streamer,
+            ):
                 yield evt
             _attach_tts_state(s, tts_streamer)
-            t_dh = time.perf_counter()
-            yield {'type': 'digital_human_start', 'mode': DIGITAL_HUMAN_MODE}
-            s['digital_human'] = _generate_digital_human(s)
-            s['digital_human_video_url'] = str((s.get('digital_human') or {}).get('video_url') or '')
-            s['node_timings'] = list(s.get('node_timings') or []) + timing_chunk('digital_human_http', t_dh)
-            yield {'type': 'digital_human_done', **dict(s.get('digital_human') or {})}
+            if digital_human_segment_streamer is not None and digital_human_segment_streamer.enabled:
+                s['digital_human'] = digital_human_segment_streamer.snapshot()
+                s['digital_human_video_url'] = ''
+            else:
+                yield from self._run_full_digital_human_stream(s)
             pipeline_wall_ms = (time.perf_counter() - t_wall) * 1000
             logger.info('stream memory_write session=%s wall_ms=%.2f', session_id, pipeline_wall_ms)
             yield self._stream_emit_done(
                 session_id, user_text, s, pipeline_wall_ms, trace_source, extra_node_timings_prefix
             )
+            yield from self._drain_segment_streamer_after_done(s, digital_human_segment_streamer)
             return
 
         s = merge_chat_state_timings(s, self._node_timed('memory_retriever', self._memory_retriever_node, s))
+        s = merge_chat_state_timings(s, self._node_timed('tool_router', self._tool_router_node, s))
+        if s.get('need_external_search'):
+            yield frontend_state_event(
+                'tool_calling',
+                phase='mcp.route',
+                session_id=session_id,
+                turn_id=int(s.get('turn_id') or 0),
+                message='准备调用内容服务',
+                detail=s.get('tool_router_decision') or {},
+            )
         s = merge_chat_state_timings(s, self._node_timed('units', self._units_node, s))
         s = merge_chat_state_timings(s, self._node_timed('action', self._action_node, s))
+        if s.get('high_risk_intervention'):
+            yield frontend_state_event(
+                'alerting',
+                phase='notification.high_risk',
+                session_id=session_id,
+                turn_id=int(s.get('turn_id') or 0),
+                message='已进入高风险通知闭环',
+                detail=s.get('notification_result') or s.get('action_plan') or {},
+            )
         s = merge_chat_state_timings(s, self._node_timed('mcp_content', self._mcp_content_node, s))
+        if s.get('external_search_failed'):
+            yield frontend_state_event(
+                'error',
+                phase='mcp.result',
+                session_id=session_id,
+                turn_id=int(s.get('turn_id') or 0),
+                message='内容服务调用失败',
+                error_code='MCP_FAILED',
+                detail=s.get('mcp_result') or {},
+            )
 
         prep = self._respond_prepare_before_llm(s)
         if prep[0] == 'memory':
@@ -6107,19 +7090,25 @@ class ChatGraph:
             s = merge_chat_state_timings(s, self._node_timed('memory_cleanup', self._memory_cleanup_node, s))
             tts_streamer = TTSAudioEventStreamer(session_id, s.get('emotion', 'neutral'), voice_profile, self._tts_policy_for_state(s))
             tts_streamer.push_final_text(s.get('response', ''))
-            for evt in self._iter_tts_events_with_first_audio(s, tts_streamer.iter_until_done(), t_wall):
+            for evt in self._iter_tts_events_with_first_audio(
+                s,
+                tts_streamer.iter_until_done(),
+                t_wall,
+                tts_streamer=tts_streamer,
+                digital_human_streamer=digital_human_segment_streamer,
+            ):
                 yield evt
             _attach_tts_state(s, tts_streamer)
-            t_dh = time.perf_counter()
-            yield {'type': 'digital_human_start', 'mode': DIGITAL_HUMAN_MODE}
-            s['digital_human'] = _generate_digital_human(s)
-            s['digital_human_video_url'] = str((s.get('digital_human') or {}).get('video_url') or '')
-            s['node_timings'] = list(s.get('node_timings') or []) + timing_chunk('digital_human_http', t_dh)
-            yield {'type': 'digital_human_done', **dict(s.get('digital_human') or {})}
+            if digital_human_segment_streamer is not None and digital_human_segment_streamer.enabled:
+                s['digital_human'] = digital_human_segment_streamer.snapshot()
+                s['digital_human_video_url'] = ''
+            else:
+                yield from self._run_full_digital_human_stream(s)
             pipeline_wall_ms = (time.perf_counter() - t_wall) * 1000
             yield self._stream_emit_done(
                 session_id, user_text, s, pipeline_wall_ms, trace_source, extra_node_timings_prefix
             )
+            yield from self._drain_segment_streamer_after_done(s, digital_human_segment_streamer)
             return
 
         info = prep[1]
@@ -6149,7 +7138,13 @@ class ChatGraph:
             llm_thread.start()
             llm_done = False
             while not llm_done:
-                for evt in self._iter_tts_events_with_first_audio(s, tts_streamer.drain_events(), t_wall):
+                for evt in self._iter_tts_events_with_first_audio(
+                    s,
+                    tts_streamer.drain_events(),
+                    t_wall,
+                    tts_streamer=tts_streamer,
+                    digital_human_streamer=digital_human_segment_streamer,
+                ):
                     yield evt
                 try:
                     kind, value = llm_queue.get(timeout=0.05)
@@ -6168,7 +7163,13 @@ class ChatGraph:
                     pieces.append(piece)
                     yield {'type': 'token', 'text': piece}
                     tts_streamer.push_delta(piece)
-                    for evt in self._iter_tts_events_with_first_audio(s, tts_streamer.drain_events(), t_wall):
+                    for evt in self._iter_tts_events_with_first_audio(
+                        s,
+                        tts_streamer.drain_events(),
+                        t_wall,
+                        tts_streamer=tts_streamer,
+                        digital_human_streamer=digital_human_segment_streamer,
+                    ):
                         yield evt
             llm_thread.join(timeout=0.1)
             answer = ''.join(pieces).strip() or '我在认真听，请再说一次。'
@@ -6184,7 +7185,13 @@ class ChatGraph:
             s['node_timings'] = list(s.get('node_timings') or []) + [ {'node': 'respond.llm_first_token', 'elapsed_ms': llm_first_token_ms} ]
         tts_streamer.mark_original_text(answer)
         tts_streamer.finish_text()
-        for evt in self._iter_tts_events_with_first_audio(s, tts_streamer.iter_until_done(), t_wall):
+        for evt in self._iter_tts_events_with_first_audio(
+            s,
+            tts_streamer.iter_until_done(),
+            t_wall,
+            tts_streamer=tts_streamer,
+            digital_human_streamer=digital_human_segment_streamer,
+        ):
             yield evt
         fin = self._respond_finalize_after_llm(s, info, answer, llm_meta, llm_chunk)
         s = merge_chat_state_timings(s, fin)
@@ -6215,12 +7222,11 @@ class ChatGraph:
         extra_timing.append({'node': 'tts_synthesize', 'elapsed_ms': float(tts_metrics.get('tts_total_ms') or 0.0)})
         extra_timing.append({'node': 'audio_push', 'elapsed_ms': float(tts_metrics.get('audio_push_done_ms') or 0.0)})
         s['node_timings'] = list(s.get('node_timings') or []) + extra_timing
-        t_dh = time.perf_counter()
-        yield {'type': 'digital_human_start', 'mode': DIGITAL_HUMAN_MODE}
-        s['digital_human'] = _generate_digital_human(s)
-        s['digital_human_video_url'] = str((s.get('digital_human') or {}).get('video_url') or '')
-        s['node_timings'] = list(s.get('node_timings') or []) + timing_chunk('digital_human_http', t_dh)
-        yield {'type': 'digital_human_done', **dict(s.get('digital_human') or {})}
+        if digital_human_segment_streamer is not None and digital_human_segment_streamer.enabled:
+            s['digital_human'] = digital_human_segment_streamer.snapshot()
+            s['digital_human_video_url'] = ''
+        else:
+            yield from self._run_full_digital_human_stream(s)
         pipeline_wall_ms = (time.perf_counter() - t_wall) * 1000
         logger.info(
             'stream chat done session=%s wall_ms=%.2f',
@@ -6230,6 +7236,7 @@ class ChatGraph:
         yield self._stream_emit_done(
             session_id, user_text, s, pipeline_wall_ms, trace_source, extra_node_timings_prefix
         )
+        yield from self._drain_segment_streamer_after_done(s, digital_human_segment_streamer)
 
     def run(
         self,
@@ -6306,6 +7313,14 @@ class ChatGraph:
             'notification_result': result.get('notification_result', {}),
             'high_risk_notification': result.get('high_risk_notification', {}),
             'mcp_context': result.get('mcp_context', ''),
+            'mcp_request': result.get('mcp_request', {}),
+            'mcp_result': result.get('mcp_result', {}),
+            'mcp_search_query': result.get('mcp_search_query', ''),
+            'mcp_tool_name': result.get('mcp_tool_name', ''),
+            'tool_router_decision': result.get('tool_router_decision', {}),
+            'need_external_search': result.get('need_external_search', False),
+            'tool_needed': result.get('tool_needed', 'none'),
+            'external_search_failed': result.get('external_search_failed', False),
             'memory_retrieved': result.get('memory_retrieved', {}),
             'memory_cleanup': result.get('memory_cleanup', {}),
             'memory_cleanup_status': result.get('memory_cleanup', {}),
@@ -6387,6 +7402,44 @@ def health() -> dict:
     }
     write_status(data)
     return data
+
+
+@app.get('/api/frontend/contract')
+def frontend_contract() -> dict:
+    """Stable contract consumed by real frontend devices before opening streams."""
+    return {
+        'ok': True,
+        'transport': {
+            'chat_stream': 'POST /api/chat/text/stream application/x-ndjson',
+            'audio_stream': 'POST /api/chat/audio/stream multipart/form-data',
+            'audio_chunk': 'POST /api/chat/audio/chunk multipart/form-data',
+            'sensor_ingest': 'POST /api/sensors/units/ingest application/json',
+        },
+        'frontend_states': list(FRONTEND_STATES),
+        'stream_event_types': [
+            'state',
+            'transcript',
+            'token',
+            'tts_segment_start',
+            'audio_meta',
+            'audio_chunk',
+            'tts_segment_end',
+            'tts_error',
+            'digital_human_start',
+            'digital_human_stream',
+            'digital_human_segment',
+            'digital_human_segment_error',
+            'digital_human_segment_done',
+            'digital_human_done',
+            'done',
+        ],
+        'error_codes': ERROR_CODES,
+        'privacy': {
+            'redacted_fields': ['api_key', 'token', 'phone', 'address', 'reference_audio_path', 'reference_image_path'],
+            'frontend_receives_secrets': False,
+            'audio_and_face_files_are_runtime_artifacts': True,
+        },
+    }
 
 
 @app.get('/api/memory/health')
@@ -6707,7 +7760,7 @@ def run_graph_node(node_name: str, payload: dict) -> dict:
             'expected_request': {'text': '回复文本', 'emotion': 'neutral', 'audio_url': '/audio/example.wav'},
             'expected_response': {'ok': True, 'video_url': '/outputs/example.mp4'},
             'service_url': VISION_SERVICE_URL,
-            'note': '已接入 vision_service；模型未启用或不可用时前端会用浏览器 2D 数字人随 TTS 播放。',
+            'note': '已接入 vision_service；上传真人照片后会随请求传入 FlashHead 生成说话视频。',
         }
     return {
         'ok': False,
@@ -6742,6 +7795,31 @@ def ingest_units_sensor_data(payload: dict) -> dict:
         'risk_level': detected.get('risk_level', 'normal'),
         'metadata': payload.get('metadata') if isinstance(payload.get('metadata'), dict) else {},
         'elapsed_ms': round((time.perf_counter() - t0) * 1000, 2),
+    }
+
+
+@app.post('/api/notifications/test')
+def api_notifications_test(payload: dict) -> dict:
+    """Exercise notification loop without exposing raw contact or health data."""
+    payload = payload or {}
+    message = redact_text(payload.get('message') or '上线前通知链路测试', max_chars=200)
+    target = str(payload.get('target') or os.getenv('NOTIFICATION_DEFAULT_TARGET', 'family_and_care_center'))
+    channel = str(payload.get('channel') or os.getenv('NOTIFICATION_DEFAULT_CHANNEL', 'send_message'))
+    result = send_message(
+        channel=channel,
+        target=target,
+        message=message,
+        metadata=redact_payload({
+            'source': 'api_notifications_test',
+            'session_id': payload.get('session_id', 'ops'),
+            'risk_level': payload.get('risk_level', 'test'),
+            'contact': payload.get('contact', ''),
+        }),
+    ).to_dict()
+    return {
+        'ok': bool(result.get('ok')),
+        'frontend_state': 'idle' if result.get('ok') else 'alerting',
+        'result': result,
     }
 
 
@@ -6936,7 +8014,8 @@ async def chat_audio_stream(file: UploadFile = File(...), session_id: str = Form
     sid = resolve_session_id(session_id)
 
     def gen() -> Iterator[str]:
-        yield json.dumps({'type': 'transcript', 'user_text': text}, ensure_ascii=False) + '\n'
+        yield json.dumps(frontend_state_event('transcribing', phase='asr.final', session_id=sid, message='ASR final 文本已生成'), ensure_ascii=False) + '\n'
+        yield json.dumps({'type': 'transcript', 'user_text': text, 'is_final': True}, ensure_ascii=False) + '\n'
         for evt in chat_graph.iter_stream_events(
             sid,
             text,
@@ -7020,6 +8099,7 @@ async def chat_audio_chunk(
             clear_audio_session(sid)  # 清理会话状态
             if no_speech and not full_text.strip():
                 def gen_no_speech() -> Iterator[str]:
+                    yield json.dumps(frontend_state_event('error', phase='asr.final', session_id=sid, message='未检测到有效语音', error_code='ASR_NO_SPEECH'), ensure_ascii=False) + '\n'
                     yield json.dumps({
                         'type': 'transcript',
                         'user_text': '未检测到有效语音，请重试',
@@ -7031,6 +8111,7 @@ async def chat_audio_chunk(
                 return StreamingResponse(gen_no_speech(), media_type='application/x-ndjson; charset=utf-8')
 
             def gen() -> Iterator[str]:
+                yield json.dumps(frontend_state_event('transcribing', phase='asr.final', session_id=sid, message='ASR final 文本已生成'), ensure_ascii=False) + '\n'
                 yield json.dumps({
                     'type': 'transcript',
                     'user_text': full_text,

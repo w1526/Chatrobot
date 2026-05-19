@@ -15,6 +15,11 @@ from .memory_extractor import (
 )
 from .memory_schema import MemoryItem
 from .redis_vector_store import RedisVectorStore
+try:
+    from cognitive_module.frontend_state import redact_text
+except Exception:  # pragma: no cover
+    def redact_text(value: Any, max_chars: int = 240) -> str:
+        return str(value or "")[:max_chars]
 
 logger = logging.getLogger(__name__)
 
@@ -206,6 +211,7 @@ class Mem0MemoryService:
         text = str(user_text or "").strip()
         self._remember_recent(uid, text)
         ctx = dict(context or {})
+        ctx["user_id"] = uid
         reject_reason = self._reject_reason(text, ctx)
         logger.info(
             "mem0 writer triggered user_id=%s intent=%s candidate=%s text=%s",
@@ -376,7 +382,7 @@ class Mem0MemoryService:
                 "intent": str(context.get("intent") or ""),
                 "confidence": float(raw_meta.get("confidence") or 0.85),
                 "created_from": "original_user_text",
-                "original_user_text": original_text[:500],
+                "original_user_text": redact_text(original_text, max_chars=180),
                 "language": "zh",
                 "is_question": False,
                 "memory_backend": "mem0",
@@ -396,6 +402,11 @@ class Mem0MemoryService:
             return "low_value_text"
         if normalized.startswith(_ASSISTANT_REPLY_PREFIXES):
             return "assistant_reply_not_write"
+        if normalized.startswith(("ASR接口异常", "未检测到有效语音", "我这边暂时没有听清")):
+            return "asr_error_not_write"
+        recent = self._recent_user_texts.get(str(context.get("user_id") or ""), [])
+        if normalized and recent.count(text) >= 2:
+            return "duplicate_recent_user_text"
         intent = str(context.get("intent") or "")
         if intent in {"weather_query", "reminder_create", "content_request", "news_query", "music_play", "story_request"}:
             return "short_term_action_not_write"

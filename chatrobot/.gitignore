@@ -6,3 +6,26 @@ models/
 *.safetensors
 *.onnx
 *.ckpt
+
+# Local secrets and runtime state
+.env
+.env.*
+!.env.example
+.runtime/
+runtime/*.json
+
+# Runtime logs and generated media
+logs/
+record/tts_audio/
+record/digital_human_outputs/
+record/digital_human_faces/
+data/voice_clone/
+tts_latency_compare_outputs/
+asr_latency_outputs/
+
+# Python/editor artifacts
+__pycache__/
+*.py[cod]
+.pytest_cache/
+.mypy_cache/
+.ruff_cache/

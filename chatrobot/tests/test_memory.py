@@ -383,6 +383,21 @@ def test_action_meta_questions_do_not_trigger_tools_or_memory(text):
     assert result.slots == {}
 
 
+def test_intent_uses_short_term_context_for_followup_weather():
+    result = DashScopeStructuredIntentSlots(enable_remote=False).extract(
+        "那明天呢？",
+        dialog_context=[
+            "用户: 成都天气怎么样？",
+            "助手: 成都今天多云，适合短时间出门。",
+        ],
+    )
+    assert result.intent == "weather_query"
+    assert result.should_execute_action is True
+    assert result.slots["city"] == "成都"
+    assert result.slots["date"] == "tomorrow"
+    assert result.schema_validation["used_dialog_context"] is True
+
+
 def test_model_payload_is_trusted_for_intent_and_slots():
     result = validate_intent_payload(
         "你跟我说的是哪个地方的天气啊？",
@@ -427,11 +442,11 @@ def test_incremental_asr_final_replaces_contained_partial():
     clear_audio_session(sid)
 
 
-def test_incremental_asr_still_appends_distinct_segments():
+def test_incremental_asr_final_overrides_distinct_partial_for_business_flow():
     sid = "asr-merge-distinct"
     clear_audio_session(sid)
     assert merge_incremental_transcript(sid, "帮我查天气", is_final=False) == "帮我查天气"
-    assert merge_incremental_transcript(sid, "明天去医院", is_final=True) == "帮我查天气 明天去医院"
+    assert merge_incremental_transcript(sid, "明天去医院", is_final=True) == "明天去医院"
     clear_audio_session(sid)
 
 
@@ -508,7 +523,7 @@ def test_statement_turn_routes_through_llm_then_memory_writer(patched_chat_graph
     assert data["intent"] in {"self_disclosure", "preference_share", "memory_candidate"}
     assert data["should_write_memory"] is True
     assert data["should_execute_action"] is False
-    assert data["route"] == ["dialect_normalizer", "intent_slot", "memory_retriever", "units", "action_executor", "mcp_content", "llm_decision_hub", "response_generator", "memory_writer", "memory_cleanup"]
+    assert data["route"] == ["dialect_normalizer", "intent_slot", "memory_retriever", "tool_router", "units", "action_executor", "mcp_content", "llm_decision_hub", "response_generator", "memory_writer", "memory_cleanup"]
     assert data["final_response"] == "好的，我已经处理好了。"
     listed = client.get("/api/memory/list", params={"user_id": "u1"}).json()["items"]
     assert any(item["content"] == "用户现在住在上海" for item in listed)
@@ -571,7 +586,7 @@ def test_content_request_with_mood_executes_without_reasking(patched_chat_graph)
     assert data["slots"]["content_type"] == "music"
     assert data["should_execute_action"] is True
     assert data["requires_clarification"] is False
-    assert data["route"][0:3] == ["dialect_normalizer", "intent_slot", "memory_retriever"]
+    assert data["route"][0:4] == ["dialect_normalizer", "intent_slot", "memory_retriever", "tool_router"]
 
 
 def test_music_preference_can_be_recalled_from_memory(patched_chat_graph):
@@ -631,7 +646,7 @@ def test_sleep_deprivation_diagnose_does_not_directly_ask_symptom(patched_chat_g
     assert data["is_action_request"] is False
     assert data["requires_clarification"] is False
     assert data["should_execute_action"] is False
-    assert data["route"] == ["dialect_normalizer", "intent_slot", "memory_retriever", "units", "action_executor", "mcp_content", "llm_decision_hub", "response_generator", "memory_writer", "memory_cleanup"]
+    assert data["route"] == ["dialect_normalizer", "intent_slot", "memory_retriever", "tool_router", "units", "action_executor", "mcp_content", "llm_decision_hub", "response_generator", "memory_writer", "memory_cleanup"]
     assert data["final_response"] != "你现在主要哪里不舒服？"
     assert "哪里不舒服" not in data["final_response"]
 
@@ -814,3 +829,169 @@ def test_memory_health_and_write_test_api_expose_backend_details(patched_chat_gr
     assert out["backend"] == "mem0"
     assert any(item["content"] == "用户现在住在上海" for item in out["extracted_memories"])
     assert any(item["content"] == "用户喜欢听舒缓的音乐" for item in out["written_memories"])
+
+
+def test_tool_router_searches_fact_query_for_chat_intent(monkeypatch, patched_chat_graph):
+    client = TestClient(app)
+
+    def fake_tavily(query, session_id, user_text, max_results=None):
+        return {
+            "ok": True,
+            "provider": "tavily",
+            "query": query,
+            "answer": "2025年澳网男单冠军是扬尼克·辛纳，他来自意大利南蒂罗尔的因斯布鲁克附近并成长于塞斯托。",
+            "results": [
+                {
+                    "title": "Australian Open champion profile",
+                    "url": "https://example.com/sinner",
+                    "content": "扬尼克·辛纳的家乡信息与澳网冠军资料。",
+                }
+            ],
+        }
+
+    monkeypatch.setattr("cognitive_module.main.tavily_search", fake_tavily)
+    monkeypatch.setattr("cognitive_module.main.call_llm_with_retry", lambda prompt: ("去年澳网冠军是辛纳，他的家乡在意大利南蒂罗尔地区的塞斯托。", "fake"))
+    data = client.post("/api/graph/diagnose", json={"session_id": "search-fact", "text": "去年澳网冠军的家乡在哪里？"}).json()
+
+    assert data["intent"] == "chat"
+    assert data["need_external_search"] is True
+    assert data["tool_needed"] == "tavily_search"
+    assert data["mcp_search_query"].startswith("去年澳网冠军的家乡在哪里？")
+    assert "tool_router" in data["route"]
+    assert "mcp_content" in data["route"]
+    assert "辛纳" in data["final_response"]
+
+
+def test_tool_router_searches_recent_news(monkeypatch, patched_chat_graph):
+    client = TestClient(app)
+
+    def fake_tavily(query, session_id, user_text, max_results=None):
+        return {
+            "ok": True,
+            "provider": "tavily",
+            "query": query,
+            "answer": "最近成都的新闻主要围绕科技活动、文旅和城市建设。",
+            "results": [
+                {"title": "成都新闻1", "url": "https://example.com/news1", "content": "成都最近的科技和文旅新闻。"},
+            ],
+        }
+
+    monkeypatch.setattr("cognitive_module.main.tavily_search", fake_tavily)
+    monkeypatch.setattr("cognitive_module.main.call_llm_with_retry", lambda prompt: ("最近成都有几条比较受关注的新闻，主要集中在科技活动、文旅和城市建设。", "fake"))
+    data = client.post("/api/graph/diagnose", json={"session_id": "search-news", "text": "最近成都有什么新闻？"}).json()
+
+    assert data["need_external_search"] is True
+    assert data["tool_needed"] == "tavily_search"
+    assert "最新新闻" in data["mcp_search_query"]
+    assert "成都" in data["final_response"]
+
+
+def test_weather_query_keeps_existing_weather_chain_and_router(monkeypatch, patched_chat_graph):
+    client = TestClient(app)
+
+    def fake_weather_lookup(city, date_key="today"):
+        return {
+            "ok": True,
+            "provider": "local_weather_cache",
+            "query": f"{city} today weather",
+            "answer": f"{city}今天多云，22到28度，适合老人短时间出门散步。",
+            "results": [{"title": f"{city}天气", "url": "local://weather", "content": f"{city}今天多云，22到28度。"}],
+            "cache": {"hit": True},
+        }
+
+    monkeypatch.setattr(chat_graph._weather_cache, "lookup", fake_weather_lookup)
+    monkeypatch.setattr("cognitive_module.main.call_llm_with_retry", lambda prompt: ("今天气温比较平稳，老人可以出门，但建议避开正午暴晒并带水。", "fake"))
+    data = client.post("/api/graph/diagnose", json={"session_id": "search-weather", "text": "你查一下今天适合老人出门吗？"}).json()
+
+    assert data["need_external_search"] is True
+    assert data["tool_needed"] == "tavily_search"
+    assert "适合老人出门吗" in data["mcp_search_query"]
+    assert "老人" in data["final_response"]
+
+
+def test_graph_intent_uses_session_short_memory_for_weather_followup(monkeypatch, patched_chat_graph):
+    client = TestClient(app)
+    sid = resolve_session_id("weather-followup-context")
+    chat_graph._session_memory[sid] = [
+        "用户: 成都天气怎么样？",
+        "助手: 成都今天多云，适合短时间出门散步。",
+    ]
+
+    def fake_weather_lookup(city, date_key="today"):
+        return {
+            "ok": True,
+            "provider": "local_weather_cache",
+            "query": f"{city} {date_key} weather",
+            "answer": f"{city}明天多云，20到27度。",
+            "results": [{"title": f"{city}天气", "url": "local://weather", "content": f"{city}明天多云。"}],
+            "cache": {"hit": True},
+        }
+
+    monkeypatch.setattr(chat_graph._weather_cache, "lookup", fake_weather_lookup)
+    monkeypatch.setattr("cognitive_module.main.call_llm_with_retry", lambda prompt: ("成都明天多云，温度比较舒服。", "fake"))
+    data = client.post("/api/graph/diagnose", json={"session_id": "weather-followup-context", "text": "那明天呢？"}).json()
+
+    assert data["intent"] == "weather_query"
+    assert data["slots"]["city"] == "成都"
+    assert data["slots"]["date"] == "tomorrow"
+    assert data["should_execute_action"] is True
+    assert data["final_response"]
+
+
+def test_tool_router_searches_static_fact_query(monkeypatch, patched_chat_graph):
+    client = TestClient(app)
+
+    def fake_tavily(query, session_id, user_text, max_results=None):
+        return {
+            "ok": True,
+            "provider": "tavily",
+            "query": query,
+            "answer": "罗杰·费德勒出生于瑞士巴塞尔。",
+            "results": [
+                {"title": "Federer profile", "url": "https://example.com/federer", "content": "费德勒出生在巴塞尔。"},
+            ],
+        }
+
+    monkeypatch.setattr("cognitive_module.main.tavily_search", fake_tavily)
+    monkeypatch.setattr("cognitive_module.main.call_llm_with_retry", lambda prompt: ("费德勒出生在瑞士巴塞尔。", "fake"))
+    data = client.post("/api/graph/diagnose", json={"session_id": "search-fact-static", "text": "费德勒出生在哪里？"}).json()
+
+    assert data["intent"] == "chat"
+    assert data["need_external_search"] is True
+    assert data["tool_needed"] == "tavily_search"
+    assert data["final_response"] == "费德勒出生在瑞士巴塞尔。"
+
+
+def test_health_consult_search_adds_risk_notice(monkeypatch, patched_chat_graph):
+    client = TestClient(app)
+
+    def fake_tavily(query, session_id, user_text, max_results=None):
+        return {
+            "ok": True,
+            "provider": "tavily",
+            "query": query,
+            "answer": "胸口闷常见原因包括劳累、焦虑、呼吸系统问题和心血管问题，需要结合严重程度判断。",
+            "results": [
+                {"title": "胸闷科普", "url": "https://example.com/health", "content": "若持续加重或伴胸痛、呼吸困难，应尽快就医。"},
+            ],
+        }
+
+    monkeypatch.setattr("cognitive_module.main.tavily_search", fake_tavily)
+    monkeypatch.setattr(
+        "cognitive_module.main.call_llm_with_retry",
+        lambda prompt: (
+            "胸口闷可能和劳累、焦虑、呼吸系统或心血管问题有关，但我不能据此替你下诊断。要是症状持续、加重，或者伴有胸痛、呼吸困难，建议尽快就医。",
+            "fake",
+        ),
+    )
+    data = client.post(
+        "/api/graph/diagnose",
+        json={"session_id": "search-health", "text": "我有点胸口闷，帮我查一下可能是什么原因？"},
+    ).json()
+
+    assert data["intent"] in {"health_consult", "health_emergency"}
+    assert data["need_external_search"] is True
+    assert data["tool_needed"] == "tavily_search"
+    assert "胸口闷" in data["mcp_search_query"]
+    assert "不能据此替你下诊断" in data["final_response"]
+    assert "建议尽快就医" in data["final_response"]

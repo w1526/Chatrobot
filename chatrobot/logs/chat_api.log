@@ -1,2 +1,2 @@
-2026-05-18 06:47:02,574 [INFO] intent+slots backend: dashscope model=qwen3-30b-a3b
-2026-05-18 06:47:07,672 [INFO] memory backend: mem0 degraded=False reason=ok mem0_write_async=False
+2026-05-19 09:58:56,475 [INFO] intent+slots backend: dashscope model=qwen3-30b-a3b
+2026-05-19 09:59:01,418 [INFO] memory backend: mem0 degraded=False reason=ok mem0_write_async=False

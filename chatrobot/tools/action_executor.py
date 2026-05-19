@@ -52,6 +52,7 @@ class ActionExecutor:
         slots = dict(state.get("slots") or {})
         risk_level = str(state.get("risk_level") or "low")
         units_alerts = list(state.get("units_alerts") or [])
+        explicit_action = bool(state.get("should_execute_action") or state.get("is_action_request"))
 
         if self._is_high_risk(text, intent, risk_level, units_alerts):
             return self._high_risk_plan(state, text, risk_level, units_alerts)
@@ -59,7 +60,7 @@ class ActionExecutor:
         if intent in {"set_reminder", "reminder", "reminder_create"}:
             return self._reminder_plan(slots)
 
-        if intent in {
+        if explicit_action and intent in {
             "query_weather",
             "weather_query",
             "news_query",
