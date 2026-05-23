@@ -62,17 +62,19 @@ try:
     from tools.action_executor import ActionExecutor
     from tools.content_services import (
         build_search_context_from_tavily, build_weather_answer_from_baidu, build_weather_context_from_baidu,
-        fetch_baidu_weather, should_search, tavily_search,
+        content_by_intent, fetch_baidu_weather, should_search, tavily_search,
     )
     from tools.mcp_client import MCPContentClientError, mcp_fetch_baidu_weather, mcp_tavily_search
+    from tools.react_tool_router import route_react_tool
     from tools.units import UnitsAnomalyDetector
 except Exception:
     from action_executor import ActionExecutor
     from content_services import (
         build_search_context_from_tavily, build_weather_answer_from_baidu, build_weather_context_from_baidu,
-        fetch_baidu_weather, should_search, tavily_search,
+        content_by_intent, fetch_baidu_weather, should_search, tavily_search,
     )
     from mcp_client import MCPContentClientError, mcp_fetch_baidu_weather, mcp_tavily_search
+    from react_tool_router import route_react_tool
     from units import UnitsAnomalyDetector
 try:
     from llm_module.llm_client import call_llm_with_retry, iter_llm_stream_token_text
@@ -99,6 +101,8 @@ TTS_SEGMENT_CHARS = _int_env('CHATROBOT_TTS_SEGMENT_CHARS', 42, 18, 90)
 TTS_MAX_SEGMENTS = _int_env('CHATROBOT_TTS_MAX_SEGMENTS', 2, 1, 5)
 TTS_CONTINUATION_HINT = os.getenv('CHATROBOT_TTS_CONTINUATION_HINT', '').strip()
 TTS_ENABLED = os.getenv('TTS_ENABLED', os.getenv('CHATROBOT_TTS_ENABLED', '1')).strip().lower() in ('1', 'true', 'yes', 'on', '开')
+REACT_MAX_MEMORY_ROUNDS = _int_env('CHATROBOT_REACT_MAX_MEMORY_ROUNDS', 1, 0, 3)
+REACT_MAX_TOOL_ROUNDS = _int_env('CHATROBOT_REACT_MAX_TOOL_ROUNDS', 2, 0, 4)
 
 
 def _clean_text_for_tts(text: str) -> str:
@@ -269,6 +273,7 @@ class ChatGraph:
         """显式 ASR 节点：文本请求直通，音频请求在图内完成 ASR 与情绪预设。"""
         if state.get('input_mode') != 'audio':
             state.setdefault('raw_user_text', state.get('user_text', ''))
+            state['asr_text'] = state.get('user_text', '')
             return state
 
         audio_bytes = state.get('audio_bytes') or b''
@@ -288,6 +293,7 @@ class ChatGraph:
         if ok_asr:
             state['user_text'] = raw_text or ''
             state['raw_user_text'] = raw_text or ''
+            state['asr_text'] = raw_text or ''
             state['asr_error'] = ''
         else:
             state['user_text'] = '我这边暂时没有听清，请再说一遍。'
@@ -296,22 +302,36 @@ class ChatGraph:
         return state
 
     def _build_graph(self):
-        """按流程图显式串起各节点，避免把主路径折叠到图外或 llm hub 内部。"""
+        """Final ReACT graph from final_ReACT.png.
+
+        ASR/dialect/emotion/UniTS remain explicit perception nodes. The former
+        fixed intent->memory path is now owned by llm_decision_center, which
+        conditionally loops through memory and tool result injection before
+        response generation.
+        """
         workflow = StateGraph(ChatState)
 
         workflow.add_node('asr', self._asr_node)
         workflow.add_node('dialect_normalizer', lambda s: self._node_timed('dialect_normalizer', self._dialect_normalizer_node, s))
         workflow.add_node('emotion', lambda s: self._node_timed('emotion', self._emotion_node, s))
-        workflow.add_node('intent_slot', lambda s: self._node_timed('intent_slot', self._intent_slot_node, s))
-        workflow.add_node('clarify', lambda s: self._node_timed('clarify', self._clarify_node, s))
+        workflow.add_node('units', lambda s: self._node_timed('units_anomaly_detection', self._units_node, s))
+        workflow.add_node('llm_decision_center', lambda s: self._node_timed('llm_decision_center', self._llm_decision_center_node, s))
+        workflow.add_node('completeness_judge', lambda s: self._node_timed('completeness_judge', self._completeness_judge_node, s))
+        workflow.add_node('clarification', lambda s: self._node_timed('clarification', self._clarify_node, s))
+        workflow.add_node('memory_need_judge', lambda s: self._node_timed('memory_need_judge', self._memory_need_judge_node, s))
         workflow.add_node('memory_retriever', lambda s: self._node_timed('memory_retriever', self._memory_retriever_node, s))
-        workflow.add_node('action', lambda s: self._node_timed('action', self._action_node, s))
-        workflow.add_node('mcp_content', lambda s: self._node_timed('mcp_content', self._mcp_content_node, s))
-        workflow.add_node('units', lambda s: self._node_timed('units', self._units_node, s))
-        workflow.add_node('llm_decision_hub', self._llm_decision_hub_node)
-        workflow.add_node('response_generator', lambda s: self._node_timed('response_generator', self._response_generator_node, s))
+        workflow.add_node('memory_result_injection', lambda s: self._node_timed('memory_result_injection', self._memory_result_injection_node, s))
+        workflow.add_node('external_tool_need_judge', lambda s: self._node_timed('external_tool_need_judge', self._external_tool_need_judge_node, s))
+        workflow.add_node('tool_router', lambda s: self._node_timed('tool_router', self._tool_router_node, s))
+        workflow.add_node('tool_type_judge', lambda s: self._node_timed('tool_type_judge', self._tool_type_judge_node, s))
+        workflow.add_node('mcp_content_service', lambda s: self._node_timed('mcp_content_service', self._mcp_content_service_node, s))
+        workflow.add_node('tavily_search', lambda s: self._node_timed('tavily_search', self._tavily_search_node, s))
+        workflow.add_node('action_executor', lambda s: self._node_timed('action_executor', self._action_node, s))
+        workflow.add_node('tool_result_injection', lambda s: self._node_timed('tool_result_injection', self._tool_result_injection_node, s))
+        workflow.add_node('high_risk_judge', lambda s: self._node_timed('high_risk_judge', self._high_risk_judge_node, s))
         workflow.add_node('high_risk_intervention', lambda s: self._node_timed('high_risk_intervention', self._high_risk_node, s))
-        workflow.add_node('write_memory', lambda s: self._node_timed('write_memory', self._write_memory_node, s))
+        workflow.add_node('response_generator', lambda s: self._node_timed('response_generator', self._response_generator_node, s))
+        workflow.add_node('memory_writer', lambda s: self._node_timed('memory_writer', self._write_memory_node, s))
         workflow.add_node('tts_synthesize', lambda s: self._node_timed('tts_synthesize', self._tts_synthesize_node, s))
         workflow.add_node('voice_output', lambda s: self._node_timed('voice_output', self._voice_output_node, s))
         workflow.add_node('digital_human_http', lambda s: self._node_timed('digital_human_http', self._digital_human_http_node, s))
@@ -319,33 +339,396 @@ class ChatGraph:
         workflow.set_entry_point('asr')
         workflow.add_edge('asr', 'dialect_normalizer')
         workflow.add_edge('dialect_normalizer', 'emotion')
-        workflow.add_edge('emotion', 'intent_slot')
+        workflow.add_edge('emotion', 'units')
+        workflow.add_edge('units', 'llm_decision_center')
 
         workflow.add_conditional_edges(
-            'intent_slot',
-            self._route_after_slot,
-            {'clarify': 'clarify', 'continue': 'memory_retriever'},
+            'llm_decision_center',
+            self._route_after_decision_center,
+            {'high_risk': 'high_risk_judge', 'continue': 'completeness_judge'},
         )
-        workflow.add_edge('clarify', 'write_memory')
-
-        workflow.add_edge('memory_retriever', 'units')
-        workflow.add_edge('units', 'action')
-        workflow.add_edge('action', 'mcp_content')
-        workflow.add_edge('mcp_content', 'llm_decision_hub')
-
         workflow.add_conditional_edges(
-            'llm_decision_hub',
+            'completeness_judge',
+            self._route_after_completeness,
+            {'clarify': 'clarification', 'complete': 'memory_need_judge'},
+        )
+        workflow.add_edge('clarification', 'memory_writer')
+        workflow.add_conditional_edges(
+            'memory_need_judge',
+            self._route_after_memory_need,
+            {'retrieve_memory': 'memory_retriever', 'skip_memory': 'external_tool_need_judge'},
+        )
+        workflow.add_edge('memory_retriever', 'memory_result_injection')
+        workflow.add_edge('memory_result_injection', 'llm_decision_center')
+        workflow.add_conditional_edges(
+            'external_tool_need_judge',
+            self._route_after_tool_need,
+            {'use_tool': 'tool_router', 'skip_tool': 'high_risk_judge'},
+        )
+        workflow.add_edge('tool_router', 'tool_type_judge')
+        workflow.add_conditional_edges(
+            'tool_type_judge',
+            self._route_after_tool_type,
+            {
+                'mcp_content': 'mcp_content_service',
+                'tavily_search': 'tavily_search',
+                'action_executor': 'action_executor',
+                'none': 'high_risk_judge',
+            },
+        )
+        workflow.add_edge('mcp_content_service', 'tool_result_injection')
+        workflow.add_edge('tavily_search', 'tool_result_injection')
+        workflow.add_edge('action_executor', 'tool_result_injection')
+        workflow.add_edge('tool_result_injection', 'llm_decision_center')
+        workflow.add_conditional_edges(
+            'high_risk_judge',
             self._route_high_risk,
             {'high_risk': 'high_risk_intervention', 'normal': 'response_generator'},
         )
-        workflow.add_edge('response_generator', 'write_memory')
-        workflow.add_edge('high_risk_intervention', 'write_memory')
-        workflow.add_edge('write_memory', 'tts_synthesize')
+        workflow.add_edge('high_risk_intervention', 'response_generator')
+        workflow.add_edge('response_generator', 'memory_writer')
+        workflow.add_edge('memory_writer', 'tts_synthesize')
         workflow.add_edge('tts_synthesize', 'voice_output')
         workflow.add_edge('voice_output', 'digital_human_http')
         workflow.add_edge('digital_human_http', END)
 
         return workflow.compile()
+
+    def _append_react_trace(self, state: ChatState, step: str, **payload: Any) -> None:
+        trace = list(state.get('react_trace') or [])
+        trace.append({'step': step, **payload})
+        state['react_trace'] = trace[-40:]
+
+    def _llm_decision_center_node(self, state: ChatState) -> ChatState:
+        """Unified ReACT decision center.
+
+        The deployed LLM prompt can be remote, but this node also has a
+        deterministic fallback so tests and offline deployments still exercise
+        the final ReACT graph: intent/slots, completeness, memory/tool need,
+        high-risk priority, and response plan are all emitted as structured
+        decision_result.
+        """
+        if not state.get('last_intent_result'):
+            state = self._intent_slot_node(state)
+
+        text = state.get('normalized_text') or state.get('user_text') or ''
+        memory_rounds = int(state.get('memory_rounds') or 0)
+        tool_rounds = int(state.get('tool_rounds') or 0)
+        high_risk, risk_reason = self._detect_high_risk(state, text)
+        if high_risk:
+            state['risk_level'] = 'high'
+            state['risk_reason'] = risk_reason
+            state['high_risk_triggered'] = True
+        else:
+            state['risk_reason'] = state.get('risk_reason', '')
+
+        is_complete = not bool(state.get('missing_slots'))
+        need_memory = (
+            not high_risk
+            and is_complete
+            and memory_rounds < REACT_MAX_MEMORY_ROUNDS
+            and not state.get('memory_results')
+            and self._should_retrieve_memory(text)
+        )
+        need_tool = (
+            not high_risk
+            and is_complete
+            and not need_memory
+            and not self._should_retrieve_memory(text)
+            and tool_rounds < REACT_MAX_TOOL_ROUNDS
+            and not state.get('tool_results')
+            and self._should_use_external_tool(text, state)
+        )
+        if high_risk:
+            next_action = 'high_risk'
+        elif not is_complete:
+            next_action = 'clarify'
+        elif need_memory:
+            next_action = 'retrieve_memory'
+        elif need_tool:
+            next_action = 'use_tool'
+        else:
+            next_action = 'respond'
+
+        decision = {
+            'normalized_text': text,
+            'intent': state.get('intent', 'chat'),
+            'slots': state.get('slots', {}),
+            'is_complete': is_complete,
+            'clarification_question': state.get('clarification_question', ''),
+            'need_memory': need_memory,
+            'memory_query': self._build_memory_query(text, state),
+            'need_tool': need_tool,
+            'tool_hint': self._build_tool_hint(text, state),
+            'risk_level': state.get('risk_level', 'normal'),
+            'risk_reason': risk_reason,
+            'next_action': next_action,
+            'response_plan': self._build_response_plan(state, next_action),
+            'memory_rounds': memory_rounds,
+            'tool_rounds': tool_rounds,
+        }
+        state['decision_result'] = decision
+        state['is_complete'] = is_complete
+        state['need_memory'] = need_memory
+        state['memory_query'] = decision['memory_query']
+        state['need_tool'] = need_tool
+        state['response_plan'] = decision['response_plan']
+        self._append_react_trace(
+            state,
+            'llm_decision',
+            next_action=next_action,
+            need_memory=need_memory,
+            need_tool=need_tool,
+            risk_level=state.get('risk_level', 'normal'),
+            is_complete=is_complete,
+        )
+        logger.info('llm_decision_center session=%s decision=%s', state.get('session_id'), json.dumps(decision, ensure_ascii=False))
+        return state
+
+    def _completeness_judge_node(self, state: ChatState) -> ChatState:
+        state['is_complete'] = bool((state.get('decision_result') or {}).get('is_complete', state.get('is_complete', True)))
+        self._append_react_trace(state, 'completeness_judge', is_complete=state['is_complete'])
+        return state
+
+    def _memory_need_judge_node(self, state: ChatState) -> ChatState:
+        need = bool((state.get('decision_result') or {}).get('need_memory') and int(state.get('memory_rounds') or 0) < REACT_MAX_MEMORY_ROUNDS)
+        state['need_memory'] = need
+        self._append_react_trace(state, 'memory_need_judge', need_memory=need, memory_query=state.get('memory_query', ''))
+        return state
+
+    def _memory_result_injection_node(self, state: ChatState) -> ChatState:
+        results = state.get('memory_results') or {
+            'ok': True,
+            'items': state.get('memory_retrieved') or [],
+            'summary': state.get('memory_context') or '',
+        }
+        state['memory_results'] = results
+        state['memory_rounds'] = int(state.get('memory_rounds') or 0) + 1
+        state['need_memory'] = False
+        self._append_react_trace(
+            state,
+            'memory_result_injection',
+            status='ok' if results.get('ok', True) else 'failed',
+            result_count=len(results.get('items') or []),
+        )
+        return state
+
+    def _external_tool_need_judge_node(self, state: ChatState) -> ChatState:
+        need = bool((state.get('decision_result') or {}).get('need_tool') and int(state.get('tool_rounds') or 0) < REACT_MAX_TOOL_ROUNDS)
+        state['need_tool'] = need
+        self._append_react_trace(state, 'external_tool_need_judge', need_tool=need)
+        return state
+
+    def _tool_router_node(self, state: ChatState) -> ChatState:
+        plan = route_react_tool(state)
+        state['tool_plan'] = plan
+        state['tool_type'] = str(plan.get('tool_type') or 'none')
+        state['tool_name'] = str(plan.get('tool_name') or '')
+        state['tool_query'] = str(plan.get('query') or '')
+        self._append_react_trace(
+            state,
+            'tool_router',
+            tool_type=state['tool_type'],
+            tool_name=state['tool_name'],
+            query=state['tool_query'],
+            reason=plan.get('reason', ''),
+        )
+        logger.info('tool_router session=%s plan=%s', state.get('session_id'), json.dumps(plan, ensure_ascii=False))
+        return state
+
+    def _tool_type_judge_node(self, state: ChatState) -> ChatState:
+        self._append_react_trace(state, 'tool_type_judge', tool_type=state.get('tool_type', 'none'))
+        return state
+
+    def _mcp_content_service_node(self, state: ChatState) -> ChatState:
+        plan = state.get('tool_plan') or {}
+        query = str(plan.get('query') or state.get('normalized_text') or state.get('user_text') or '')
+        content_type = str(plan.get('content_type') or '').strip()
+        try:
+            data = content_by_intent(
+                str(plan.get('intent') or state.get('intent') or 'content_request'),
+                query,
+                {'content_type': content_type, **dict(state.get('slots') or {})},
+            )
+            context = build_search_context_from_tavily(data)
+            state['mcp_context'] = context
+            state['tool_results'] = {
+                'ok': bool(data.get('ok', True)),
+                'tool_type': 'mcp_content',
+                'tool_name': plan.get('tool_name') or 'content.service',
+                'query': query,
+                'content_type': content_type,
+                'data': data,
+                'summary': context,
+            }
+        except Exception as e:
+            state['tool_results'] = {'ok': False, 'tool_type': 'mcp_content', 'query': query, 'error': str(e), 'summary': ''}
+            state.setdefault('errors', []).append({'step': 'mcp_content_service', 'error': str(e)})
+        self._append_react_trace(state, 'mcp_content_service', status='ok' if state['tool_results'].get('ok') else 'failed')
+        return state
+
+    def _tavily_search_node(self, state: ChatState) -> ChatState:
+        plan = state.get('tool_plan') or {}
+        query = str(plan.get('query') or state.get('normalized_text') or state.get('user_text') or '')
+        if not os.getenv('TAVILY_API_KEY', '').strip():
+            result = {
+                'ok': False,
+                'provider': 'tavily',
+                'query': query,
+                'answer': '',
+                'results': [],
+                'error': 'TAVILY_API_KEY missing',
+            }
+        else:
+            result = tavily_search(query, state.get('session_id', ''), state.get('user_text', ''))
+        context = build_search_context_from_tavily(result)
+        state['search_context'] = context
+        state['tool_results'] = {
+            'ok': bool(result.get('ok') and (result.get('answer') or result.get('results'))),
+            'tool_type': 'tavily_search',
+            'tool_name': 'tavily.search',
+            'query': query,
+            'data': result,
+            'summary': context,
+            'error': result.get('error', ''),
+        }
+        self._append_react_trace(
+            state,
+            'tavily_search',
+            status='ok' if state['tool_results']['ok'] else 'failed',
+            query=query,
+            error=state['tool_results'].get('error', ''),
+        )
+        return state
+
+    def _tool_result_injection_node(self, state: ChatState) -> ChatState:
+        state['tool_rounds'] = int(state.get('tool_rounds') or 0) + 1
+        state['need_tool'] = False
+        result = state.get('tool_results') or {}
+        if result.get('summary'):
+            if result.get('tool_type') == 'mcp_content':
+                state['mcp_context'] = str(result.get('summary') or '')
+            else:
+                state['search_context'] = str(result.get('summary') or '')
+        self._append_react_trace(
+            state,
+            'tool_result_injection',
+            status='ok' if result.get('ok') else 'failed',
+            tool_type=result.get('tool_type', state.get('tool_type', 'none')),
+        )
+        return state
+
+    def _high_risk_judge_node(self, state: ChatState) -> ChatState:
+        high_risk, reason = self._detect_high_risk(state, state.get('normalized_text') or state.get('user_text') or '')
+        if high_risk:
+            state['risk_level'] = 'high'
+            state['risk_reason'] = reason
+            state['high_risk_triggered'] = True
+        self._append_react_trace(state, 'high_risk_judge', risk_level=state.get('risk_level', 'normal'), reason=state.get('risk_reason', ''))
+        return state
+
+    def _route_after_decision_center(self, state: ChatState) -> str:
+        if (state.get('decision_result') or {}).get('next_action') == 'high_risk':
+            return 'high_risk'
+        return 'continue'
+
+    def _route_after_completeness(self, state: ChatState) -> str:
+        return 'complete' if state.get('is_complete', True) else 'clarify'
+
+    def _route_after_memory_need(self, state: ChatState) -> str:
+        return 'retrieve_memory' if state.get('need_memory') else 'skip_memory'
+
+    def _route_after_tool_need(self, state: ChatState) -> str:
+        return 'use_tool' if state.get('need_tool') else 'skip_tool'
+
+    def _route_after_tool_type(self, state: ChatState) -> str:
+        tool_type = str(state.get('tool_type') or 'none')
+        if tool_type in {'mcp_content', 'tavily_search', 'action_executor'}:
+            return tool_type
+        return 'none'
+
+    @staticmethod
+    def _detect_high_risk(state: ChatState, text: str) -> tuple[bool, str]:
+        joined = ' '.join([
+            text or '',
+            str(state.get('raw_user_text') or ''),
+            json.dumps(state.get('units_result') or {}, ensure_ascii=False),
+        ])
+        severe = [
+            '胸口痛', '胸口疼', '胸口很痛', '胸口闷', '喘不过气', '呼吸困难',
+            '摔倒', '摔倒了', '站不起来', '失去意识', '剧烈头痛', '想自杀', '不想活了',
+            '救命', '喊120', '心率异常', '呼吸异常', '体温异常',
+        ]
+        for keyword in severe:
+            if keyword in joined:
+                return True, f'text_keyword:{keyword}'
+        risk = str(state.get('risk_level') or '').lower()
+        if risk in {'high', 'critical', 'emergency'}:
+            return True, f'state_risk:{risk}'
+        units = state.get('units_result') or {}
+        sensor_risk = str(
+            (((units.get('sensor_risk_context') or {}).get('final_sensor_risk') or {}).get('risk_level'))
+            or units.get('risk_level')
+            or ''
+        ).lower()
+        if sensor_risk in {'high', 'critical', 'emergency'}:
+            return True, f'units_risk:{sensor_risk}'
+        alerts = state.get('units_alerts') or []
+        if any(str((a or {}).get('severity', '')).lower() in {'high', 'critical'} if isinstance(a, dict) else 'critical' in str(a).lower() for a in alerts):
+            return True, 'units_alerts:high'
+        return False, ''
+
+    @staticmethod
+    def _should_retrieve_memory(text: str) -> bool:
+        hints = (
+            '你还记得', '你记得', '我之前说过', '上次', '之前那个', '按之前', '我的喜好',
+            '我喜欢什么', '我喜欢的', '我不喜欢', '我家人', '我女儿', '我儿子',
+            '我老伴', '我的习惯', '我平时', '我的药', '吃什么药', '历史', '过去',
+        )
+        return any(h in (text or '') for h in hints)
+
+    @staticmethod
+    def _should_use_external_tool(text: str, state: ChatState) -> bool:
+        if bool((state.get('decision_result') or {}).get('need_tool')):
+            return True
+        realtime = (
+            '今年', '去年', '最近', '最新', '现在', '新闻', '冠军', '比赛',
+            '排名', '政策', '养老金', '开门', '营业', '附近', '医院', '斯诺克', '世锦赛', '澳网',
+        )
+        content = (
+            '防诈骗', '反诈', '故事', '龙门阵', '笑话', '音乐', '天气', '气温', '健康科普',
+            '节日', '农历', '空气质量', '生活建议', '家属留言',
+        )
+        action = ('提醒我', '帮我提醒', '设个提醒', '创建提醒', '播放', '通知家属', '联系家属')
+        return any(h in (text or '') for h in realtime + content + action)
+
+    @staticmethod
+    def _build_memory_query(text: str, state: ChatState) -> str:
+        focus = ChatGraph._detect_memory_focus(text)
+        if focus:
+            return f'{text} {focus}'
+        return text
+
+    @staticmethod
+    def _build_tool_hint(text: str, state: ChatState) -> str:
+        if any(k in (text or '') for k in ('今年', '去年', '最近', '最新', '冠军', '比赛', '排名', '政策', '新闻', '澳网', '斯诺克')):
+            return 'tavily_search'
+        if any(k in (text or '') for k in ('防诈骗', '故事', '笑话', '音乐', '天气', '健康科普', '附近')):
+            return 'mcp_content'
+        if any(k in (text or '') for k in ('提醒我', '通知家属', '播放')):
+            return 'action_executor'
+        return ''
+
+    @staticmethod
+    def _build_response_plan(state: ChatState, next_action: str) -> str:
+        plans = {
+            'high_risk': '先安抚用户，建议停止活动并坐下/躺下，提醒拨打急救电话或联系家属/护理中心。',
+            'clarify': '提出一个简短澄清问题，等待用户补充。',
+            'retrieve_memory': '先检索长期/短期记忆，再回到决策中心。',
+            'use_tool': '先调用外部工具，再回填结果并生成自然回复。',
+            'respond': '结合文本、情绪、UniTS、记忆和工具结果生成可播报回复。',
+        }
+        return plans.get(next_action, plans['respond'])
 
     def _emotion_node(self, state: ChatState) -> ChatState:
         """写入 state['emotion']：SenseVoice 预设 + 明确文本情绪词兜底。"""
@@ -625,29 +1008,43 @@ class ChatGraph:
         return state
 
     def _memory_retriever_node(self, state: ChatState) -> ChatState:
-        """E: 独立 memory_retriever 节点，供 llm决策中枢汇聚。"""
+        """Optional memory_retriever selected by the ReACT decision center."""
         session_id = state['session_id']
         user_id = state.get('user_id') or session_id
-        query = state.get('normalized_text') or state.get('user_text', '')
+        query = state.get('memory_query') or state.get('normalized_text') or state.get('user_text', '')
         short_memory = self._session_memory.get(session_id, [])
         focus = self._detect_memory_focus(query)
-        memory_items = self._retrieve_long_term_memory_items(
-            user_id=user_id,
-            query_text=query,
-            focus=focus,
-            top_k=MEMORY_TOP_K,
-        )
-        state['memory_focus'] = focus
-        state['long_term_memory'] = self._build_long_term_memory_context_from_items(memory_items)
-        state['memory_retrieved'] = self._compose_memory_window(
-            user_id,
-            query,
-            short_memory,
-            trace_phase='memory_retriever',
-            long_term_items=memory_items,
-        )
-        state['memory'] = state['memory_retrieved']
-        state['memory_context'] = '\n'.join(state.get('memory_retrieved') or [])
+        try:
+            memory_items = self._retrieve_long_term_memory_items(
+                user_id=user_id,
+                query_text=query,
+                focus=focus,
+                top_k=MEMORY_TOP_K,
+            )
+            state['memory_focus'] = focus
+            state['long_term_memory'] = self._build_long_term_memory_context_from_items(memory_items)
+            state['memory_retrieved'] = self._compose_memory_window(
+                user_id,
+                query,
+                short_memory,
+                trace_phase='memory_retriever',
+                long_term_items=memory_items,
+            )
+            state['memory'] = state['memory_retrieved']
+            state['memory_context'] = '\n'.join(state.get('memory_retrieved') or [])
+            state['memory_results'] = {
+                'ok': True,
+                'query': query,
+                'focus': focus,
+                'items': list(state.get('memory_retrieved') or []),
+                'summary': state.get('memory_context', ''),
+            }
+            self._append_react_trace(state, 'memory_retriever', query=query, result_count=len(state['memory_results']['items']))
+        except Exception as e:
+            logger.exception('react memory_retriever failed session=%s query=%s: %s', session_id, query, e)
+            state['memory_results'] = {'ok': False, 'query': query, 'focus': focus, 'items': [], 'summary': '', 'error': str(e)}
+            state.setdefault('errors', []).append({'step': 'memory_retriever', 'error': str(e)})
+            self._append_react_trace(state, 'memory_retriever', query=query, status='failed')
         return state
 
     def _mcp_content_node(self, state: ChatState) -> ChatState:
@@ -733,30 +1130,80 @@ class ChatGraph:
         return {**_strip_node_timings(dict(state)), 'node_timings': llm_chunk}
 
     def _response_generator_node(self, state: ChatState) -> ChatState:
-        """O: 回复生成，负责把 llm 草稿变成最终回复。"""
+        """O: Response generation after ReACT loops have settled."""
+        if not state.get('response_draft'):
+            if (state.get('tool_results') or {}).get('ok') is False:
+                state['response_draft'] = self._fallback_response_text(state)
+            elif (state.get('tool_results') or {}).get('tool_type') == 'mcp_content':
+                data = (state.get('tool_results') or {}).get('data') or {}
+                answer = str(data.get('answer') or '').strip()
+                if answer:
+                    state['response_draft'] = answer
+            elif state.get('memory_results') and not (state.get('memory_results') or {}).get('items') and self._should_retrieve_memory(state.get('normalized_text') or state.get('user_text') or ''):
+                state['response_draft'] = self._fallback_response_text(state)
+        if not state.get('response_draft'):
+            clock = format_clock_context()
+            prompt = self._build_prompt(
+                state,
+                clock,
+                state.get('search_context', '') or state.get('mcp_context', ''),
+                state.get('user_text', ''),
+                state.get('normalized_text') or state.get('user_text', ''),
+            )
+            if state.get('high_risk_triggered') or state.get('high_risk_intervention'):
+                prompt += '\n当前已触发高风险流程，请优先输出安抚、停止活动、坐下或躺下、联系家属/护理中心或120的简短回复。'
+            if (state.get('tool_results') or {}).get('ok') is False:
+                prompt += '\n外部工具失败或无可靠结果，请诚实说明暂时无法获取最新信息，不要编造。'
+            if state.get('need_memory') is False and state.get('memory_results') and not (state.get('memory_results') or {}).get('items'):
+                prompt += '\n记忆检索为空，请自然说明目前没有找到相关记忆，不要编造用户偏好。'
+            try:
+                t0 = time.perf_counter()
+                answer, llm_meta = call_llm_with_retry(prompt)
+                state['node_timings'] = list(state.get('node_timings') or []) + timing_chunk('response_generator.llm', t0)
+                state['response_draft'] = answer
+                state['decision_result'] = {
+                    **dict(state.get('decision_result') or {}),
+                    'llm_meta': llm_meta,
+                    'response_draft': answer,
+                }
+            except Exception as e:
+                logger.exception('response generation failed session=%s: %s', state.get('session_id'), e)
+                state.setdefault('errors', []).append({'step': 'response_generator', 'error': str(e)})
+                state['response_draft'] = self._fallback_response_text(state)
         weather_data = state.get('weather_data') or {}
         requested_date = (state.get('slots') or {}).get('date')
         if weather_data.get('ok') and is_today_like(requested_date):
             state['response'] = build_weather_answer_from_baidu(weather_data, requested_date=requested_date) or state.get('response_draft', '')
         elif not state.get('response'):
-            state['response'] = state.get('response_draft', '已收到您的请求。')
+            state['response'] = state.get('response_draft') or self._fallback_response_text(state)
         state['assistant_response'] = state.get('response', '')
         state['final_response'] = state.get('response', '')
+        self._append_react_trace(state, 'response_generator', status='ok')
         return state
+
+    @staticmethod
+    def _fallback_response_text(state: ChatState) -> str:
+        if state.get('high_risk_triggered') or state.get('risk_level') == 'high':
+            return '先不要慌，马上停下手里的事，坐下或躺下慢慢呼吸。请立刻联系家属或护理中心，情况紧急就拨打120。'
+        if (state.get('tool_results') or {}).get('ok') is False:
+            return '我这边暂时没查到可靠的最新信息，先不乱说。你可以稍后再问我一次，或者换个更具体的说法。'
+        if state.get('memory_results') and not (state.get('memory_results') or {}).get('items'):
+            return '我认真找了一下，目前还没有找到你之前说过的相关记忆。你可以再告诉我一次，我会尽量记住。'
+        return '我在听，你慢慢说。'
 
     def _high_risk_node(self, state: ChatState) -> ChatState:
         """M: 高风险干预 (通知家属/护理中心)。"""
         state['high_risk_intervention'] = True
-        intervention_text = state.get('action_result', '').strip() or '已触发高风险干预流程：建议立即联系家属与护理中心，必要时呼叫120。'
+        intervention_text = state.get('action_result', '').strip() or (
+            '先不要慌，马上停下手里的事，坐下或躺下，尽量慢慢呼吸。'
+            '请立刻联系家属或护理中心；如果胸闷、喘不过气、摔倒或意识不清，请马上拨打120。'
+            '系统已生成通知家属/护理中心的本地记录。'
+        )
         state['high_risk_notification'] = self._record_high_risk_notification(state, intervention_text)
-        if not state.get('response'):
-            state['response'] = state.get('response_draft', '')
-        state['response'] = (
-            f"{state.get('response', '')}\n\n"
-            f"【系统干预】{intervention_text}"
-        ).strip()
+        state['response'] = intervention_text if not state.get('response') else f"{state.get('response', '')}\n\n【系统干预】{intervention_text}".strip()
         state['assistant_response'] = state.get('response', '')
         state['final_response'] = state.get('response', '')
+        self._append_react_trace(state, 'high_risk_intervention', status='ok', notification=state.get('high_risk_notification', {}))
         return state
 
     def _record_high_risk_notification(self, state: ChatState, intervention_text: str) -> Dict[str, Any]:
@@ -803,6 +1250,10 @@ class ChatGraph:
         if user_text and answer:
             self._append_short_memory(session_id, short_memory, state.get('user_text', user_text), answer)
             self._write_memory_maybe_async(session_id, user_text, answer)
+            state['memory_write_result'] = {'ok': True, 'mode': 'async' if MEM0_WRITE_ASYNC else 'sync_or_best_effort'}
+        else:
+            state['memory_write_result'] = {'ok': False, 'reason': 'empty_user_or_response'}
+        self._append_react_trace(state, 'memory_writer', status='ok' if state['memory_write_result'].get('ok') else 'skipped')
         return state
 
     def _tts_synthesize_node(self, state: ChatState) -> ChatState:
@@ -1337,6 +1788,15 @@ class ChatGraph:
         plan = self._action_executor.execute(state)
         state['action_plan'] = plan
         state['action_result'] = plan.get('result', '')
+        if state.get('tool_type') == 'action_executor' or (state.get('tool_plan') or {}).get('tool_type') == 'action_executor':
+            state['tool_results'] = {
+                'ok': bool(plan.get('ok', True)),
+                'tool_type': 'action_executor',
+                'tool_name': (state.get('tool_plan') or {}).get('tool_name') or plan.get('action_type') or 'action.execute',
+                'query': state.get('tool_query') or state.get('normalized_text') or state.get('user_text') or '',
+                'data': plan,
+                'summary': plan.get('result', ''),
+            }
 
         if plan.get('action_type') == 'high_risk_intervention':
             state['high_risk_intervention'] = True
@@ -1369,6 +1829,8 @@ class ChatGraph:
             'audio_bytes': audio_bytes,
             'audio_filename': audio_filename,
             'audio_content_type': audio_content_type,
+            'raw_user_input': user_text,
+            'asr_text': '',
             'asr_error': '',
             'user_text': user_text,
             'raw_user_text': user_text,
@@ -1379,6 +1841,7 @@ class ChatGraph:
             'intent': 'chat',
             'intent_confidence': 0.0,
             'slots': {},
+            'is_complete': True,
             'missing_slots': [],
             'need_clarification': False,
             'clarification_question': '',
@@ -1391,9 +1854,14 @@ class ChatGraph:
             'units_alerts': [],
             'units_model': {},
             'risk_level': 'low',
+            'risk_reason': '',
             'action_plan': {},
             'decision_result': {},
             'action_result': '',
+            'need_memory': False,
+            'memory_query': '',
+            'memory_results': {},
+            'memory_rounds': 0,
             'memory': [],
             'memory_context': '',
             'memory_retrieved': [],
@@ -1402,6 +1870,15 @@ class ChatGraph:
             'search_context': '',
             'mcp_context': '',
             'weather_data': {},
+            'need_tool': False,
+            'tool_plan': {},
+            'tool_type': 'none',
+            'tool_name': '',
+            'tool_query': '',
+            'tool_results': {},
+            'tool_rounds': 0,
+            'high_risk_triggered': False,
+            'response_plan': '',
             'high_risk_intervention': False,
             'high_risk_notification': {},
             'response_draft': '',
@@ -1416,6 +1893,9 @@ class ChatGraph:
             'tts_audio_urls': [],
             'voice_output': '',
             'digital_human_output': {},
+            'memory_write_result': {},
+            'react_trace': [],
+            'errors': [],
             'node_timings': [],
         }
 
@@ -1454,6 +1934,17 @@ class ChatGraph:
             'action_result': state.get('action_result', ''),
             'action_plan': state.get('action_plan', {}),
             'decision_result': state.get('decision_result', {}),
+            'react_trace': state.get('react_trace', []),
+            'memory_used': bool(state.get('memory_results')),
+            'memory_query': state.get('memory_query', ''),
+            'memory_result_summary': (state.get('memory_results') or {}).get('summary', ''),
+            'tool_used': bool(state.get('tool_results')),
+            'tool_type': state.get('tool_type', 'none'),
+            'tool_name': state.get('tool_name', ''),
+            'tool_result_summary': (state.get('tool_results') or {}).get('summary', ''),
+            'search_used': state.get('tool_type') == 'tavily_search',
+            'high_risk_triggered': bool(state.get('high_risk_triggered') or state.get('high_risk_intervention')),
+            'errors': state.get('errors', []),
             'tts_audio_url': state.get('tts_audio_url', ''),
             'tts_audio_urls': state.get('tts_audio_urls', []),
             'tts_text': state.get('tts_text', ''),
@@ -1711,6 +2202,17 @@ class ChatGraph:
             'units_alerts': result.get('units_alerts', []),
             'units_model': result.get('units_model', {}),
             'decision_result': result.get('decision_result', {}),
+            'react_trace': result.get('react_trace', []),
+            'memory_used': bool(result.get('memory_results')),
+            'memory_query': result.get('memory_query', ''),
+            'memory_result_summary': (result.get('memory_results') or {}).get('summary', ''),
+            'tool_used': bool(result.get('tool_results')),
+            'tool_type': result.get('tool_type', 'none'),
+            'tool_name': result.get('tool_name', ''),
+            'tool_result_summary': (result.get('tool_results') or {}).get('summary', ''),
+            'search_used': result.get('tool_type') == 'tavily_search',
+            'high_risk_triggered': bool(result.get('high_risk_triggered') or result.get('high_risk_intervention')),
+            'errors': result.get('errors', []),
             'action_result': result.get('action_result', ''),
             'action_plan': result.get('action_plan', {}),
             'tts_audio_url': result.get('tts_audio_url', ''),

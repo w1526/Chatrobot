@@ -177,8 +177,42 @@ def get_relaxing_content(query: str = "") -> Dict[str, Any]:
     }
 
 
+def get_anti_fraud_story(query: str = "") -> Dict[str, Any]:
+    return {
+        "ok": True,
+        "provider": "offline_anti_fraud_stub",
+        "answer": (
+            "王大爷接到电话，说医保卡异常，要他马上转钱。"
+            "他没有慌，先挂电话，再打官方电话核实，发现是骗局。"
+            "以后遇到要验证码、要转账、说家人出事的电话，先停一停，问问家人或社区。"
+        ),
+        "results": [{"title": "防诈骗小故事", "content": query or "电话诈骗、验证码、转账提醒"}],
+    }
+
+
+def get_joke(query: str = "") -> Dict[str, Any]:
+    return {
+        "ok": True,
+        "provider": "offline_joke_stub",
+        "answer": "老张说自己记性好，出门买菜忘了买菜，倒把邻居的笑声带回来了。",
+        "results": [{"title": "轻松笑话", "content": query or "适合老人听的轻松笑话"}],
+    }
+
+
 def content_by_intent(intent: str, query: str, slots: Mapping[str, Any] | None = None) -> Dict[str, Any]:
     slots = dict(slots or {})
+    content_type = str(slots.get("content_type") or "").strip()
+    if content_type in {"anti_fraud", "防诈骗", "反诈"}:
+        return get_anti_fraud_story(query)
+    if content_type in {"joke", "笑话"}:
+        return get_joke(query)
+    if content_type in {"health_knowledge", "健康科普"}:
+        return {
+            "ok": True,
+            "provider": "offline_health_knowledge_stub",
+            "answer": "健康科普要以医生建议为准：规律作息、按医嘱用药，胸闷气短等急症要及时就医。",
+            "results": [{"title": "健康科普", "content": query}],
+        }
     if intent in {"query_weather", "weather_query"}:
         return fetch_baidu_weather(str(slots.get("location") or slots.get("city") or query or "本地"))
     if intent == "news_query":

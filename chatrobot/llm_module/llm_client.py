@@ -79,7 +79,7 @@ def iter_llm_stream_token_text(prompt: str) -> Iterator[str]:
 
 def _fallback_answer(prompt: str) -> str:
     text = prompt or ""
-    if "高风险" in text or "喘不过气" in text or "胸口闷" in text:
+    if "喘不过气" in text or "胸口闷" in text:
         return "我听到你现在不太舒服，先慢慢坐稳，尽量放松呼吸。我会按高风险流程生成本地提醒记录。"
     if "天气" in text:
         return "我可以帮你查天气；当前是离线兜底回复，正式环境会接入天气内容服务。"
@@ -87,7 +87,6 @@ def _fallback_answer(prompt: str) -> str:
         return "要得，我给你准备一个慢慢摆的小故事，听起轻松一点。"
     if "舒缓" in text or "音乐" in text:
         return "我给你推荐舒缓一点的内容，节奏慢些，适合现在放松。"
-    if "提醒" in text:
+    if "提醒我" in text or "设个提醒" in text or "创建提醒" in text:
         return "好的，我会根据你说的时间和事情生成提醒计划。"
     return "我在听，你慢慢说。"
-

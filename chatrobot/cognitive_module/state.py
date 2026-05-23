@@ -11,6 +11,8 @@ class ChatState(TypedDict, total=False):
     audio_bytes: bytes
     audio_filename: str
     audio_content_type: str
+    raw_user_input: str
+    asr_text: str
     asr_error: str
     user_text: str
     raw_user_text: str
@@ -21,6 +23,7 @@ class ChatState(TypedDict, total=False):
     intent: str
     intent_confidence: float
     slots: Dict[str, Any]
+    is_complete: bool
     missing_slots: List[str]
     need_clarification: bool
     clarification_question: str
@@ -36,6 +39,10 @@ class ChatState(TypedDict, total=False):
     action_plan: Dict[str, Any]
     action_result: str
     decision_result: Dict[str, Any]
+    need_memory: bool
+    memory_query: str
+    memory_results: Dict[str, Any]
+    memory_rounds: int
     memory: List[str]
     memory_context: str
     memory_retrieved: List[str]
@@ -44,6 +51,16 @@ class ChatState(TypedDict, total=False):
     search_context: str
     mcp_context: str
     weather_data: Dict[str, Any]
+    need_tool: bool
+    tool_plan: Dict[str, Any]
+    tool_type: str
+    tool_name: str
+    tool_query: str
+    tool_results: Dict[str, Any]
+    tool_rounds: int
+    risk_reason: str
+    high_risk_triggered: bool
+    response_plan: str
     high_risk_intervention: bool
     high_risk_notification: Dict[str, Any]
     response_draft: str
@@ -58,4 +75,7 @@ class ChatState(TypedDict, total=False):
     tts_audio_urls: List[str]
     voice_output: str
     digital_human_output: Dict[str, Any]
+    memory_write_result: Dict[str, Any]
+    react_trace: List[Dict[str, Any]]
+    errors: List[Dict[str, Any]]
     node_timings: Annotated[List[Dict[str, Any]], operator.add]

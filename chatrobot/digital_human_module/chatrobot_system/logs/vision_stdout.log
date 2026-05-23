@@ -715,3 +715,77 @@ RuntimeError: MuseTalk official inference failed or produced no video: {'returnc
 2026-05-22 15:07:49,765 [INFO] avatar websocket disconnected session=wangca
 2026-05-22 15:31:42,869 [INFO] generated new fontManager
 2026-05-22 15:33:06,546 [INFO] digital_human generate mode=flashhead_2d user=wangca text=今天上海天气阴，气温大约在16.9到26.9℃之间，降雨概率不高，出门记得带把伞哦。
+2026-05-23 06:58:47,063 [INFO] digital_human generate mode=flashhead_2d user=wangca text=今天上海天气阴，有小毛毛雨，气温约20.9到31.0℃，降雨概率较高，出门记得带伞哦。
+2026-05-23 06:58:50,644 [ERROR] SoulX-FlashHead in-process inference failed: CUDA error: out of memory
+CUDA kernel errors might be asynchronously reported at some other API call, so the stacktrace below might be incorrect.
+For debugging consider passing CUDA_LAUNCH_BLOCKING=1
+Compile with `TORCH_USE_CUDA_DSA` to enable device-side assertions.
+Traceback (most recent call last):
+  File "/app/vision_server.py", line 1903, in _clone_2d_sync
+    result = _run_flashhead_inprocess(audio_path, image_path, output_path, model_type)
+  File "/app/vision_server.py", line 1586, in _run_flashhead_inprocess
+    pipeline_record = _get_flashhead_pipeline(model_type, image_path)
+  File "/app/vision_server.py", line 359, in _get_flashhead_pipeline
+    pipeline = api['get_pipeline'](
+  File "/models/digital_human/SoulX-FlashHead-code/flash_head/inference.py", line 19, in get_pipeline
+    pipeline = FlashHeadPipeline(
+  File "/models/digital_human/SoulX-FlashHead-code/flash_head/src/pipeline/flash_head_pipeline.py", line 89, in __init__
+    self.vae = LtxVAE(
+  File "/models/digital_human/SoulX-FlashHead-code/flash_head/ltx_video/ltx_vae.py", line 13, in __init__
+    self.model = self.model.eval().requires_grad_(False).to(device).to(dtype)
+  File "/usr/local/lib/python3.10/dist-packages/diffusers/models/modeling_utils.py", line 1528, in to
+    return super().to(*args, **kwargs)
+  File "/usr/local/lib/python3.10/dist-packages/torch/nn/modules/module.py", line 1355, in to
+    return self._apply(convert)
+  File "/usr/local/lib/python3.10/dist-packages/torch/nn/modules/module.py", line 915, in _apply
+    module._apply(fn)
+  File "/usr/local/lib/python3.10/dist-packages/torch/nn/modules/module.py", line 915, in _apply
+    module._apply(fn)
+  File "/usr/local/lib/python3.10/dist-packages/torch/nn/modules/module.py", line 915, in _apply
+    module._apply(fn)
+  File "/usr/local/lib/python3.10/dist-packages/torch/nn/modules/module.py", line 942, in _apply
+    param_applied = fn(param)
+  File "/usr/local/lib/python3.10/dist-packages/torch/nn/modules/module.py", line 1341, in convert
+    return t.to(
+RuntimeError: CUDA error: out of memory
+CUDA kernel errors might be asynchronously reported at some other API call, so the stacktrace below might be incorrect.
+For debugging consider passing CUDA_LAUNCH_BLOCKING=1
+Compile with `TORCH_USE_CUDA_DSA` to enable device-side assertions.
+
+2026-05-23 06:59:30,533 [INFO] digital_human generate mode=flashhead_2d user=wangca text=2024年无畏契约冠军赛冠军是EDG战队，决赛比分是3-2。
+2026-05-23 06:59:33,704 [ERROR] SoulX-FlashHead in-process inference failed: CUDA error: out of memory
+CUDA kernel errors might be asynchronously reported at some other API call, so the stacktrace below might be incorrect.
+For debugging consider passing CUDA_LAUNCH_BLOCKING=1
+Compile with `TORCH_USE_CUDA_DSA` to enable device-side assertions.
+Traceback (most recent call last):
+  File "/app/vision_server.py", line 1903, in _clone_2d_sync
+    result = _run_flashhead_inprocess(audio_path, image_path, output_path, model_type)
+  File "/app/vision_server.py", line 1586, in _run_flashhead_inprocess
+    pipeline_record = _get_flashhead_pipeline(model_type, image_path)
+  File "/app/vision_server.py", line 359, in _get_flashhead_pipeline
+    pipeline = api['get_pipeline'](
+  File "/models/digital_human/SoulX-FlashHead-code/flash_head/inference.py", line 19, in get_pipeline
+    pipeline = FlashHeadPipeline(
+  File "/models/digital_human/SoulX-FlashHead-code/flash_head/src/pipeline/flash_head_pipeline.py", line 89, in __init__
+    self.vae = LtxVAE(
+  File "/models/digital_human/SoulX-FlashHead-code/flash_head/ltx_video/ltx_vae.py", line 13, in __init__
+    self.model = self.model.eval().requires_grad_(False).to(device).to(dtype)
+  File "/usr/local/lib/python3.10/dist-packages/diffusers/models/modeling_utils.py", line 1528, in to
+    return super().to(*args, **kwargs)
+  File "/usr/local/lib/python3.10/dist-packages/torch/nn/modules/module.py", line 1355, in to
+    return self._apply(convert)
+  File "/usr/local/lib/python3.10/dist-packages/torch/nn/modules/module.py", line 915, in _apply
+    module._apply(fn)
+  File "/usr/local/lib/python3.10/dist-packages/torch/nn/modules/module.py", line 915, in _apply
+    module._apply(fn)
+  File "/usr/local/lib/python3.10/dist-packages/torch/nn/modules/module.py", line 915, in _apply
+    module._apply(fn)
+  File "/usr/local/lib/python3.10/dist-packages/torch/nn/modules/module.py", line 942, in _apply
+    param_applied = fn(param)
+  File "/usr/local/lib/python3.10/dist-packages/torch/nn/modules/module.py", line 1341, in convert
+    return t.to(
+RuntimeError: CUDA error: out of memory
+CUDA kernel errors might be asynchronously reported at some other API call, so the stacktrace below might be incorrect.
+For debugging consider passing CUDA_LAUNCH_BLOCKING=1
+Compile with `TORCH_USE_CUDA_DSA` to enable device-side assertions.
+

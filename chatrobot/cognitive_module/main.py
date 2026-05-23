@@ -2587,9 +2587,18 @@ class ChatState(TypedDict):
     sensor_risk_context: Dict[str, Any]
     risk_level: str
     memory_retrieved: Dict[str, Any]  # E memory_retriever 输出
+    need_memory: bool
+    memory_query: str
+    memory_rounds: int
     memory_cleanup: Dict[str, Any]
     tool_router_decision: Dict[str, Any]
     need_external_search: bool
+    need_tool: bool
+    tool_type: str
+    tool_name: str
+    tool_query: str
+    tool_results: Dict[str, Any]
+    tool_rounds: int
     tool_needed: str
     external_search_failed: bool
     mcp_context: str  # N MCP内容服务
@@ -2602,6 +2611,10 @@ class ChatState(TypedDict):
     notification_result: Dict[str, Any]
     high_risk_notification: Dict[str, Any]
     search_context: str
+    risk_reason: str
+    response_plan: str
+    react_trace: List[Dict[str, Any]]
+    errors: List[Dict[str, Any]]
     high_risk_intervention: bool  # M 高风险干预
     response_draft: str  # O 回复生成草稿
     response: str
@@ -3365,6 +3378,23 @@ def build_search_decision(
 def should_search(text: str) -> bool:
     """兼容旧调用方的简化判断；真实决策请使用 build_search_decision。"""
     return bool(build_search_decision('chat', {}, text, text).get('need_external_search'))
+
+
+def _local_react_content_answer(query: str) -> str:
+    text = query or ''
+    if '防诈骗' in text or '反诈' in text:
+        return (
+            '给老人听的防诈骗小故事：王大爷接到电话，说医保卡异常，要他马上转钱。'
+            '他想起社区提醒，先挂电话，再打官方电话核实，结果发现是骗局。'
+            '以后遇到要验证码、要转账、说家人出事的电话，先停一停，问问家人或社区。'
+        )
+    if '笑话' in text:
+        return '讲个轻松的：老张说自己记性好，出门买菜忘了买菜，倒是把邻居的笑声带回来了。'
+    if '音乐' in text:
+        return '可以听些节奏慢的老歌、轻柔民乐，声音开小一点，适合放松。'
+    if '健康科普' in text:
+        return '健康科普建议要温和：规律作息、按医嘱用药、身体不舒服及时告诉家人；胸闷气短要尽快就医。'
+    return '我给你摆一个温和的小故事，语速慢点，听起轻松：从前老街坊互相照应，一碗热汤、一句问候，就把日子过得暖和了。'
 
 
 WEATHER_CITY_COORDS: Dict[str, Tuple[float, float, str]] = {
@@ -5770,9 +5800,9 @@ class ChatGraph:
             {'wait_user': END, 'to_hub': 'memory_retriever'},
         )
 
-        workflow.add_edge('memory_retriever', 'tool_router')
-        workflow.add_edge('tool_router', 'units')
-        workflow.add_edge('units', 'action')
+        workflow.add_edge('memory_retriever', 'units')
+        workflow.add_edge('units', 'tool_router')
+        workflow.add_edge('tool_router', 'action')
         workflow.add_edge('action', 'mcp_content')
         workflow.add_edge('mcp_content', 'llm_decision_hub')
 
@@ -5958,10 +5988,42 @@ class ChatGraph:
         return state
 
     def _memory_retriever_node(self, state: ChatState) -> ChatState:
-        """E: 独立 memory_retriever 节点，供 llm决策中枢汇聚。"""
+        """E: memory_retriever as an optional ReACT capability.
+
+        The old graph always retrieved memory after slot completion. The final
+        ReACT flow keeps the node in the graph but makes it a no-op unless the
+        decision signals a personal/history dependent turn.
+        """
         session_id = state['session_id']
         query = state.get('normalized_text') or state.get('user_text', '')
         short_memory = self._session_memory.get(session_id, [])
+        high_risk_words = ['救命', '胸口剧痛', '胸口很痛', '胸口闷', '呼吸困难', '喘不过气', '喘不上气', '晕倒', '摔倒', '失去意识', '不想活了', '想自杀']
+        need_memory = bool(
+            state.get('need_memory')
+            or state.get('intent') == 'memory_query'
+            or _looks_like_self_memory_lookup(query)
+            or any(k in query for k in ('你还记得', '你记得', '我之前说过', '上次', '按之前', '之前那个', '我的药', '我的习惯', '我喜欢什么音乐'))
+        )
+        if any(k in query for k in high_risk_words):
+            need_memory = False
+        state['need_memory'] = need_memory
+        state['memory_query'] = query if need_memory else ''
+        trace = list(state.get('react_trace') or [])
+        trace.append({'step': 'memory_need_judge', 'need_memory': need_memory, 'memory_query': state['memory_query']})
+        state['react_trace'] = trace[-40:]
+        if not need_memory:
+            state['memory_retrieved'] = {
+                'long_term': [],
+                'short_term': [],
+                'memory_context': [],
+                'conflicts': [],
+                'summary': '本轮 ReACT 决策不需要记忆检索。',
+                'skipped': True,
+            }
+            state['memory_context'] = []
+            state['memory'] = []
+            logger.info('memory retrieve skipped by ReACT session=%s query=%s', session_id, str(query or '')[:200])
+            return state
         logger.info(
             'memory retrieve request session=%s backend=%s query=%s short_term=%s',
             session_id,
@@ -6026,21 +6088,64 @@ class ChatGraph:
             summary,
             json.dumps(memory_retrieved, ensure_ascii=False),
         )
+        state['memory_rounds'] = int(state.get('memory_rounds') or 0) + 1
+        trace = list(state.get('react_trace') or [])
+        trace.append({'step': 'memory_retriever', 'query': query, 'result_count': len(long_term), 'status': 'ok'})
+        trace.append({'step': 'memory_result_injection', 'status': 'ok'})
+        state['react_trace'] = trace[-40:]
         return state
 
     def _tool_router_node(self, state: ChatState) -> ChatState:
         """通用工具路由：在生成回复前统一判断是否需要外部搜索。"""
-        decision = build_search_decision(
-            state.get('intent', 'chat'),
-            state.get('slots', {}) if isinstance(state.get('slots'), dict) else {},
-            state.get('user_text', ''),
-            state.get('normalized_text', ''),
-            default_city=self._default_city,
+        text_for_risk = state.get('normalized_text') or state.get('user_text', '')
+        high_risk_words = ['救命', '胸口剧痛', '胸口很痛', '胸口闷', '呼吸困难', '喘不过气', '喘不上气', '晕倒', '摔倒', '失去意识', '不想活了', '想自杀']
+        sensor_risk = str((((state.get('sensor_risk_context') or {}).get('final_sensor_risk') or {}).get('risk_level')) or '').lower()
+        units_high = sensor_risk in {'high', 'critical', 'emergency'} or any(
+            str((item or {}).get('severity', '')).lower() in {'high', 'critical'} if isinstance(item, dict) else 'critical' in str(item).lower()
+            for item in (state.get('units_alerts') or [])
         )
+        if any(k in text_for_risk for k in high_risk_words) or units_high:
+            decision = {
+                'need_external_search': False,
+                'tool_needed': 'none',
+                'search_query': '',
+                'reason': 'high_risk_priority_skip_tools',
+                'append_time_context': False,
+                'max_results': TAVILY_MAX_RESULTS,
+                'intent': canonicalize_intent(state.get('intent', 'chat')),
+            }
+            state['high_risk_intervention'] = True
+            state['risk_level'] = 'high'
+        else:
+            decision = build_search_decision(
+                state.get('intent', 'chat'),
+                state.get('slots', {}) if isinstance(state.get('slots'), dict) else {},
+                state.get('user_text', ''),
+                state.get('normalized_text', ''),
+                default_city=self._default_city,
+            )
+            content_hints = ('防诈骗', '反诈', '故事', '龙门阵', '笑话', '健康科普', '音乐')
+            if not decision.get('need_external_search') and any(h in text_for_risk for h in content_hints):
+                decision.update(
+                    {
+                        'need_external_search': True,
+                        'tool_needed': 'mcp_content',
+                        'search_query': text_for_risk,
+                        'reason': 'react_mcp_content_request',
+                        'append_time_context': False,
+                    }
+                )
         state['tool_router_decision'] = decision
         state['need_external_search'] = bool(decision.get('need_external_search'))
+        state['need_tool'] = bool(decision.get('need_external_search'))
         state['tool_needed'] = str(decision.get('tool_needed') or 'none')
+        state['tool_type'] = 'tavily_search' if state['tool_needed'] == 'tavily_search' else ('mcp_content' if state['tool_needed'] in {'mcp_content', 'weather_lookup'} or state['tool_needed'].startswith('content.') else ('action_executor' if state['tool_needed'] == 'action_executor' else 'none'))
+        state['tool_name'] = state['tool_needed']
+        state['tool_query'] = str(decision.get('search_query') or '')
         state['external_search_failed'] = False
+        trace = list(state.get('react_trace') or [])
+        trace.append({'step': 'tool_router', 'tool_type': state.get('tool_type'), 'query': state.get('tool_query'), 'reason': decision.get('reason')})
+        state['react_trace'] = trace[-40:]
         route = list(state.get('route') or [])
         if 'tool_router' not in route:
             insert_at = route.index('memory_retriever') + 1 if 'memory_retriever' in route else len(route)
@@ -6136,7 +6241,15 @@ class ChatGraph:
             return state
 
         query = str(request.get('query') or '').strip()
-        if not MCP_CONTENT_SEARCH_ENABLED:
+        if request.get('tool_name') == 'mcp_content' and any(k in query for k in ('防诈骗', '反诈', '故事', '龙门阵', '笑话', '健康科普', '音乐')):
+            result = {
+                'ok': True,
+                'provider': 'local_mcp_content',
+                'query': query,
+                'answer': _local_react_content_answer(query),
+                'results': [{'title': '本地内容服务', 'url': '', 'content': _local_react_content_answer(query)}],
+            }
+        elif not MCP_CONTENT_SEARCH_ENABLED:
             result = {
                 'ok': False,
                 'provider': 'tavily',
@@ -6178,9 +6291,13 @@ class ChatGraph:
             'request': request,
         }
         state['mcp_result'] = structured
+        state['tool_results'] = structured
         state['mcp_context'] = context
         state['search_context'] = context
         state['external_search_failed'] = not structured['ok']
+        trace = list(state.get('react_trace') or [])
+        trace.append({'step': 'tool_result_injection', 'status': 'ok' if structured['ok'] else 'failed', 'tool_type': state.get('tool_type', '')})
+        state['react_trace'] = trace[-40:]
         logger.info(
             'mcp content tavily session=%s tool=%s query=%s ok=%s hits=%s error=%s',
             state.get('session_id'),
@@ -6399,20 +6516,24 @@ class ChatGraph:
 
         timing_parts: List[Dict[str, Any]] = []
 
-        t_par = time.perf_counter()
-        with concurrent.futures.ThreadPoolExecutor(max_workers=2) as pool:
-            fut_mem = pool.submit(
-                self._compose_memory_window,
-                session_id,
-                effective_user_text,
-                short_memory,
-                trace_phase='respond_parallel',
-            )
-            fut_pref = pool.submit(self._answer_from_memory_if_possible, session_id, user_text)
-            mem_win = fut_mem.result()
-            memory_answer = fut_pref.result()
-        timing_parts.extend(timing_chunk('respond.parallel_prefetch', t_par))
-        state['memory'] = mem_win
+        memory_answer = ''
+        if bool(state.get('need_memory')) or not (isinstance(state.get('memory_retrieved'), dict) and state.get('memory_retrieved', {}).get('skipped')):
+            t_par = time.perf_counter()
+            with concurrent.futures.ThreadPoolExecutor(max_workers=2) as pool:
+                fut_mem = pool.submit(
+                    self._compose_memory_window,
+                    session_id,
+                    effective_user_text,
+                    short_memory,
+                    trace_phase='respond_parallel',
+                )
+                fut_pref = pool.submit(self._answer_from_memory_if_possible, session_id, user_text)
+                mem_win = fut_mem.result()
+                memory_answer = fut_pref.result()
+            timing_parts.extend(timing_chunk('respond.parallel_prefetch', t_par))
+            state['memory'] = mem_win
+        else:
+            state['memory'] = []
 
         if memory_answer:
             state['search_context'] = ''
@@ -6495,12 +6616,27 @@ class ChatGraph:
             'response_draft': answer,
             'intent': state.get('intent', ''),
             'slots': state.get('slots', {}),
+            'normalized_text': state.get('normalized_text', ''),
+            'is_complete': not bool(state.get('missing_slots')),
+            'need_memory': bool(state.get('need_memory')),
+            'memory_query': state.get('memory_query', ''),
+            'need_tool': bool(state.get('need_tool') or state.get('need_external_search')),
+            'tool_hint': state.get('tool_needed', 'none'),
+            'risk_level': state.get('risk_level', 'low'),
+            'next_action': 'high_risk' if state.get('high_risk_intervention') or state.get('risk_level') == 'high' else 'respond',
+            'response_plan': '结合用户问题、情绪、UniTS、记忆结果和工具结果生成最终回复。',
             'tool_router_decision': info.get('tool_router_decision', {}),
             'search_attempted': search_attempted,
             'search_context_available': bool(search_context.strip()),
             'external_search_failed': bool(state.get('external_search_failed', False)),
             'search_preview_text': _search_preview_text(tavily_data, limit=2),
         }
+        trace = list(state.get('react_trace') or [])
+        trace.append({'step': 'llm_decision', 'need_memory': bool(state.get('need_memory')), 'need_tool': bool(state.get('need_tool') or state.get('need_external_search')), 'risk_level': state.get('risk_level', 'low')})
+        if search_context:
+            trace.append({'step': 'tool_result_injection', 'status': 'ok' if not state.get('external_search_failed') else 'failed'})
+        trace.append({'step': 'response_generator', 'status': 'ok'})
+        state['react_trace'] = trace[-40:]
         logger.info(
             'chat done session=%s emotion=%s search_attempted=%s tavily_hits=%s',
             session_id,
@@ -6819,16 +6955,26 @@ class ChatGraph:
             'units_model': {},
             'sensor_risk_context': {},
             'risk_level': 'low',
+            'risk_reason': '',
             'action_plan': {},
             'action_result': '',
             'notification_result': {},
             'high_risk_notification': {},
             'memory_retrieved': {},
+            'need_memory': False,
+            'memory_query': '',
+            'memory_rounds': 0,
             'memory_context': [],
             'memory_conflicts': [],
             'memory_cleanup': {},
             'tool_router_decision': {},
             'need_external_search': False,
+            'need_tool': False,
+            'tool_type': 'none',
+            'tool_name': '',
+            'tool_query': '',
+            'tool_results': {},
+            'tool_rounds': 0,
             'tool_needed': 'none',
             'external_search_failed': False,
             'mcp_context': '',
@@ -6841,6 +6987,9 @@ class ChatGraph:
             'memory': [],
             'search_context': '',
             'response': '',
+            'response_plan': '',
+            'react_trace': [],
+            'errors': [],
             'digital_human': {},
             'digital_human_video_url': '',
             'tts_text': '',
@@ -6889,6 +7038,13 @@ class ChatGraph:
             'mcp_context': state.get('mcp_context', ''),
             'tool_router_decision': state.get('tool_router_decision', {}),
             'need_external_search': state.get('need_external_search', False),
+            'need_tool': state.get('need_tool', False),
+            'tool_type': state.get('tool_type', 'none'),
+            'tool_name': state.get('tool_name', ''),
+            'tool_query': state.get('tool_query', ''),
+            'tool_used': bool(state.get('need_tool') or state.get('mcp_result')),
+            'tool_result_summary': str((state.get('mcp_result') or {}).get('preview_text') or (state.get('mcp_result') or {}).get('answer') or ''),
+            'search_used': state.get('tool_type') == 'tavily_search' or state.get('tool_needed') == 'tavily_search',
             'tool_needed': state.get('tool_needed', 'none'),
             'external_search_failed': state.get('external_search_failed', False),
             'mcp_request': state.get('mcp_request', {}),
@@ -6897,6 +7053,12 @@ class ChatGraph:
             'mcp_tool_name': state.get('mcp_tool_name', ''),
             'search_preview_text': str(((state.get('decision_result') or {}).get('search_preview_text') or '')),
             'memory_retrieved': state.get('memory_retrieved', {}),
+            'memory_used': bool(state.get('need_memory')) and not bool((state.get('memory_retrieved') or {}).get('skipped')),
+            'memory_query': state.get('memory_query', ''),
+            'memory_result_summary': str((state.get('memory_retrieved') or {}).get('summary') or ''),
+            'react_trace': state.get('react_trace', []),
+            'high_risk_triggered': bool(state.get('high_risk_intervention') or state.get('risk_level') == 'high'),
+            'errors': state.get('errors', []),
             'memory_context': state.get('memory_context', []),
             'memory_conflicts': state.get('memory_conflicts', []),
             'memory_cleanup': state.get('memory_cleanup', {}),
@@ -7465,9 +7627,22 @@ class ChatGraph:
             'mcp_tool_name': result.get('mcp_tool_name', ''),
             'tool_router_decision': result.get('tool_router_decision', {}),
             'need_external_search': result.get('need_external_search', False),
+            'need_tool': result.get('need_tool', False),
+            'tool_type': result.get('tool_type', 'none'),
+            'tool_name': result.get('tool_name', ''),
+            'tool_query': result.get('tool_query', ''),
+            'tool_used': bool(result.get('need_tool') or result.get('mcp_result')),
+            'tool_result_summary': str((result.get('mcp_result') or {}).get('preview_text') or (result.get('mcp_result') or {}).get('answer') or ''),
+            'search_used': result.get('tool_type') == 'tavily_search' or result.get('tool_needed') == 'tavily_search',
             'tool_needed': result.get('tool_needed', 'none'),
             'external_search_failed': result.get('external_search_failed', False),
             'memory_retrieved': result.get('memory_retrieved', {}),
+            'memory_used': bool(result.get('need_memory')) and not bool((result.get('memory_retrieved') or {}).get('skipped')),
+            'memory_query': result.get('memory_query', ''),
+            'memory_result_summary': str((result.get('memory_retrieved') or {}).get('summary') or ''),
+            'react_trace': result.get('react_trace', []),
+            'high_risk_triggered': bool(result.get('high_risk_intervention') or result.get('risk_level') == 'high'),
+            'errors': result.get('errors', []),
             'memory_cleanup': result.get('memory_cleanup', {}),
             'memory_cleanup_status': result.get('memory_cleanup', {}),
             'pending_clarification': result.get('pending_clarification', {}),

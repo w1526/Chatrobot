@@ -1914,7 +1914,6 @@ Action result (L): 已通过内容服务完成信息类查询。
 [Tavily REQUEST] {"url": "https://api.tavily.com/search", "query": "询问今年斯诺克世锦赛冠军的信息 最新 结果 数据", "search_depth": "basic", "max_results": 3, "include_answer": true, "api_key": "***REDACTED***"}
 [Tavily ERROR] HTTPSConnectionPool(host='api.tavily.com', port=443): Max retries exceeded with url: /search (Caused by SSLError(SSLEOFError(8, '[SSL: UNEXPECTED_EOF_WHILE_READING] EOF occurred in violation of protocol (_ssl.c:1017)')))
 
-========================================================================
 本地 2026-05-19 14:37:16 (Asia/Shanghai)，UTC 2026-05-19 06:37:16 | utc_iso=2026-05-19T06:37:16.368571+00:00
 [session] wangca
 [user] 你知道今年夺得斯诺克世锦赛冠军的人是谁吗
@@ -1930,3 +1929,20 @@ Action result (L): 已通过内容服务完成信息类查询。
 [Tavily result 3] title=中国首位、亚洲首位！赵心童夺得斯诺克世锦赛冠军_民声频道_央视网(cctv.com)
   url=https://people.cctv.com/2025/05/06/ARTIq8YNq6XFT5C5UzquqKdL250506.shtml
   content=# 中国首位、亚洲首位！赵心童夺得斯诺克世锦赛冠军. 来源：央视新闻 | 2025年05月06日 06:38. ###### 原标题：. 北京时间5月6日，斯诺克世锦赛决赛第四阶段比赛结束，中国选手赵心童总比分18比12战胜马克·威廉姆斯**夺得冠军**，**成为中国首位，也是亚洲首位斯诺克世锦赛冠军，创造了斯诺克运动的历史。**. 赵心童以17比8的比分领先威廉姆斯，拿到赛点结束第三阶段。第四阶段伊始，威廉姆斯找回状态，先后打出单杆101分、96分、73分，连下四城将比分追至12比17。局休之后，赵心童打出单杆87分，最终以18比12的比分获得比赛胜利，创造历史。. 整场决赛，赵心童打出两杆破百（100、104）和十一杆50+（77、57、83、71、56、96、71、58、52、67、87）。. 2025斯诺克世锦赛决赛采用35局18胜赛制，分四个阶段（8/9/8/10）进行。. 5月4日，在决赛第一阶段中，赵心童状态神勇，7比1领先马克·威廉姆斯。. 斯诺克世锦赛半决赛采取33局17胜制，赵心童17比7击败奥沙利文，生涯**首次晋级世锦赛决赛**，也是继丁俊晖后，**第二位打进世锦赛决赛的中国选手。**. 4月30日，在1/4决赛中，中国选手赵心童13比5战胜英国选手韦克林，**晋级世锦赛四强。**. 4月27日，在与雷佩凡进行的“中国德比”中，赵心童13比10胜出，**成功跻身八强。**.
+
+========================================================================
+本地 2026-05-23 14:59:13 (Asia/Shanghai)，UTC 2026-05-23 06:59:13 | utc_iso=2026-05-23T06:59:13.551854+00:00
+[session] wangca
+[user] 2024年无畏契约冠军赛的冠军是哪支战队，决赛比分是多少
+[Tavily REQUEST] {"url": "https://api.tavily.com/search", "query": "2024年无畏契约冠军赛的冠军是哪支战队，决赛比分是多少 最新 结果 数据", "search_depth": "basic", "max_results": 3, "include_answer": true, "api_key": "***REDACTED***"}
+[Tavily RESPONSE] status=200 elapsed_ms=2835
+[Tavily answer] EDG from China won the 2024 Valorant Champions Tour with a 3-2 victory over TH from EMEA in the final. This was EDG's first global championship title.
+[Tavily result 1] title=2024 无畏契约全球冠军赛总决赛EDG 3:2 TH 夺得世界冠军 - 知乎
+  url=https://www.zhihu.com/question/665276323
+  content=在本次的比赛中，EDG作为赛区一号种子以3比2战胜EMEA（欧洲、中东及非洲等）赛区三号种子战队TH，夺得第四届无畏契约全球冠军赛总冠军。
+[Tavily result 2] title=中国战队EDG夺得2024无畏契约全球冠军赛总冠军 - 译连社
+  url=http://eupwire.com/guonei/236.html
+  content=为期近一个月的2024无畏契约全球冠军赛25日在韩国仁川迎来巅峰对决，来自中国大陆赛区的队伍EDG在总决赛中3:2力克来自欧洲、中东和非洲赛区的队伍TH，
+[Tavily result 3] title=EDG 夺得 2024 无畏契约全球冠军赛总冠军
+  url=https://www.ign.com.cn/valorant/50723/news/edg-duo-de-2024-wu-wei-qi-yue-quan-qiu-guan-jun-sai-zong-guan-jun
+  content=### CN 赛区闪耀世界赛. 相关文章:手游《无畏契约：源能行动》开发者介绍视频 | TapTap游戏发布会. 北京时间 8 月 25 日，为期近一个月的 2024 无畏契约全球冠军赛在 INSPIRE Arena 正式落下帷幕，来自 VCT CN 联赛的队伍 EDG 与 EMEA 联赛队伍 TH 向今年无畏契约最高荣誉展开最终的争夺。EDG 最终以 3-2 击败对手，成功捧起总冠军奖杯。这不仅是 EDG 首次夺得无畏契约全球赛事冠军荣誉，同时，也创造了 CN 赛区在国际赛事上的最佳战绩。. 作为 CN 赛区的一号种子，EDG 在本届全球冠军赛，不断进化并且实现着突破。晋级八强后，EDG 不断刷新着队伍及 VCT CN 联赛赛区的历史最好成绩。一路过关斩将，先后击败 TE、SEN 以及 LEV，以淘汰赛全胜的战绩晋级 2024 无畏契约全球冠军赛总决赛。. 作为在今年上海大师赛拿到亚军的队伍，TH 展现出了韧性与强劲的实力，在淘汰赛次轮不敌美洲一号种子 LEV 后，TH 落入败者组。但在随后的比赛中，TH 先后击败 SEN，并且在 24 日进行的败者组决赛中，以 3-1 成功「复仇」LEV，拿到总决赛门票。. 8 月 25 日，EDG 在总决赛中与 TH 展开了强强对话。在图一的隐世修所，EDG 率先赢下手枪局连下两分，而 TH 随后强势反击下的猛烈攻势让 EDG 上半场仅拿三分，下半场虽然 EDG 迅速调整状态连续追分，但仍不敌 TH 遗憾落败。. 在图三莲花古城，EDG 延续了火热的手感和状态，CHICHOO（万顺治）拿下 ACE 后，双方比分交替上升 6-6 结束上半场。下半场开始两队比分十分焦灼，在多次平分之后，EDG 凭借 S1Mon（谢孟勋）残局的「三杀」操作及全队选手的默契配合，三连胜赢下图三比赛胜利大比分 2-1 取得赛点。. 在图四源工重镇，TH 开局率先发起进攻取得手枪局胜利，随后两队打的有来有回以 6-6 结束上半场，下半场开场后 TH 一路高歌猛快速取得较大领先，虽然 EDG 展开了顽强的反扑一度追平比分，但最终 TH 没有给 EDG 翻盘的机会，拿下比赛大比分来到 2-2。. 来到图五幽邃地窟决胜局，EDG 开局快速稳住局势一直处于领先，以 8-4 领先结束上半场。下半场开启，nobody（王森旭）站了出来快速拉开比分，虽然 TH 展开了一波顽强的抵抗，但伴随着 ZmjjKK 的「四杀」，EDG 没有再给对手任何的机会，最终，以 3-2 成功击败 TH，捧起此次 2024 无畏契约全球冠军赛的冠军奖杯。凭借出色的表现，ZmjjKK 获得 2024 无畏契约全球冠军赛总决赛 MVP！. 2024 年，对于无畏契约冠军巡回赛而言，是令人难以置信的一年。 VCT CN 联赛正式启航，CN 赛区的队伍、粉丝为无畏契约赛事注入了新的花火与能
