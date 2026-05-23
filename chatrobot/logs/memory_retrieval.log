@@ -2155,7 +2155,6 @@ merged_window_count=4  # 长期+短期合并后供决策的窗口
   [w3] 用户: 今天上海天气怎么样？
   [w4] 助手: 上海今天天气阴，气温约21.8到28.0℃，雨很大，出门记得带伞哦。
 
-========================================================================
 本地 2026-05-19 15:32:01 (Asia/Shanghai)，UTC 2026-05-19 07:32:01 | utc_iso=2026-05-19T07:32:01.802017+00:00
 session_id=wangca
 phase=respond_parallel
@@ -2167,3 +2166,382 @@ merged_window_count=4  # 长期+短期合并后供决策的窗口
   [w2] 助手: 上海今天天气阴，温度大约21.8到28.0℃，雨很大，出门记得带伞哦。
   [w3] 用户: 今天上海天气怎么样？
   [w4] 助手: 上海今天天气阴，气温约21.8到28.0℃，雨很大，出门记得带伞哦。
+
+本地 2026-05-20 16:27:23 (Asia/Shanghai)，UTC 2026-05-20 08:27:23 | utc_iso=2026-05-20T08:27:23.816846+00:00
+session_id=wangca
+phase=memory_retriever
+query=查询上海天气
+hits_count=0
+  (无命中)
+merged_window_count=0  # 长期+短期合并后供决策的窗口
+
+本地 2026-05-20 16:27:23 (Asia/Shanghai)，UTC 2026-05-20 08:27:23 | utc_iso=2026-05-20T08:27:23.873403+00:00
+session_id=wangca
+phase=respond_parallel
+query=你好，今天上海天气怎么样？
+hits_count=0
+  (无命中)
+merged_window_count=0  # 长期+短期合并后供决策的窗口
+
+本地 2026-05-20 16:30:26 (Asia/Shanghai)，UTC 2026-05-20 08:30:26 | utc_iso=2026-05-20T08:30:26.750949+00:00
+session_id=wangca
+phase=memory_retriever
+query=今天在上海有什么C S的比赛吗？
+hits_count=0
+  (无命中)
+merged_window_count=2  # 长期+短期合并后供决策的窗口
+  [w1] 用户: 你好，今天上海天气怎么样？
+  [w2] 助手: 今天上海有阵雨，气温大约22.5到29.0℃，出门记得带伞哦。
+
+本地 2026-05-20 16:30:26 (Asia/Shanghai)，UTC 2026-05-20 08:30:26 | utc_iso=2026-05-20T08:30:26.777343+00:00
+session_id=wangca
+phase=respond_parallel
+query=今天在上海有什么C S的比赛吗？
+hits_count=0
+  (无命中)
+merged_window_count=2  # 长期+短期合并后供决策的窗口
+  [w1] 用户: 你好，今天上海天气怎么样？
+  [w2] 助手: 今天上海有阵雨，气温大约22.5到29.0℃，出门记得带伞哦。
+
+本地 2026-05-20 16:30:38 (Asia/Shanghai)，UTC 2026-05-20 08:30:38 | utc_iso=2026-05-20T08:30:38.977105+00:00
+session_id=wangca
+phase=memory_retriever
+query=今天在上海有什么CS的比赛吗
+hits_count=0
+  (无命中)
+merged_window_count=2  # 长期+短期合并后供决策的窗口
+  [w1] 用户: 你好，今天上海天气怎么样？
+  [w2] 助手: 今天上海有阵雨，气温大约22.5到29.0℃，出门记得带伞哦。
+
+本地 2026-05-20 16:30:39 (Asia/Shanghai)，UTC 2026-05-20 08:30:39 | utc_iso=2026-05-20T08:30:39.001595+00:00
+session_id=wangca
+phase=respond_parallel
+query=今天在上海有什么CS的比赛吗？
+hits_count=0
+  (无命中)
+merged_window_count=2  # 长期+短期合并后供决策的窗口
+  [w1] 用户: 你好，今天上海天气怎么样？
+  [w2] 助手: 今天上海有阵雨，气温大约22.5到29.0℃，出门记得带伞哦。
+
+本地 2026-05-20 17:23:22 (Asia/Shanghai)，UTC 2026-05-20 09:23:22 | utc_iso=2026-05-20T09:23:22.936591+00:00
+session_id=wangca
+phase=memory_retriever
+query=查询上海今天的天气
+hits_count=0
+  (无命中)
+merged_window_count=0  # 长期+短期合并后供决策的窗口
+
+本地 2026-05-20 17:23:22 (Asia/Shanghai)，UTC 2026-05-20 09:23:22 | utc_iso=2026-05-20T09:23:22.969854+00:00
+session_id=wangca
+phase=respond_parallel
+query=今天上海天气怎么样？
+hits_count=0
+  (无命中)
+merged_window_count=0  # 长期+短期合并后供决策的窗口
+
+本地 2026-05-21 14:47:15 (Asia/Shanghai)，UTC 2026-05-21 06:47:15 | utc_iso=2026-05-21T06:47:15.712201+00:00
+session_id=wangca
+phase=memory_retriever
+query=查询上海天气
+hits_count=0
+  (无命中)
+merged_window_count=2  # 长期+短期合并后供决策的窗口
+  [w1] 用户: 今天上海天气怎么样？
+  [w2] 助手: 上海今天有毛毛雨，气温大约22.5到29.0℃，全天降雨概率很高，出门记得带伞哦。
+
+本地 2026-05-21 14:47:17 (Asia/Shanghai)，UTC 2026-05-21 06:47:17 | utc_iso=2026-05-21T06:47:17.381723+00:00
+session_id=wangca
+phase=respond_parallel
+query=你好，今天上海天气怎么样
+hits_count=0
+  (无命中)
+merged_window_count=2  # 长期+短期合并后供决策的窗口
+  [w1] 用户: 今天上海天气怎么样？
+  [w2] 助手: 上海今天有毛毛雨，气温大约22.5到29.0℃，全天降雨概率很高，出门记得带伞哦。
+
+本地 2026-05-21 15:15:35 (Asia/Shanghai)，UTC 2026-05-21 07:15:35 | utc_iso=2026-05-21T07:15:35.571243+00:00
+session_id=wangca
+phase=memory_retriever
+query=查询上海天气
+hits_count=0
+  (无命中)
+merged_window_count=0  # 长期+短期合并后供决策的窗口
+
+本地 2026-05-21 15:15:35 (Asia/Shanghai)，UTC 2026-05-21 07:15:35 | utc_iso=2026-05-21T07:15:35.622805+00:00
+session_id=wangca
+phase=respond_parallel
+query=你好，今天上海天气如何
+hits_count=0
+  (无命中)
+merged_window_count=0  # 长期+短期合并后供决策的窗口
+
+本地 2026-05-21 15:26:15 (Asia/Shanghai)，UTC 2026-05-21 07:26:15 | utc_iso=2026-05-21T07:26:15.853209+00:00
+session_id=wangca
+phase=memory_retriever
+query=查询上海今天的天气
+hits_count=0
+  (无命中)
+merged_window_count=2  # 长期+短期合并后供决策的窗口
+  [w1] 用户: 你好，今天上海天气如何
+  [w2] 助手: 今天上海天气阴，气温大约在18.5到26.9℃之间，降雨概率较高，请带伞出门哦。
+
+本地 2026-05-21 15:26:17 (Asia/Shanghai)，UTC 2026-05-21 07:26:17 | utc_iso=2026-05-21T07:26:17.782262+00:00
+session_id=wangca
+phase=respond_parallel
+query=今天上海天气怎么样
+hits_count=0
+  (无命中)
+merged_window_count=2  # 长期+短期合并后供决策的窗口
+  [w1] 用户: 你好，今天上海天气如何
+  [w2] 助手: 今天上海天气阴，气温大约在18.5到26.9℃之间，降雨概率较高，请带伞出门哦。
+
+本地 2026-05-21 22:14:51 (Asia/Shanghai)，UTC 2026-05-21 14:14:51 | utc_iso=2026-05-21T14:14:51.074835+00:00
+session_id=wangca
+phase=memory_retriever
+query=查询上海天气
+hits_count=0
+  (无命中)
+merged_window_count=4  # 长期+短期合并后供决策的窗口
+  [w1] 用户: 你好，今天上海天气如何
+  [w2] 助手: 今天上海天气阴，气温大约在18.5到26.9℃之间，降雨概率较高，请带伞出门哦。
+  [w3] 用户: 今天上海天气怎么样
+  [w4] 助手: 今天上海天气阴，气温大约在18.6到26.5℃之间，降雨概率较高，请记得带伞哦。
+
+本地 2026-05-21 22:14:52 (Asia/Shanghai)，UTC 2026-05-21 14:14:52 | utc_iso=2026-05-21T14:14:52.303282+00:00
+session_id=wangca
+phase=respond_parallel
+query=你好，今天上海天气如何
+hits_count=0
+  (无命中)
+merged_window_count=4  # 长期+短期合并后供决策的窗口
+  [w1] 用户: 你好，今天上海天气如何
+  [w2] 助手: 今天上海天气阴，气温大约在18.5到26.9℃之间，降雨概率较高，请带伞出门哦。
+  [w3] 用户: 今天上海天气怎么样
+  [w4] 助手: 今天上海天气阴，气温大约在18.6到26.5℃之间，降雨概率较高，请记得带伞哦。
+
+本地 2026-05-21 22:21:47 (Asia/Shanghai)，UTC 2026-05-21 14:21:47 | utc_iso=2026-05-21T14:21:47.289787+00:00
+session_id=wangca
+phase=memory_retriever
+query=查询上海今天的天气
+hits_count=0
+  (无命中)
+merged_window_count=0  # 长期+短期合并后供决策的窗口
+
+本地 2026-05-21 22:21:47 (Asia/Shanghai)，UTC 2026-05-21 14:21:47 | utc_iso=2026-05-21T14:21:47.319299+00:00
+session_id=wangca
+phase=respond_parallel
+query=今天上海天气如何
+hits_count=0
+  (无命中)
+merged_window_count=0  # 长期+短期合并后供决策的窗口
+
+本地 2026-05-22 22:37:52 (Asia/Shanghai)，UTC 2026-05-22 14:37:52 | utc_iso=2026-05-22T14:37:52.981911+00:00
+session_id=wangca
+phase=memory_retriever
+query=查询上海天气
+hits_count=0
+  (无命中)
+merged_window_count=0  # 长期+短期合并后供决策的窗口
+
+本地 2026-05-22 22:37:54 (Asia/Shanghai)，UTC 2026-05-22 14:37:54 | utc_iso=2026-05-22T14:37:54.215204+00:00
+session_id=wangca
+phase=respond_parallel
+query=今天上海天气怎么样？
+hits_count=0
+  (无命中)
+merged_window_count=0  # 长期+短期合并后供决策的窗口
+
+本地 2026-05-22 23:05:11 (Asia/Shanghai)，UTC 2026-05-22 15:05:11 | utc_iso=2026-05-22T15:05:11.983835+00:00
+session_id=wangca
+phase=memory_retriever
+query=查询上海天气
+hits_count=0
+  (无命中)
+merged_window_count=2  # 长期+短期合并后供决策的窗口
+  [w1] 用户: 今天上海天气怎么样？
+  [w2] 助手: 上海今天天气阴，气温大约16.9到26.9℃，降雨概率不高，出门记得带把伞哦。
+
+本地 2026-05-22 23:05:12 (Asia/Shanghai)，UTC 2026-05-22 15:05:12 | utc_iso=2026-05-22T15:05:12.025423+00:00
+session_id=wangca
+phase=respond_parallel
+query=你好，今天上海天气如何
+hits_count=0
+  (无命中)
+merged_window_count=2  # 长期+短期合并后供决策的窗口
+  [w1] 用户: 今天上海天气怎么样？
+  [w2] 助手: 上海今天天气阴，气温大约16.9到26.9℃，降雨概率不高，出门记得带把伞哦。
+
+本地 2026-05-22 23:05:30 (Asia/Shanghai)，UTC 2026-05-22 15:05:30 | utc_iso=2026-05-22T15:05:30.100257+00:00
+session_id=wangca
+phase=memory_retriever
+query=查询上海天气
+hits_count=0
+  (无命中)
+merged_window_count=4  # 长期+短期合并后供决策的窗口
+  [w1] 用户: 今天上海天气怎么样？
+  [w2] 助手: 上海今天天气阴，气温大约16.9到26.9℃，降雨概率不高，出门记得带把伞哦。
+  [w3] 用户: 你好，今天上海天气如何
+  [w4] 助手: 上海今天天气阴，气温大约16.9到26.9℃，降雨概率不高。出门记得带把伞哦。
+
+本地 2026-05-22 23:05:30 (Asia/Shanghai)，UTC 2026-05-22 15:05:30 | utc_iso=2026-05-22T15:05:30.124116+00:00
+session_id=wangca
+phase=respond_parallel
+query=今天上海天气如何
+hits_count=0
+  (无命中)
+merged_window_count=4  # 长期+短期合并后供决策的窗口
+  [w1] 用户: 今天上海天气怎么样？
+  [w2] 助手: 上海今天天气阴，气温大约16.9到26.9℃，降雨概率不高，出门记得带把伞哦。
+  [w3] 用户: 你好，今天上海天气如何
+  [w4] 助手: 上海今天天气阴，气温大约16.9到26.9℃，降雨概率不高。出门记得带把伞哦。
+
+本地 2026-05-22 23:31:30 (Asia/Shanghai)，UTC 2026-05-22 15:31:30 | utc_iso=2026-05-22T15:31:30.519989+00:00
+session_id=wangca
+phase=memory_retriever
+query=查询上海天气
+hits_count=0
+  (无命中)
+merged_window_count=0  # 长期+短期合并后供决策的窗口
+
+本地 2026-05-22 23:31:30 (Asia/Shanghai)，UTC 2026-05-22 15:31:30 | utc_iso=2026-05-22T15:31:30.541204+00:00
+session_id=wangca
+phase=respond_parallel
+query=你好，今天上海天气如何
+hits_count=0
+  (无命中)
+merged_window_count=0  # 长期+短期合并后供决策的窗口
+
+本地 2026-05-22 23:36:04 (Asia/Shanghai)，UTC 2026-05-22 15:36:04 | utc_iso=2026-05-22T15:36:04.350252+00:00
+session_id=wangca
+phase=memory_retriever
+query=请用一句话说你好，这是数字人测试。
+hits_count=0
+  (无命中)
+merged_window_count=0  # 长期+短期合并后供决策的窗口
+
+本地 2026-05-22 23:36:04 (Asia/Shanghai)，UTC 2026-05-22 15:36:04 | utc_iso=2026-05-22T15:36:04.378647+00:00
+session_id=wangca
+phase=respond_parallel
+query=请用一句话说你好，这是数字人测试。
+hits_count=0
+  (无命中)
+merged_window_count=0  # 长期+短期合并后供决策的窗口
+
+本地 2026-05-22 23:39:23 (Asia/Shanghai)，UTC 2026-05-22 15:39:23 | utc_iso=2026-05-22T15:39:23.633152+00:00
+session_id=wangca
+phase=memory_retriever
+query=ping
+hits_count=0
+  (无命中)
+merged_window_count=0  # 长期+短期合并后供决策的窗口
+
+本地 2026-05-22 23:39:23 (Asia/Shanghai)，UTC 2026-05-22 15:39:23 | utc_iso=2026-05-22T15:39:23.652241+00:00
+session_id=wangca
+phase=respond_parallel
+query=ping
+hits_count=0
+  (无命中)
+merged_window_count=0  # 长期+短期合并后供决策的窗口
+
+本地 2026-05-22 23:39:23 (Asia/Shanghai)，UTC 2026-05-22 15:39:23 | utc_iso=2026-05-22T15:39:23.731873+00:00
+session_id=wangca
+phase=memory_retriever
+query=ping
+hits_count=0
+  (无命中)
+merged_window_count=0  # 长期+短期合并后供决策的窗口
+
+本地 2026-05-22 23:39:23 (Asia/Shanghai)，UTC 2026-05-22 15:39:23 | utc_iso=2026-05-22T15:39:23.750029+00:00
+session_id=wangca
+phase=respond_parallel
+query=ping
+hits_count=0
+  (无命中)
+merged_window_count=0  # 长期+短期合并后供决策的窗口
+
+本地 2026-05-22 23:39:57 (Asia/Shanghai)，UTC 2026-05-22 15:39:57 | utc_iso=2026-05-22T15:39:57.102807+00:00
+session_id=wangca
+phase=memory_retriever
+query=测试通过
+hits_count=1
+  [1] 用户最近有熬夜和睡眠不足的情况
+merged_window_count=4  # 长期+短期合并后供决策的窗口
+  [w1] 用户: ping
+  [w2] 助手: 婆婆爷爷，您好呀！有啥子事儿吗？一切都还好吧？
+  [w3] 用户: ping
+  [w4] 助手: 张嬢嬢，您还好伐？有啥子事情可以告诉我哦。传感器暂时没得数据，身体情况看不出来，要是感觉不舒服，记得告诉医生哈。
+
+本地 2026-05-22 23:39:57 (Asia/Shanghai)，UTC 2026-05-22 15:39:57 | utc_iso=2026-05-22T15:39:57.123941+00:00
+session_id=wangca
+phase=respond_parallel
+query=请只说：测试通过。
+hits_count=0
+  (无命中)
+merged_window_count=4  # 长期+短期合并后供决策的窗口
+  [w1] 用户: ping
+  [w2] 助手: 婆婆爷爷，您好呀！有啥子事儿吗？一切都还好吧？
+  [w3] 用户: ping
+  [w4] 助手: 张嬢嬢，您还好伐？有啥子事情可以告诉我哦。传感器暂时没得数据，身体情况看不出来，要是感觉不舒服，记得告诉医生哈。
+
+本地 2026-05-22 23:44:46 (Asia/Shanghai)，UTC 2026-05-22 15:44:46 | utc_iso=2026-05-22T15:44:46.347220+00:00
+session_id=wangca
+phase=memory_retriever
+query=请简短回复数字人最终测试
+hits_count=1
+  [1] 用户最近有熬夜和睡眠不足的情况
+merged_window_count=6  # 长期+短期合并后供决策的窗口
+  [w1] 用户: ping
+  [w2] 助手: 婆婆爷爷，您好呀！有啥子事儿吗？一切都还好吧？
+  [w3] 用户: ping
+  [w4] 助手: 张嬢嬢，您还好伐？有啥子事情可以告诉我哦。传感器暂时没得数据，身体情况看不出来，要是感觉不舒服，记得告诉医生哈。
+  [w5] 用户: 请只说：测试通过。
+  [w6] 助手: 测试通过。婆婆爷爷，您今天感觉咋样？睡得好不好？如果有哪里不舒服，记得要告诉医生哦。
+
+本地 2026-05-22 23:44:46 (Asia/Shanghai)，UTC 2026-05-22 15:44:46 | utc_iso=2026-05-22T15:44:46.372031+00:00
+session_id=wangca
+phase=respond_parallel
+query=请简短回复数字人最终测试。
+hits_count=0
+  (无命中)
+merged_window_count=4  # 长期+短期合并后供决策的窗口
+  [w1] 用户: ping
+  [w2] 助手: 张嬢嬢，您还好伐？有啥子事情可以告诉我哦。传感器暂时没得数据，身体情况看不出来，要是感觉不舒服，记得告诉医生哈。
+  [w3] 用户: 请只说：测试通过。
+  [w4] 助手: 测试通过。婆婆爷爷，您今天感觉咋样？睡得好不好？如果有哪里不舒服，记得要告诉医生哦。
+
+本地 2026-05-22 23:49:07 (Asia/Shanghai)，UTC 2026-05-22 15:49:07 | utc_iso=2026-05-22T15:49:07.935875+00:00
+session_id=wangca
+phase=memory_retriever
+query=查询上海天气
+hits_count=0
+  (无命中)
+merged_window_count=0  # 长期+短期合并后供决策的窗口
+
+本地 2026-05-22 23:49:07 (Asia/Shanghai)，UTC 2026-05-22 15:49:07 | utc_iso=2026-05-22T15:49:07.961878+00:00
+session_id=wangca
+phase=respond_parallel
+query=你好，今天上海天气如何
+hits_count=0
+  (无命中)
+merged_window_count=0  # 长期+短期合并后供决策的窗口
+
+本地 2026-05-23 12:18:42 (Asia/Shanghai)，UTC 2026-05-23 04:18:42 | utc_iso=2026-05-23T04:18:42.805358+00:00
+session_id=wangca
+phase=memory_retriever
+query=查询上海天气
+hits_count=0
+  (无命中)
+merged_window_count=2  # 长期+短期合并后供决策的窗口
+  [w1] 用户: 你好，今天上海天气如何
+  [w2] 助手: 今天上海天气阴，气温大约在16.9到26.9℃之间，降雨概率不高，出门记得带把伞哦。
+
+========================================================================
+本地 2026-05-23 12:18:44 (Asia/Shanghai)，UTC 2026-05-23 04:18:44 | utc_iso=2026-05-23T04:18:44.030540+00:00
+session_id=wangca
+phase=respond_parallel
+query=今天上海天气怎么样？
+hits_count=0
+  (无命中)
+merged_window_count=2  # 长期+短期合并后供决策的窗口
+  [w1] 用户: 你好，今天上海天气如何
+  [w2] 助手: 今天上海天气阴，气温大约在16.9到26.9℃之间，降雨概率不高，出门记得带把伞哦。

@@ -1,0 +1,898 @@
+<!doctype html>
+<html lang="zh-CN">
+<head>
+  <meta charset="UTF-8" />
+  <meta name="viewport" content="width=device-width, initial-scale=1.0" />
+  <title>记忆库查看器</title>
+  <style>
+    :root {
+      --bg: #eef2f7;
+      --surface: #ffffff;
+      --surface-2: #f5f7fb;
+      --text: #172033;
+      --muted: #5f6a80;
+      --border: rgba(23, 32, 51, 0.12);
+      --primary: #2563eb;
+      --primary-2: #1d4ed8;
+      --good: #0f766e;
+      --warn: #b45309;
+      --danger: #b91c1c;
+      --shadow: 0 10px 30px rgba(23, 32, 51, 0.08);
+      --radius: 14px;
+      --radius-sm: 10px;
+      --font: system-ui, -apple-system, 'Segoe UI', Roboto, 'PingFang SC', 'Microsoft YaHei', sans-serif;
+    }
+
+    @media (prefers-color-scheme: dark) {
+      :root {
+        --bg: #0f141c;
+        --surface: #17202d;
+        --surface-2: #1e2937;
+        --text: #e8edf6;
+        --muted: #9aa6bb;
+        --border: rgba(255, 255, 255, 0.1);
+        --primary: #3b82f6;
+        --primary-2: #60a5fa;
+        --good: #2dd4bf;
+        --warn: #fbbf24;
+        --danger: #f87171;
+        --shadow: 0 10px 34px rgba(0, 0, 0, 0.35);
+      }
+    }
+
+    * { box-sizing: border-box; }
+    body {
+      margin: 0;
+      min-height: 100vh;
+      background: var(--bg);
+      color: var(--text);
+      font-family: var(--font);
+      line-height: 1.5;
+    }
+
+    a { color: inherit; }
+
+    .shell {
+      max-width: 1280px;
+      margin: 0 auto;
+      padding: 18px;
+      display: flex;
+      flex-direction: column;
+      gap: 14px;
+    }
+
+    .hero {
+      background: linear-gradient(135deg, var(--surface) 0%, var(--surface-2) 100%);
+      border: 1px solid var(--border);
+      box-shadow: var(--shadow);
+      border-radius: var(--radius);
+      padding: 18px 20px;
+      display: flex;
+      justify-content: space-between;
+      gap: 18px;
+      align-items: flex-start;
+      flex-wrap: wrap;
+    }
+
+    .hero h1 {
+      margin: 0;
+      font-size: 1.35rem;
+      letter-spacing: -0.02em;
+    }
+
+    .hero .sub {
+      margin: 6px 0 0;
+      color: var(--muted);
+      font-size: 0.92rem;
+    }
+
+    .hero-links {
+      display: flex;
+      flex-wrap: wrap;
+      gap: 8px;
+      align-items: center;
+    }
+
+    .btn, button {
+      border: none;
+      border-radius: var(--radius-sm);
+      padding: 10px 14px;
+      font: inherit;
+      font-size: 0.92rem;
+      cursor: pointer;
+      transition: transform 0.1s ease, background 0.15s ease, border-color 0.15s ease;
+    }
+
+    .btn {
+      display: inline-flex;
+      align-items: center;
+      gap: 6px;
+      text-decoration: none;
+      border: 1px solid var(--border);
+      background: var(--surface);
+      color: var(--text);
+    }
+
+    .btn:hover, button:hover { transform: translateY(-1px); }
+
+    .btn-primary, button.primary {
+      background: var(--primary);
+      color: #fff;
+      border: 1px solid transparent;
+    }
+
+    .btn-primary:hover, button.primary:hover {
+      background: var(--primary-2);
+    }
+
+    .btn-ghost {
+      background: var(--surface);
+    }
+
+    .grid {
+      display: grid;
+      grid-template-columns: 1.1fr 0.9fr;
+      gap: 14px;
+      align-items: start;
+    }
+
+    .stack {
+      display: grid;
+      gap: 14px;
+    }
+
+    .panel {
+      background: var(--surface);
+      border: 1px solid var(--border);
+      border-radius: var(--radius);
+      box-shadow: var(--shadow);
+      overflow: hidden;
+      min-width: 0;
+    }
+
+    .panel-head {
+      padding: 14px 16px 12px;
+      border-bottom: 1px solid var(--border);
+      background: var(--surface-2);
+    }
+
+    .panel-head h2,
+    .panel-head h3 {
+      margin: 0;
+      font-size: 1rem;
+    }
+
+    .panel-head p {
+      margin: 4px 0 0;
+      color: var(--muted);
+      font-size: 0.84rem;
+    }
+
+    .panel-body {
+      padding: 14px 16px 16px;
+    }
+
+    .controls {
+      display: grid;
+      gap: 12px;
+    }
+
+    .field {
+      display: grid;
+      gap: 6px;
+    }
+
+    .field label {
+      font-size: 0.84rem;
+      color: var(--muted);
+    }
+
+    input, textarea, select {
+      width: 100%;
+      border: 1px solid var(--border);
+      border-radius: var(--radius-sm);
+      background: var(--surface-2);
+      color: var(--text);
+      padding: 10px 12px;
+      font: inherit;
+      font-size: 0.94rem;
+    }
+
+    textarea {
+      min-height: 96px;
+      resize: vertical;
+    }
+
+    input:focus, textarea:focus, select:focus {
+      outline: none;
+      border-color: var(--primary);
+      box-shadow: 0 0 0 3px rgba(37, 99, 235, 0.16);
+    }
+
+    .row {
+      display: grid;
+      grid-template-columns: repeat(2, minmax(0, 1fr));
+      gap: 10px;
+    }
+
+    .actions {
+      display: flex;
+      flex-wrap: wrap;
+      gap: 10px;
+    }
+
+    .chips {
+      display: flex;
+      flex-wrap: wrap;
+      gap: 8px;
+    }
+
+    .chip {
+      display: inline-flex;
+      align-items: center;
+      gap: 6px;
+      padding: 6px 10px;
+      border-radius: 999px;
+      background: var(--surface-2);
+      border: 1px solid var(--border);
+      font-size: 0.8rem;
+      color: var(--muted);
+    }
+
+    .chip[data-tone="good"] { color: var(--good); }
+    .chip[data-tone="warn"] { color: var(--warn); }
+    .chip[data-tone="danger"] { color: var(--danger); }
+    .chip[data-tone="primary"] { color: var(--primary); }
+
+    .summary {
+      display: grid;
+      grid-template-columns: repeat(4, minmax(0, 1fr));
+      gap: 10px;
+    }
+
+    .metric {
+      background: var(--surface-2);
+      border: 1px solid var(--border);
+      border-radius: var(--radius-sm);
+      padding: 10px 12px;
+      min-width: 0;
+    }
+
+    .metric .k {
+      font-size: 0.75rem;
+      color: var(--muted);
+    }
+
+    .metric .v {
+      margin-top: 4px;
+      font-weight: 700;
+      word-break: break-word;
+    }
+
+    .list {
+      display: grid;
+      gap: 12px;
+    }
+
+    .group {
+      display: grid;
+      gap: 10px;
+    }
+
+    .group-head {
+      display: flex;
+      align-items: center;
+      justify-content: space-between;
+      gap: 12px;
+      flex-wrap: wrap;
+    }
+
+    .group-title {
+      margin: 0;
+      font-size: 0.95rem;
+    }
+
+    .group-count {
+      color: var(--muted);
+      font-size: 0.8rem;
+    }
+
+    .memory {
+      border: 1px solid var(--border);
+      border-radius: var(--radius-sm);
+      background: var(--surface-2);
+      padding: 12px;
+      display: grid;
+      gap: 8px;
+    }
+
+    .memory-top {
+      display: flex;
+      justify-content: space-between;
+      gap: 10px;
+      align-items: flex-start;
+      flex-wrap: wrap;
+    }
+
+    .memory-content {
+      font-size: 0.98rem;
+      font-weight: 650;
+      word-break: break-word;
+    }
+
+    .memory-meta {
+      display: flex;
+      flex-wrap: wrap;
+      gap: 6px;
+    }
+
+    .mini {
+      font-size: 0.76rem;
+      color: var(--muted);
+      word-break: break-word;
+    }
+
+    .tag {
+      display: inline-flex;
+      align-items: center;
+      gap: 5px;
+      border-radius: 999px;
+      border: 1px solid var(--border);
+      background: var(--surface);
+      padding: 4px 8px;
+      font-size: 0.74rem;
+      color: var(--muted);
+    }
+
+    .tag[data-tone="primary"] { color: var(--primary); }
+    .tag[data-tone="good"] { color: var(--good); }
+    .tag[data-tone="warn"] { color: var(--warn); }
+    .tag[data-tone="danger"] { color: var(--danger); }
+
+    details {
+      border: 1px solid var(--border);
+      border-radius: var(--radius-sm);
+      background: var(--surface);
+      overflow: hidden;
+    }
+
+    details > summary {
+      cursor: pointer;
+      padding: 10px 12px;
+      font-weight: 600;
+      list-style: none;
+    }
+
+    details > summary::-webkit-details-marker {
+      display: none;
+    }
+
+    details pre {
+      margin: 0;
+      padding: 12px;
+      overflow: auto;
+      font-size: 0.78rem;
+      background: var(--surface-2);
+      border-top: 1px solid var(--border);
+      white-space: pre-wrap;
+      word-break: break-word;
+    }
+
+    .empty {
+      padding: 18px;
+      border: 1px dashed var(--border);
+      border-radius: var(--radius-sm);
+      color: var(--muted);
+      background: var(--surface-2);
+      text-align: center;
+    }
+
+    .error {
+      color: var(--danger);
+    }
+
+    .ok {
+      color: var(--good);
+    }
+
+    @media (max-width: 980px) {
+      .grid { grid-template-columns: 1fr; }
+      .summary { grid-template-columns: repeat(2, minmax(0, 1fr)); }
+    }
+
+    @media (max-width: 640px) {
+      .shell { padding: 10px; }
+      .hero, .panel-head, .panel-body { padding-left: 14px; padding-right: 14px; }
+      .row { grid-template-columns: 1fr; }
+      .summary { grid-template-columns: 1fr; }
+      .actions { align-items: stretch; }
+      .actions .btn, .actions button { width: 100%; justify-content: center; }
+    }
+  </style>
+</head>
+<body>
+  <div class="shell">
+    <header class="hero">
+      <div>
+        <h1>记忆库查看器</h1>
+        <p class="sub">把长期记忆真正摊开看：健康状态、已写入条目、检索结果和原始 JSON 都在这里。</p>
+      </div>
+      <div class="hero-links">
+        <a class="btn btn-ghost" href="/index.html">回到聊天页</a>
+        <button class="primary" type="button" id="refreshAllBtn">刷新全部</button>
+      </div>
+    </header>
+
+    <section class="panel">
+      <div class="panel-head">
+        <h2>后端概况</h2>
+        <p>先看长期记忆后端当前是不是正常，再决定是写入问题还是检索问题。</p>
+      </div>
+      <div class="panel-body">
+        <div class="summary" id="summary"></div>
+        <div class="chips" id="healthChips" style="margin-top: 12px;"></div>
+        <details style="margin-top: 12px;">
+          <summary>原始 /api/memory/health 响应</summary>
+          <pre id="healthRaw">正在加载…</pre>
+        </details>
+      </div>
+    </section>
+
+    <div class="grid">
+      <div class="stack">
+        <section class="panel">
+          <div class="panel-head">
+            <h3>查看长期记忆</h3>
+            <p>按 user_id 拉取当前记忆库里的条目。</p>
+          </div>
+          <div class="panel-body controls">
+            <div class="row">
+              <div class="field">
+                <label for="userIdInput">user_id</label>
+                <input id="userIdInput" type="text" autocomplete="off" placeholder="wangca" />
+              </div>
+              <div class="field">
+                <label for="limitInput">条数</label>
+                <input id="limitInput" type="number" min="1" max="200" value="50" />
+              </div>
+            </div>
+            <div class="actions">
+              <button class="primary" type="button" id="loadListBtn">刷新列表</button>
+              <button type="button" id="clearBtn">清空该用户记忆</button>
+            </div>
+            <div class="mini" id="listMeta">还没有加载列表。</div>
+            <div class="list" id="memoryList"></div>
+            <details>
+              <summary>原始 /api/memory/list 响应</summary>
+              <pre id="listRaw">尚未请求。</pre>
+            </details>
+          </div>
+        </section>
+
+        <section class="panel">
+          <div class="panel-head">
+            <h3>写入测试</h3>
+            <p>把一句用户陈述直接写进记忆库，方便确认抽取和持久化有没有真的生效。</p>
+          </div>
+          <div class="panel-body controls">
+            <div class="field">
+              <label for="writeUserText">用户输入</label>
+              <textarea id="writeUserText">我现在住在上海，平时喜欢散步，也喜欢听舒缓的音乐。</textarea>
+            </div>
+            <div class="field">
+              <label for="writeAssistantText">助手回复</label>
+              <textarea id="writeAssistantText">好的，我记住了。</textarea>
+            </div>
+            <div class="actions">
+              <button class="primary" type="button" id="writeBtn">写入并刷新</button>
+            </div>
+            <div class="mini" id="writeMeta">写入前先看健康状态，能快速判断是写入问题还是检索问题。</div>
+            <details>
+              <summary>原始 /api/memory/write_test 响应</summary>
+              <pre id="writeRaw">尚未请求。</pre>
+            </details>
+          </div>
+        </section>
+      </div>
+
+      <div class="stack">
+        <section class="panel">
+          <div class="panel-head">
+            <h3>检索</h3>
+            <p>输入“我住在哪里？”或“我喜欢什么？”查看召回结果。</p>
+          </div>
+          <div class="panel-body controls">
+            <div class="field">
+              <label for="searchQueryInput">检索问题</label>
+              <input id="searchQueryInput" type="text" autocomplete="off" placeholder="我喜欢什么？" />
+            </div>
+            <div class="actions">
+              <button class="primary" type="button" id="searchBtn">搜索记忆</button>
+            </div>
+            <div class="mini" id="searchMeta">还没有执行搜索。</div>
+            <div class="list" id="searchList"></div>
+            <details>
+              <summary>原始 /api/memory/search 响应</summary>
+              <pre id="searchRaw">尚未请求。</pre>
+            </details>
+          </div>
+        </section>
+
+        <section class="panel">
+          <div class="panel-head">
+            <h3>说明</h3>
+            <p>你可以用这页直接判断问题在哪一层。</p>
+          </div>
+          <div class="panel-body">
+            <div class="chips">
+              <span class="chip" data-tone="primary">写入成功但列表为空：user_id 或后端有问题</span>
+              <span class="chip" data-tone="good">列表有但检索不到：embedding / 索引 / 阈值有问题</span>
+              <span class="chip" data-tone="warn">健康态 degraded：当前是 fallback</span>
+            </div>
+            <div class="empty" style="margin-top: 12px;">
+              这页的目标很简单：别只听“记住了”，而是直接看见记忆库里到底存了什么。
+            </div>
+          </div>
+        </section>
+      </div>
+    </div>
+  </div>
+
+  <script>
+    const STORAGE_SESSION_KEY = 'chatrobot_session_id';
+    const STORAGE_USER_KEY = 'chatrobot_memory_user_id';
+    const userIdInput = document.getElementById('userIdInput');
+    const limitInput = document.getElementById('limitInput');
+    const loadListBtn = document.getElementById('loadListBtn');
+    const clearBtn = document.getElementById('clearBtn');
+    const searchBtn = document.getElementById('searchBtn');
+    const refreshAllBtn = document.getElementById('refreshAllBtn');
+    const writeBtn = document.getElementById('writeBtn');
+    const searchQueryInput = document.getElementById('searchQueryInput');
+    const writeUserText = document.getElementById('writeUserText');
+    const writeAssistantText = document.getElementById('writeAssistantText');
+    const summary = document.getElementById('summary');
+    const healthChips = document.getElementById('healthChips');
+    const healthRaw = document.getElementById('healthRaw');
+    const listMeta = document.getElementById('listMeta');
+    const listRaw = document.getElementById('listRaw');
+    const writeMeta = document.getElementById('writeMeta');
+    const writeRaw = document.getElementById('writeRaw');
+    const searchMeta = document.getElementById('searchMeta');
+    const searchRaw = document.getElementById('searchRaw');
+    const memoryList = document.getElementById('memoryList');
+    const searchList = document.getElementById('searchList');
+
+    const defaultUserId = localStorage.getItem(STORAGE_USER_KEY) || localStorage.getItem(STORAGE_SESSION_KEY) || 'wangca';
+    userIdInput.value = defaultUserId;
+
+    function saveUserId() {
+      const v = userIdInput.value.trim();
+      if (v) localStorage.setItem(STORAGE_USER_KEY, v);
+    }
+
+    function esc(text) {
+      return String(text == null ? '' : text);
+    }
+
+    function fmtTime(ts) {
+      if (!ts) return '未知';
+      const d = new Date(ts);
+      if (Number.isNaN(d.getTime())) return String(ts);
+      return d.toLocaleString('zh-CN');
+    }
+
+    function clearNode(node) {
+      while (node.firstChild) node.removeChild(node.firstChild);
+    }
+
+    function makeChip(text, tone) {
+      const span = document.createElement('span');
+      span.className = 'chip';
+      if (tone) span.dataset.tone = tone;
+      span.textContent = text;
+      return span;
+    }
+
+    function metric(label, value) {
+      const box = document.createElement('div');
+      box.className = 'metric';
+      const k = document.createElement('div');
+      k.className = 'k';
+      k.textContent = label;
+      const v = document.createElement('div');
+      v.className = 'v';
+      v.textContent = value;
+      box.appendChild(k);
+      box.appendChild(v);
+      return box;
+    }
+
+    function renderSummary(data) {
+      clearNode(summary);
+      const redis = data.redis || {};
+      const embedding = data.embedding || {};
+      summary.appendChild(metric('模式', data.mode || '未知'));
+      summary.appendChild(metric('降级', data.degraded ? '是' : '否'));
+      summary.appendChild(metric('记忆条数', redis.memory_count != null ? String(redis.memory_count) : '未知'));
+      summary.appendChild(metric('嵌入模型', embedding.provider || '未知'));
+    }
+
+    function renderHealthChips(data) {
+      clearNode(healthChips);
+      const redis = data.redis || {};
+      const embedding = data.embedding || {};
+      healthChips.appendChild(makeChip(`mode: ${data.mode || 'unknown'}`, data.degraded ? 'warn' : 'good'));
+      healthChips.appendChild(makeChip(`write: ${data.write_enabled ? 'on' : 'off'}`, data.write_enabled ? 'good' : 'warn'));
+      healthChips.appendChild(makeChip(`retrieve: ${data.retrieve_enabled ? 'on' : 'off'}`, data.retrieve_enabled ? 'good' : 'warn'));
+      healthChips.appendChild(makeChip(`user_id: ${data.user_id_strategy || 'session_based'}`, 'primary'));
+      healthChips.appendChild(makeChip(`redis: ${redis.connected ? 'connected' : 'down'}`, redis.connected ? 'good' : 'danger'));
+      healthChips.appendChild(makeChip(`index: ${redis.index_name || 'unknown'}`, 'primary'));
+      healthChips.appendChild(makeChip(`embedding: ${embedding.provider || 'unknown'}`, 'primary'));
+      if (data.last_error) {
+        healthChips.appendChild(makeChip(`last_error: ${data.last_error}`, 'danger'));
+      }
+    }
+
+    function renderMemoryGroups(items, target) {
+      clearNode(target);
+      if (!items || !items.length) {
+        const empty = document.createElement('div');
+        empty.className = 'empty';
+        empty.textContent = '没有查到条目。';
+        target.appendChild(empty);
+        return;
+      }
+
+      const groups = new Map();
+      for (const item of items) {
+        const key = item.memory_type || 'unknown';
+        if (!groups.has(key)) groups.set(key, []);
+        groups.get(key).push(item);
+      }
+
+      const order = Array.from(groups.entries()).sort((a, b) => b[1].length - a[1].length);
+      for (const [type, groupItems] of order) {
+        const group = document.createElement('section');
+        group.className = 'group';
+        const head = document.createElement('div');
+        head.className = 'group-head';
+        const title = document.createElement('h4');
+        title.className = 'group-title';
+        title.textContent = type;
+        const count = document.createElement('div');
+        count.className = 'group-count';
+        count.textContent = `${groupItems.length} 条`;
+        head.appendChild(title);
+        head.appendChild(count);
+        group.appendChild(head);
+
+        for (const item of groupItems) {
+          group.appendChild(renderMemoryCard(item));
+        }
+        target.appendChild(group);
+      }
+    }
+
+    function renderMemoryCard(item) {
+      const card = document.createElement('article');
+      card.className = 'memory';
+
+      const top = document.createElement('div');
+      top.className = 'memory-top';
+
+      const content = document.createElement('div');
+      content.className = 'memory-content';
+      content.textContent = item.content || '(空内容)';
+
+      const tags = document.createElement('div');
+      tags.className = 'memory-meta';
+
+      const typeTag = document.createElement('span');
+      typeTag.className = 'tag';
+      typeTag.dataset.tone = 'primary';
+      typeTag.textContent = item.memory_type || 'unknown';
+      tags.appendChild(typeTag);
+
+      if (item.score != null) {
+        const scoreTag = document.createElement('span');
+        scoreTag.className = 'tag';
+        scoreTag.dataset.tone = Number(item.score) >= 0.75 ? 'good' : 'warn';
+        scoreTag.textContent = `score ${Number(item.score).toFixed(2)}`;
+        tags.appendChild(scoreTag);
+      }
+
+      if (item.importance != null) {
+        const importanceTag = document.createElement('span');
+        importanceTag.className = 'tag';
+        importanceTag.dataset.tone = 'primary';
+        importanceTag.textContent = `importance ${Number(item.importance).toFixed ? Number(item.importance).toFixed(2) : item.importance}`;
+        tags.appendChild(importanceTag);
+      }
+
+      top.appendChild(content);
+      top.appendChild(tags);
+      card.appendChild(top);
+
+      const meta = document.createElement('div');
+      meta.className = 'mini';
+      const parts = [];
+      if (item.id) parts.push(`id: ${item.id}`);
+      if (item.user_id) parts.push(`user_id: ${item.user_id}`);
+      if (item.created_at) parts.push(`created: ${fmtTime(item.created_at)}`);
+      if (item.updated_at) parts.push(`updated: ${fmtTime(item.updated_at)}`);
+      meta.textContent = parts.join(' · ') || '没有更多元数据';
+      card.appendChild(meta);
+
+      if (item.metadata && Object.keys(item.metadata).length) {
+        const details = document.createElement('details');
+        const summaryEl = document.createElement('summary');
+        summaryEl.textContent = 'metadata';
+        const pre = document.createElement('pre');
+        pre.textContent = JSON.stringify(item.metadata, null, 2);
+        details.appendChild(summaryEl);
+        details.appendChild(pre);
+        card.appendChild(details);
+      }
+
+      return card;
+    }
+
+    async function postJson(url, body) {
+      const resp = await fetch(url, {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify(body || {}),
+      });
+      const data = await resp.json();
+      if (!resp.ok && !data.ok) throw new Error(data.error || resp.statusText || 'request failed');
+      return data;
+    }
+
+    async function loadHealth() {
+      healthRaw.textContent = '正在加载…';
+      try {
+        const resp = await fetch('/api/memory/health');
+        const data = await resp.json();
+        healthRaw.textContent = JSON.stringify(data, null, 2);
+        renderSummary(data);
+        renderHealthChips(data);
+        if (data.single_user_mode) {
+          const primaryUserId = data.primary_user_id || 'wangca';
+          userIdInput.value = primaryUserId;
+          userIdInput.readOnly = true;
+          userIdInput.title = '当前是单用户模式，user_id 已固定为后端主用户。';
+          listMeta.textContent = `当前为单用户模式，user_id 固定为 ${primaryUserId}。`;
+        } else {
+          userIdInput.readOnly = false;
+          userIdInput.title = '';
+        }
+      } catch (err) {
+        const data = {
+          ok: false,
+          mode: 'fallback_in_memory',
+          degraded: true,
+          reason: String(err && err.message ? err.message : err),
+        };
+        healthRaw.textContent = JSON.stringify(data, null, 2);
+        renderSummary({ mode: 'fallback_in_memory', degraded: true, redis: {}, embedding: {}, write_enabled: false, retrieve_enabled: false });
+        clearNode(healthChips);
+        healthChips.appendChild(makeChip(`error: ${data.reason}`, 'danger'));
+      }
+    }
+
+    async function loadList() {
+      saveUserId();
+      const userId = userIdInput.value.trim();
+      const limit = Number(limitInput.value || 50);
+      if (!userId) {
+        listMeta.textContent = '请输入 user_id。';
+        renderMemoryGroups([], memoryList);
+        return;
+      }
+      listMeta.textContent = '正在加载…';
+      listRaw.textContent = '正在加载…';
+      try {
+        const resp = await fetch(`/api/memory/list?user_id=${encodeURIComponent(userId)}&limit=${encodeURIComponent(limit)}`);
+        const data = await resp.json();
+        listRaw.textContent = JSON.stringify(data, null, 2);
+        const items = data.items || [];
+        listMeta.textContent = `user_id=${data.user_id || userId} → resolved_user_id=${data.resolved_user_id || userId}，共 ${items.length} 条。`;
+        renderMemoryGroups(items, memoryList);
+      } catch (err) {
+        listMeta.textContent = `加载失败：${String(err && err.message ? err.message : err)}`;
+        listRaw.textContent = listMeta.textContent;
+        renderMemoryGroups([], memoryList);
+      }
+    }
+
+    async function searchMemory() {
+      saveUserId();
+      const userId = userIdInput.value.trim();
+      const query = searchQueryInput.value.trim();
+      const topK = 5;
+      if (!userId || !query) {
+        searchMeta.textContent = '请输入 user_id 和检索问题。';
+        renderMemoryGroups([], searchList);
+        return;
+      }
+      searchMeta.textContent = '正在搜索…';
+      searchRaw.textContent = '正在搜索…';
+      try {
+        const data = await postJson('/api/memory/search', { user_id: userId, query, top_k: topK });
+        searchRaw.textContent = JSON.stringify(data, null, 2);
+        const items = data.items || [];
+        searchMeta.textContent = `query="${query}" → ${items.length} 条命中，resolved_user_id=${data.resolved_user_id || userId}。`;
+        renderMemoryGroups(items, searchList);
+      } catch (err) {
+        searchMeta.textContent = `搜索失败：${String(err && err.message ? err.message : err)}`;
+        searchRaw.textContent = searchMeta.textContent;
+        renderMemoryGroups([], searchList);
+      }
+    }
+
+    async function clearMemory() {
+      saveUserId();
+      const userId = userIdInput.value.trim();
+      if (!userId) return;
+      if (!window.confirm(`确认清空 ${userId} 的长期记忆？`)) return;
+      try {
+        const data = await postJson('/api/memory/clear', { user_id: userId });
+        await refreshAll();
+        listMeta.textContent = `清空完成：${JSON.stringify(data)}`;
+      } catch (err) {
+        listMeta.textContent = `清空失败：${String(err && err.message ? err.message : err)}`;
+      }
+    }
+
+    async function writeTest() {
+      saveUserId();
+      const userId = userIdInput.value.trim();
+      const userText = writeUserText.value.trim();
+      const assistantText = writeAssistantText.value.trim();
+      if (!userId || !userText || !assistantText) {
+        writeMeta.textContent = 'user_id、用户输入和助手回复都不能为空。';
+        return;
+      }
+      writeMeta.textContent = '正在写入…';
+      writeRaw.textContent = '正在写入…';
+      try {
+        const data = await postJson('/api/memory/write_test', {
+          user_id: userId,
+          user_text: userText,
+          assistant_text: assistantText,
+        });
+        writeRaw.textContent = JSON.stringify(data, null, 2);
+        writeMeta.textContent = `写入完成：backend=${data.backend || 'unknown'}，written=${data.written_memories ? data.written_memories.length : 0}。`;
+        await refreshAll();
+        await loadList();
+      } catch (err) {
+        writeMeta.textContent = `写入失败：${String(err && err.message ? err.message : err)}`;
+        writeRaw.textContent = writeMeta.textContent;
+      }
+    }
+
+    async function refreshAll() {
+      await loadHealth();
+      await loadList();
+    }
+
+    loadListBtn.addEventListener('click', loadList);
+    clearBtn.addEventListener('click', clearMemory);
+    searchBtn.addEventListener('click', searchMemory);
+    refreshAllBtn.addEventListener('click', refreshAll);
+    writeBtn.addEventListener('click', writeTest);
+    userIdInput.addEventListener('change', saveUserId);
+    userIdInput.addEventListener('keydown', (e) => {
+      if (e.key === 'Enter') loadList();
+    });
+    searchQueryInput.addEventListener('keydown', (e) => {
+      if (e.key === 'Enter') searchMemory();
+    });
+
+    refreshAll().catch((err) => {
+      healthRaw.textContent = String(err && err.message ? err.message : err);
+    });
+  </script>
+</body>
+</html>

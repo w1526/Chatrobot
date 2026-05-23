@@ -18,7 +18,7 @@ RUN python3 -m pip install --no-cache-dir fastapi "uvicorn[standard]" pydantic r
 COPY requirements-flashhead.txt /tmp/requirements-flashhead.txt
 COPY requirements-musetalk.txt /tmp/requirements-musetalk.txt
 ARG INSTALL_FLASHHEAD_DEPS=1
-ARG INSTALL_MUSETALK_DEPS=0
+ARG INSTALL_MUSETALK_DEPS=1
 ARG FLASHHEAD_TORCH_VERSION=2.7.1
 ARG FLASHHEAD_TORCHVISION_VERSION=0.22.1
 ARG FLASHHEAD_TORCH_INDEX_URL=https://download.pytorch.org/whl/cu128

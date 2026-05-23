@@ -1,7 +1,7 @@
 # LiveTalking + MuseTalk 1.5 2D 数字人主链路
 
 本项目保留原 FlashHead 代码作为 legacy fallback，但新的 2D 数字人主链路优先使用 `DIGITAL_HUMAN_MODE=livetalking_musetalk`。
-如果 LiveTalking/MuseTalk 模型尚未安装，服务会启用 `DIGITAL_HUMAN_BUILTIN_2D_FALLBACK=1` 的内置轻量 2D 数字人：它读取 TTS wav 音量包络，通过同一个 WebSocket 推送口型和头部动作状态，保证前端当前可用；装好 MuseTalk 后自动切换到真实模型链路。
+如果 LiveTalking/MuseTalk 模型尚未安装，服务会启用 `DIGITAL_HUMAN_BUILTIN_2D_FALLBACK=1` 的内置轻量 2D 数字人：它读取 TTS wav 音量包络，通过同一个 WebSocket 推送口型和头部动作状态，保证默认 2D 头像当前可用。上传真人照片时，前端不会再把这类 fallback 状态伪装成“真人照片说话”；照片保持静态，直到收到 MuseTalk/LiveTalking 的真实 `frame` 或 `video_url` 后才切换到口型视频。
 
 ## 调用链路
 
@@ -75,7 +75,7 @@ models/digital_human/avatars
 }
 ```
 
-返回 `stream_url` 后，前端连接 `/ws/avatar/{session_id}`，接收 `frame`、`done`、`error` 等事件。`frame.data` 为 JPEG/PNG base64。
+返回 `stream_url` 后，前端连接 `/ws/avatar/{session_id}`，接收 `frame`、`done`、`error` 等事件。`frame.data` 为 JPEG/PNG base64；`done.video_url` 表示 MuseTalk 已生成真人照片口型视频，前端会把它排入数字人视频播放队列。
 
 ## 启动
 

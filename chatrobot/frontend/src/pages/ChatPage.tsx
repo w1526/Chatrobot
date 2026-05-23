@@ -1,0 +1,72 @@
+import type { RefObject } from 'react';
+import { Bot, BrainCircuit, Mic, Square, Send, Wifi, WifiOff } from 'lucide-react';
+import { useState } from 'react';
+import { useChatRobot } from '../hooks/useChatRobot';
+import { ChatWindow } from '../components/ChatWindow';
+import { Composer } from '../components/Composer';
+import { AvatarPanel } from '../components/AvatarPanel';
+import { SystemStatusPanel } from '../components/SystemStatusPanel';
+import { DebugLogPanel } from '../components/DebugLogPanel';
+import { VoiceRecorder } from '../components/VoiceRecorder';
+import { FaceControls } from '../components/FaceControls';
+import { InsightPanels } from '../components/InsightPanels';
+
+interface Props {
+  videoRef: RefObject<HTMLVideoElement | null>;
+}
+
+export function ChatPage({ videoRef }: Props) {
+  const robot = useChatRobot(videoRef);
+  const [logOpen, setLogOpen] = useState(false);
+
+  return (
+    <main className="app-shell">
+      <header className="topbar">
+        <div className="brand-block">
+          <div className="brand-icon"><Bot size={22} /></div>
+          <div>
+            <h1>ChatRobot 多模态交互控制台</h1>
+            <p>LangGraph 决策链 · 流式 TTS · FlashHead 会话式数字人</p>
+          </div>
+        </div>
+        <div className="session-strip">
+          <span className={`connection-pill ${robot.runtimeState === 'error' ? 'danger' : 'ok'}`}>
+            {robot.runtimeState === 'error' ? <WifiOff size={15} /> : <Wifi size={15} />}
+            {robot.runtimeState}
+          </span>
+          <span className="session-id">session: {robot.sessionId}</span>
+          <button className="icon-button" type="button" onClick={robot.interrupt} disabled={!robot.busy} title="中断当前回复">
+            <Square size={16} />
+          </button>
+        </div>
+      </header>
+
+      <section className="workspace-grid">
+        <aside className="left-rail">
+          <AvatarPanel ref={videoRef} state={robot.avatarState} />
+          <FaceControls onUpload={robot.uploadDigitalHumanFace} onReset={robot.resetDigitalHumanFace} />
+          <VoiceRecorder recording={robot.recording} partialTranscript={robot.partialTranscript} onToggle={robot.toggleRecording} />
+        </aside>
+
+        <section className="conversation-column">
+          <div className="mode-banner">
+            <BrainCircuit size={18} />
+            <span>当前数字人主链路：FlashHead session/start → push_audio_chunk → video chunk 队列播放</span>
+          </div>
+          <ChatWindow messages={robot.messages} />
+          <Composer busy={robot.busy} onSend={robot.sendText} onAudio={robot.sendAudioBlob} />
+        </section>
+
+        <aside className="right-rail">
+          <SystemStatusPanel statuses={robot.statusList} />
+          <InsightPanels statuses={robot.statuses} memoryHealth={robot.memoryHealth} />
+          <button className="debug-toggle" type="button" onClick={() => setLogOpen((value) => !value)}>
+            {logOpen ? <Square size={15} /> : <Send size={15} />}
+            {logOpen ? '收起调试日志' : '展开调试日志'}
+          </button>
+          {logOpen ? <DebugLogPanel events={robot.debugLog} /> : null}
+        </aside>
+      </section>
+    </main>
+  );
+}

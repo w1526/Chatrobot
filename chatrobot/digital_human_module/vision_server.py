@@ -12,6 +12,7 @@ import os
 import asyncio
 import queue
 import base64
+import hashlib
 import shlex
 import audioop
 import math
@@ -53,9 +54,37 @@ def _env_bool(name: str, default: str = '0') -> bool:
     return os.getenv(name, default).strip().lower() in {'1', 'true', 'yes', 'on'}
 
 
+def _normalize_digital_human_2d(value: str | None, fallback: str = 'flashhead_2d') -> str:
+    raw = str(value or '').strip()
+    key = raw.lower().replace('-', '_').replace(' ', '_')
+    aliases = {
+        'flashhead': 'flashhead_2d',
+        'flashhead_2d': 'flashhead_2d',
+        'soulx_flashhead': 'flashhead_2d',
+        'soulx_flashhead_2d': 'flashhead_2d',
+        '2d_clone': 'flashhead_2d',
+        'musetalk': 'livetalking_musetalk',
+        'livetalking': 'livetalking_musetalk',
+        'livetalking_musetalk': 'livetalking_musetalk',
+        'musetalk_v15': 'livetalking_musetalk',
+        'realtime_2d': 'livetalking_musetalk',
+        'mock': 'mock',
+        'none': 'none',
+        'off': 'none',
+        'disabled': 'none',
+    }
+    return aliases.get(key) or str(fallback or 'flashhead_2d').strip() or 'flashhead_2d'
+
+
 DIGITAL_HUMAN_ENABLED = _env_bool('DIGITAL_HUMAN_ENABLED', '0')
-DIGITAL_HUMAN_DEFAULT_MODE = os.getenv('DIGITAL_HUMAN_DEFAULT_MODE', 'flashhead_2d')
-DIGITAL_HUMAN_BACKEND = os.getenv('DIGITAL_HUMAN_BACKEND', os.getenv('DIGITAL_HUMAN_DEFAULT_MODE', 'flashhead_2d')).strip() or 'flashhead_2d'
+DIGITAL_HUMAN_DEFAULT_MODE = _normalize_digital_human_2d(
+    os.getenv('DIGITAL_HUMAN_2D'),
+    os.getenv('DIGITAL_HUMAN_DEFAULT_MODE', os.getenv('DIGITAL_HUMAN_BACKEND', 'flashhead_2d')),
+)
+DIGITAL_HUMAN_BACKEND = _normalize_digital_human_2d(
+    os.getenv('DIGITAL_HUMAN_2D'),
+    os.getenv('DIGITAL_HUMAN_BACKEND', DIGITAL_HUMAN_DEFAULT_MODE),
+)
 DIGITAL_HUMAN_STREAM_MODE = os.getenv('DIGITAL_HUMAN_STREAM_MODE', 'websocket').strip().lower() or 'websocket'
 DIGITAL_HUMAN_TIMEOUT = int(os.getenv('DIGITAL_HUMAN_TIMEOUT', '1800'))
 DIGITAL_HUMAN_ASYNC_ENABLED = _env_bool('DIGITAL_HUMAN_ASYNC_ENABLED', '1')
@@ -112,12 +141,20 @@ MUSETALK_FPS = max(1, int(os.getenv('MUSETALK_FPS', '25')))
 MUSETALK_BATCH_SIZE = max(1, int(os.getenv('MUSETALK_BATCH_SIZE', '4')))
 MUSETALK_EXTRA_MARGIN = max(0, int(os.getenv('MUSETALK_EXTRA_MARGIN', '10')))
 MUSETALK_PARSING_MODE = os.getenv('MUSETALK_PARSING_MODE', 'jaw').strip() or 'jaw'
+MUSETALK_LEFT_CHEEK_WIDTH = max(20, min(180, int(os.getenv('MUSETALK_LEFT_CHEEK_WIDTH', '90'))))
+MUSETALK_RIGHT_CHEEK_WIDTH = max(20, min(180, int(os.getenv('MUSETALK_RIGHT_CHEEK_WIDTH', '90'))))
 MUSETALK_USE_FLOAT16 = _env_bool('MUSETALK_USE_FLOAT16', '0')
 MUSETALK_USE_SAVED_COORD = _env_bool('MUSETALK_USE_SAVED_COORD', '1')
 MUSETALK_SAVE_COORD = _env_bool('MUSETALK_SAVE_COORD', '1')
 MUSETALK_CUDA_VISIBLE_DEVICES = os.getenv('MUSETALK_CUDA_VISIBLE_DEVICES', '').strip()
 MUSETALK_COMMAND_TEMPLATE = os.getenv('MUSETALK_COMMAND_TEMPLATE', '').strip()
 MUSETALK_FRAME_GLOB = os.getenv('MUSETALK_FRAME_GLOB', '*.jpg,*.jpeg,*.png').strip()
+MUSETALK_PREPROCESS_SOURCE = _env_bool('MUSETALK_PREPROCESS_SOURCE', '1')
+MUSETALK_SOURCE_SIZE = max(256, min(1280, int(os.getenv('MUSETALK_SOURCE_SIZE', '768'))))
+MUSETALK_FACE_CROP_SCALE = max(1.8, min(5.0, float(os.getenv('MUSETALK_FACE_CROP_SCALE', '3.2'))))
+MUSETALK_FACE_CROP_Y_OFFSET = max(-1.0, min(1.0, float(os.getenv('MUSETALK_FACE_CROP_Y_OFFSET', '0.22'))))
+MUSETALK_QUALITY_CHECK = _env_bool('MUSETALK_QUALITY_CHECK', '1')
+MUSETALK_MOUTH_MOTION_MIN_DIFF = max(0.0, float(os.getenv('MUSETALK_MOUTH_MOTION_MIN_DIFF', '0.03')))
 
 
 app = FastAPI(title='Vision & Digital Human Service')
@@ -129,6 +166,8 @@ _EXECUTOR = ThreadPoolExecutor(max_workers=DIGITAL_HUMAN_MAX_WORKERS)
 _FLASHHEAD_RUN_LOCK = threading.Lock()
 _FLASHHEAD_API: Dict[str, Any] | None = None
 _FLASHHEAD_PIPELINES: Dict[str, Dict[str, Any]] = {}
+_FLASHHEAD_SESSION_LOCK = threading.Lock()
+_FLASHHEAD_SESSIONS: Dict[str, Dict[str, Any]] = {}
 _AVATAR_LOCK = threading.Lock()
 _AVATAR_SESSIONS: Dict[str, Dict[str, Any]] = {}
 _AVATAR_FRAME_QUEUES: Dict[str, "queue.Queue[Dict[str, Any]]"] = {}
@@ -380,9 +419,39 @@ class AvatarSpeakRequest(BaseModel):
     emotion: str = 'neutral'
     expression: str = ''
     text: str = ''
+    turn_id: int = 0
+    segment_index: int = -1
     timeout_sec: Optional[int] = None
     stream_mode: str = ''
     fallback_video: bool = True
+
+
+class FlashHeadSessionStartRequest(BaseModel):
+    session_id: str = ''
+    avatar_id: str = ''
+    image_path: str = ''
+    model_type: str = ''
+    base_seed: int = 42
+    use_face_crop: bool = False
+
+
+class FlashHeadAudioChunkRequest(BaseModel):
+    session_id: str
+    chunk_index: int
+    audio_chunk_path: str = ''
+    audio_path: str = ''
+    audio_url: str = ''
+    audio_b64: str = ''
+    filename: str = ''
+    text: str = ''
+    turn_id: int = 0
+    cleanup_audio: bool = False
+
+
+class FlashHeadFinishRequest(BaseModel):
+    session_id: str
+    merge: bool = False
+    cleanup: bool = True
 
 
 class IdolRequest(BaseModel):
@@ -435,6 +504,12 @@ def _component_status() -> Dict[str, Any]:
         'real_time_target_ms': DIGITAL_HUMAN_REALTIME_TARGET_MS,
         'flashhead_inprocess_enabled': FLASHHEAD_INPROCESS_ENABLED,
         'flashhead_pipeline_cache_size': len(_FLASHHEAD_PIPELINES),
+        'flashhead_session_count': len(_FLASHHEAD_SESSIONS),
+        'flashhead_session_cache': {
+            'audio_context': 'audio_dq',
+            'motion_context': 'latent_motion_frames',
+            'source': 'SoulX-FlashHead gradio_app_streaming.py',
+        },
         'backend': DIGITAL_HUMAN_BACKEND,
         'stream_mode': DIGITAL_HUMAN_STREAM_MODE,
         'default_mode': DIGITAL_HUMAN_DEFAULT_MODE,
@@ -732,6 +807,106 @@ def _output_file(suffix: str, *, req: VisionRequest | None = None) -> Path:
     return OUTPUT_DIR / f'{uuid.uuid4().hex}{suffix}'
 
 
+def _flashhead_session_dir(session_id: str) -> Path:
+    path = OUTPUT_DIR / 'flashhead_sessions' / _sanitize_output_token(session_id or uuid.uuid4().hex)
+    path.mkdir(parents=True, exist_ok=True)
+    return path
+
+
+def _flashhead_public_url(path: Path) -> str:
+    try:
+        rel = path.resolve().relative_to(OUTPUT_DIR.resolve())
+        return f'/outputs/{rel.as_posix()}'
+    except Exception:
+        return f'/outputs/{path.name}'
+
+
+def _flashhead_avatar_image_path(image_path: str = '', avatar_id: str = '') -> Path:
+    if image_path:
+        return Path(image_path)
+    avatar = _sanitize_output_token(avatar_id or '', '')
+    if avatar:
+        candidate = AVATAR_ASSET_DIR / avatar
+        if candidate.is_file():
+            return candidate
+        if candidate.is_dir():
+            preferred = [
+                candidate / name
+                for name in ('avatar.png', 'avatar.jpg', 'avatar.jpeg', 'image.png', 'image.jpg', 'source.png', 'source.jpg')
+            ]
+            for path in preferred:
+                if path.exists():
+                    return path
+            for suffix in ('*.png', '*.jpg', '*.jpeg', '*.webp'):
+                found = sorted(candidate.glob(suffix))
+                if found:
+                    return found[0]
+    return FLASHHEAD_DEFAULT_IMAGE
+
+
+def _flashhead_cuda_sync(torch_mod: Any) -> None:
+    try:
+        if torch_mod.cuda.is_available():
+            torch_mod.cuda.synchronize()
+    except Exception:
+        pass
+
+
+def _flashhead_restore_session_state(pipeline: Any, session: Dict[str, Any]) -> None:
+    if session.get('original_color_reference') is not None:
+        pipeline.original_color_reference = session['original_color_reference'].clone()
+    if session.get('ref_img_latent') is not None:
+        pipeline.ref_img_latent = session['ref_img_latent'].clone()
+    if session.get('latent_motion_frames') is not None:
+        pipeline.latent_motion_frames = session['latent_motion_frames'].clone()
+    if session.get('generator_state') is not None and getattr(pipeline, 'generator', None) is not None:
+        try:
+            pipeline.generator.set_state(session['generator_state'].clone())
+        except Exception:
+            logger.debug('FlashHead generator state restore skipped', exc_info=True)
+
+
+def _flashhead_capture_session_state(pipeline: Any, session: Dict[str, Any]) -> None:
+    for attr in ('original_color_reference', 'ref_img_latent', 'latent_motion_frames'):
+        value = getattr(pipeline, attr, None)
+        if value is not None:
+            try:
+                session[attr] = value.detach().clone()
+            except Exception:
+                session[attr] = value.clone()
+    if getattr(pipeline, 'generator', None) is not None:
+        try:
+            session['generator_state'] = pipeline.generator.get_state().clone()
+        except Exception:
+            logger.debug('FlashHead generator state capture skipped', exc_info=True)
+
+
+def _write_flashhead_uploaded_audio(req: FlashHeadAudioChunkRequest) -> Path | None:
+    if not req.audio_b64:
+        return None
+    suffix = Path(req.filename or 'chunk.wav').suffix or '.wav'
+    session_dir = _flashhead_session_dir(req.session_id)
+    path = session_dir / f'audio_chunk_{max(0, int(req.chunk_index)):04d}{suffix}'
+    path.write_bytes(base64.b64decode(req.audio_b64))
+    return path
+
+
+def _concat_mp4_chunks(paths: List[Path], output_path: Path) -> Dict[str, Any]:
+    list_path = output_path.with_suffix('.concat.txt')
+    list_path.write_text(
+        ''.join(f"file {shlex.quote(str(path))}\n" for path in paths),
+        encoding='utf-8',
+    )
+    cmd = ['ffmpeg', '-hide_banner', '-loglevel', 'error', '-f', 'concat', '-safe', '0', '-i', str(list_path), '-c', 'copy', str(output_path), '-y']
+    try:
+        return _run_command(cmd, OUTPUT_DIR, DIGITAL_HUMAN_TIMEOUT)
+    finally:
+        try:
+            list_path.unlink(missing_ok=True)
+        except Exception:
+            pass
+
+
 def _avatar_id(raw: str = '') -> str:
     return _sanitize_output_token(raw or MUSETALK_DEFAULT_AVATAR_ID, MUSETALK_DEFAULT_AVATAR_ID)
 
@@ -876,6 +1051,118 @@ def _musetalk_source_path(req: AvatarSpeakRequest) -> Path:
     return MUSETALK_DEFAULT_IMAGE
 
 
+def _is_image_path(path: Path) -> bool:
+    return path.suffix.lower() in {'.jpg', '.jpeg', '.png', '.webp', '.bmp'}
+
+
+def _clamp_int(value: float, lower: int, upper: int) -> int:
+    return max(lower, min(upper, int(round(value))))
+
+
+def _largest_face_bbox(image: Any) -> Optional[tuple[int, int, int, int]]:
+    try:
+        import cv2  # type: ignore
+    except Exception as exc:
+        logger.warning('MuseTalk source crop skipped: cv2 unavailable: %s', exc)
+        return None
+    try:
+        gray = cv2.cvtColor(image, cv2.COLOR_BGR2GRAY)
+        cascade_path = str(Path(cv2.data.haarcascades) / 'haarcascade_frontalface_default.xml')
+        detector = cv2.CascadeClassifier(cascade_path)
+        if detector.empty():
+            logger.warning('MuseTalk source crop: OpenCV face cascade missing: %s', cascade_path)
+            return None
+        h, w = gray.shape[:2]
+        scale = min(1.0, 960.0 / max(w, h))
+        detect_gray = cv2.resize(gray, (int(w * scale), int(h * scale))) if scale < 1.0 else gray
+        faces = detector.detectMultiScale(
+            detect_gray,
+            scaleFactor=1.08,
+            minNeighbors=5,
+            minSize=(max(24, int(80 * scale)), max(24, int(80 * scale))),
+        )
+        if len(faces) == 0:
+            return None
+        x, y, fw, fh = max(faces, key=lambda item: int(item[2]) * int(item[3]))
+        if scale < 1.0:
+            inv = 1.0 / scale
+            return (
+                _clamp_int(x * inv, 0, w - 1),
+                _clamp_int(y * inv, 0, h - 1),
+                _clamp_int(fw * inv, 1, w),
+                _clamp_int(fh * inv, 1, h),
+            )
+        return int(x), int(y), int(fw), int(fh)
+    except Exception as exc:
+        logger.warning('MuseTalk source crop face detection failed: %s', exc)
+        return None
+
+
+def _musetalk_crop_bounds(width: int, height: int, face: Optional[tuple[int, int, int, int]]) -> tuple[int, int, int]:
+    if face:
+        x, y, fw, fh = face
+        face_size = max(fw, fh)
+        side = min(width, height, max(int(face_size * MUSETALK_FACE_CROP_SCALE), int(face_size + 80)))
+        cx = x + fw / 2.0
+        cy = y + fh / 2.0 + fh * MUSETALK_FACE_CROP_Y_OFFSET
+    else:
+        side = min(width, height)
+        cx = width / 2.0
+        cy = side / 2.0 if height > width else height / 2.0
+    left = _clamp_int(cx - side / 2.0, 0, max(0, width - side))
+    top = _clamp_int(cy - side / 2.0, 0, max(0, height - side))
+    return left, top, side
+
+
+def _prepare_musetalk_source_path(source_path: Path, result_dir: Path) -> tuple[Path, Dict[str, Any]]:
+    if not MUSETALK_PREPROCESS_SOURCE or not _is_image_path(source_path):
+        return source_path, {'preprocessed': False, 'reason': 'disabled_or_not_image'}
+    try:
+        import cv2  # type: ignore
+    except Exception as exc:
+        logger.warning('MuseTalk source preprocessing skipped: cv2 unavailable: %s', exc)
+        return source_path, {'preprocessed': False, 'reason': f'cv2_unavailable: {exc}'}
+    image = cv2.imread(str(source_path), cv2.IMREAD_COLOR)
+    if image is None:
+        return source_path, {'preprocessed': False, 'reason': 'source_read_failed'}
+    height, width = image.shape[:2]
+    if width <= 0 or height <= 0:
+        return source_path, {'preprocessed': False, 'reason': 'invalid_source_size'}
+
+    face = _largest_face_bbox(image)
+    left, top, side = _musetalk_crop_bounds(width, height, face)
+    crop = image[top : top + side, left : left + side]
+    if crop.size == 0:
+        return source_path, {'preprocessed': False, 'reason': 'empty_crop'}
+    target_size = min(MUSETALK_SOURCE_SIZE, side)
+    if crop.shape[0] != target_size or crop.shape[1] != target_size:
+        crop = cv2.resize(crop, (target_size, target_size), interpolation=cv2.INTER_AREA)
+
+    stat = source_path.stat()
+    digest_src = f'{source_path}:{stat.st_mtime_ns}:{stat.st_size}:{left}:{top}:{side}:{target_size}'
+    digest = hashlib.sha1(digest_src.encode('utf-8')).hexdigest()[:12]
+    crop_dir = OUTPUT_DIR / 'musetalk_sources'
+    crop_dir.mkdir(parents=True, exist_ok=True)
+    output_path = crop_dir / f'{_sanitize_output_token(source_path.stem, "source")}_crop{target_size}_{digest}.jpg'
+    ok = cv2.imwrite(str(output_path), crop, [int(cv2.IMWRITE_JPEG_QUALITY), 95])
+    if not ok:
+        return source_path, {'preprocessed': False, 'reason': 'crop_write_failed'}
+    meta = {
+        'preprocessed': True,
+        'source_path': str(source_path),
+        'crop_path': str(output_path),
+        'source_width': width,
+        'source_height': height,
+        'crop_left': left,
+        'crop_top': top,
+        'crop_size': side,
+        'output_size': target_size,
+        'face_bbox': list(face) if face else [],
+    }
+    logger.info('MuseTalk source preprocessed: %s', meta)
+    return output_path, meta
+
+
 def _write_musetalk_config(req: AvatarSpeakRequest, audio_path: Path, result_dir: Path, source_path: Path) -> tuple[Path, str]:
     task_name = _sanitize_output_token(f'{req.session_id or "default"}_{uuid.uuid4().hex[:8]}', 'task')
     output_name = f'{task_name}.mp4'
@@ -910,6 +1197,55 @@ def _musetalk_public_video_url(path: Path) -> str:
     return f'/outputs/{relative.as_posix()}'
 
 
+def _measure_musetalk_video_motion(video_path: Path) -> Dict[str, Any]:
+    if not MUSETALK_QUALITY_CHECK:
+        return {'checked': False, 'reason': 'disabled'}
+    try:
+        import cv2  # type: ignore
+        import numpy as np  # type: ignore
+    except Exception as exc:
+        return {'checked': False, 'reason': f'cv2_or_numpy_unavailable: {exc}'}
+    cap = cv2.VideoCapture(str(video_path))
+    ok, prev = cap.read()
+    if not ok or prev is None:
+        cap.release()
+        return {'checked': True, 'ok': False, 'reason': 'video_open_failed'}
+    height, width = prev.shape[:2]
+    x1, x2 = int(width * 0.30), int(width * 0.70)
+    y1, y2 = int(height * 0.56), int(height * 0.86)
+    prev_gray = cv2.cvtColor(prev, cv2.COLOR_BGR2GRAY)
+    mouth_diffs: List[float] = []
+    full_diffs: List[float] = []
+    frames = 1
+    while True:
+        ok, frame = cap.read()
+        if not ok or frame is None:
+            break
+        gray = cv2.cvtColor(frame, cv2.COLOR_BGR2GRAY)
+        mouth_diffs.append(float(np.mean(cv2.absdiff(prev_gray[y1:y2, x1:x2], gray[y1:y2, x1:x2]))))
+        full_diffs.append(float(np.mean(cv2.absdiff(prev_gray, gray))))
+        prev_gray = gray
+        frames += 1
+    cap.release()
+    mouth_mean = float(np.mean(mouth_diffs)) if mouth_diffs else 0.0
+    full_mean = float(np.mean(full_diffs)) if full_diffs else 0.0
+    motion_ratio = mouth_mean / max(full_mean, 1e-6)
+    ok_motion = bool(mouth_mean >= MUSETALK_MOUTH_MOTION_MIN_DIFF and motion_ratio >= 0.8)
+    return {
+        'checked': True,
+        'ok': ok_motion,
+        'width': width,
+        'height': height,
+        'frames': frames,
+        'roi': {'x1': x1, 'y1': y1, 'x2': x2, 'y2': y2},
+        'mouth_mean_absdiff': round(mouth_mean, 4),
+        'mouth_p95_absdiff': round(float(np.percentile(mouth_diffs, 95)) if mouth_diffs else 0.0, 4),
+        'full_mean_absdiff': round(full_mean, 4),
+        'motion_ratio': round(motion_ratio, 4),
+        'min_mouth_mean_absdiff': MUSETALK_MOUTH_MOTION_MIN_DIFF,
+    }
+
+
 def _run_musetalk_official_inference(task_id: str, req: AvatarSpeakRequest, audio_path: Path, result_dir: Path) -> Dict[str, Any]:
     source_path = _musetalk_source_path(req)
     if not source_path.exists():
@@ -921,7 +1257,8 @@ def _run_musetalk_official_inference(task_id: str, req: AvatarSpeakRequest, audi
             f'repo={_musetalk_repo_ready()} v15={_musetalk_v15_ready()} missing_aux={aux.get("missing")}'
         )
 
-    config_path, output_name = _write_musetalk_config(req, audio_path, result_dir, source_path)
+    prepared_source_path, source_meta = _prepare_musetalk_source_path(source_path, result_dir)
+    config_path, output_name = _write_musetalk_config(req, audio_path, result_dir, prepared_source_path)
     cmd = [
         sys.executable,
         '-m',
@@ -948,6 +1285,10 @@ def _run_musetalk_official_inference(task_id: str, req: AvatarSpeakRequest, audi
         str(MUSETALK_EXTRA_MARGIN),
         '--parsing_mode',
         MUSETALK_PARSING_MODE,
+        '--left_cheek_width',
+        str(MUSETALK_LEFT_CHEEK_WIDTH),
+        '--right_cheek_width',
+        str(MUSETALK_RIGHT_CHEEK_WIDTH),
         '--output_vid_name',
         output_name,
     ]
@@ -967,13 +1308,17 @@ def _run_musetalk_official_inference(task_id: str, req: AvatarSpeakRequest, audi
         result['expected_output'] = str(expected)
         raise RuntimeError(f'MuseTalk official inference failed or produced no video: {result}')
     output_path = videos[-1]
+    mouth_motion_quality = _measure_musetalk_video_motion(output_path)
     result.update(
         {
             'engine': 'official_musetalk_v15_inference',
             'source_path': str(source_path),
+            'prepared_source_path': str(prepared_source_path),
+            'source_preprocess': source_meta,
             'audio_path': str(audio_path),
             'output_path': str(output_path),
             'video_url': _musetalk_public_video_url(output_path),
+            'mouth_motion_quality': mouth_motion_quality,
         }
     )
     return result
@@ -1042,6 +1387,8 @@ def _iter_builtin_2d_levels(audio_path: Path, fps: int) -> tuple[float, List[flo
 def _run_builtin_2d_stream_task(task_id: str, req: AvatarSpeakRequest, audio_path: Path) -> None:
     session_id = _sanitize_output_token(req.session_id or 'default')
     avatar_id = _avatar_id(req.avatar_id)
+    turn_id = max(0, int(req.turn_id or 0))
+    segment_index = int(req.segment_index if req.segment_index is not None else -1)
     fps = DIGITAL_HUMAN_BUILTIN_2D_FPS
     duration, levels = _iter_builtin_2d_levels(audio_path, fps)
     _push_stream_event(
@@ -1050,6 +1397,8 @@ def _run_builtin_2d_stream_task(task_id: str, req: AvatarSpeakRequest, audio_pat
             'type': 'start',
             'task_id': task_id,
             'avatar_id': avatar_id,
+            'turn_id': turn_id,
+            'segment_index': segment_index,
             'mode': 'builtin_2d',
             'stream_mode': 'websocket',
             'message': '内置 2D 数字人实时驱动已启动。',
@@ -1071,6 +1420,8 @@ def _run_builtin_2d_stream_task(task_id: str, req: AvatarSpeakRequest, audio_pat
                 'type': 'avatar_state',
                 'task_id': task_id,
                 'avatar_id': avatar_id,
+                'turn_id': turn_id,
+                'segment_index': segment_index,
                 'mode': 'builtin_2d',
                 'frame_index': frame_index,
                 'mouth_level': round(float(level), 4),
@@ -1087,6 +1438,8 @@ def _run_builtin_2d_stream_task(task_id: str, req: AvatarSpeakRequest, audio_pat
             'type': 'done',
             'task_id': task_id,
             'avatar_id': avatar_id,
+            'turn_id': turn_id,
+            'segment_index': segment_index,
             'mode': 'builtin_2d',
             'message': '内置 2D 数字人片段播放完成。',
             'duration_sec': round(duration, 3),
@@ -1098,15 +1451,36 @@ def _run_builtin_2d_stream_task(task_id: str, req: AvatarSpeakRequest, audio_pat
 def _run_musetalk_stream_task(task_id: str, req: AvatarSpeakRequest, audio_path: Path) -> None:
     session_id = _sanitize_output_token(req.session_id or 'default')
     avatar_id = _avatar_id(req.avatar_id)
+    turn_id = max(0, int(req.turn_id or 0))
+    segment_index = int(req.segment_index if req.segment_index is not None else -1)
     result_dir = _avatar_output_dir(session_id, task_id)
     stop_event = threading.Event()
     frame_thread: threading.Thread | None = None
-    _push_stream_event(session_id, {'type': 'start', 'task_id': task_id, 'avatar_id': avatar_id, 'mode': 'livetalking_musetalk', 'stream_mode': DIGITAL_HUMAN_STREAM_MODE})
+    _patch_task(task_id, status='running', started_at=time.time(), message='MuseTalk 任务运行中。')
+    _push_stream_event(
+        session_id,
+        {
+            'type': 'start',
+            'task_id': task_id,
+            'avatar_id': avatar_id,
+            'turn_id': turn_id,
+            'segment_index': segment_index,
+            'mode': 'livetalking_musetalk',
+            'stream_mode': DIGITAL_HUMAN_STREAM_MODE,
+        },
+    )
     try:
         if LIVETALKING_URL:
             result = _call_livetalking_audio(session_id, audio_path, avatar_id, req.text)
-            _push_stream_event(session_id, {'type': 'livetalking_audio_accepted', 'task_id': task_id, 'details': result})
-            _push_stream_event(session_id, {'type': 'done', 'task_id': task_id, 'message': 'LiveTalking accepted the audio. Video is delivered by its WebRTC session.'})
+            _patch_task(
+                task_id,
+                status='success',
+                finished_at=time.time(),
+                message='LiveTalking accepted the audio. Video is delivered by its WebRTC session.',
+                result={'status': 'success', 'mode': 'livetalking_musetalk', 'details': result},
+            )
+            _push_stream_event(session_id, {'type': 'livetalking_audio_accepted', 'task_id': task_id, 'turn_id': turn_id, 'segment_index': segment_index, 'details': result})
+            _push_stream_event(session_id, {'type': 'done', 'task_id': task_id, 'turn_id': turn_id, 'segment_index': segment_index, 'message': 'LiveTalking accepted the audio. Video is delivered by its WebRTC session.'})
             return
 
         if not _musetalk_repo_ready():
@@ -1143,6 +1517,8 @@ def _run_musetalk_stream_task(task_id: str, req: AvatarSpeakRequest, audio_path:
                         {
                             'type': 'backend_fallback',
                             'task_id': task_id,
+                            'turn_id': turn_id,
+                            'segment_index': segment_index,
                             'mode': 'builtin_2d',
                             'message': 'MuseTalk 辅助权重未齐，已切换到内置实时 2D 数字人。',
                             'missing': aux.get('missing', []),
@@ -1153,11 +1529,29 @@ def _run_musetalk_stream_task(task_id: str, req: AvatarSpeakRequest, audio_path:
                 raise RuntimeError(f'MuseTalk auxiliary weights are missing: {aux.get("missing")}')
             result = _run_musetalk_official_inference(task_id, req, audio_path, result_dir)
             video_url = str(result.get('video_url') or '')
+        _patch_task(
+            task_id,
+            status='success',
+            finished_at=time.time(),
+            message='MuseTalk 1.5 task completed.',
+            video_url=video_url,
+            result={
+                'status': 'success',
+                'mode': 'musetalk_v15',
+                'video_url': video_url,
+                'task_id': task_id,
+                'turn_id': turn_id,
+                'segment_index': segment_index,
+                'details': result,
+            },
+        )
         _push_stream_event(
             session_id,
             {
                 'type': 'done',
                 'task_id': task_id,
+                'turn_id': turn_id,
+                'segment_index': segment_index,
                 'message': 'MuseTalk 1.5 task completed.',
                 'mode': 'musetalk_v15',
                 'video_url': video_url,
@@ -1166,7 +1560,14 @@ def _run_musetalk_stream_task(task_id: str, req: AvatarSpeakRequest, audio_path:
         )
     except Exception as exc:
         logger.exception('MuseTalk realtime task failed task_id=%s session=%s: %s', task_id, session_id, exc)
-        _push_stream_event(session_id, {'type': 'error', 'task_id': task_id, 'message': str(exc)})
+        _patch_task(
+            task_id,
+            status='failed',
+            finished_at=time.time(),
+            message=str(exc),
+            result={'status': 'error', 'message': str(exc), 'mode': 'livetalking_musetalk'},
+        )
+        _push_stream_event(session_id, {'type': 'error', 'task_id': task_id, 'turn_id': turn_id, 'segment_index': segment_index, 'message': str(exc)})
     finally:
         stop_event.set()
         if frame_thread is not None:
@@ -1255,6 +1656,223 @@ def _run_flashhead_inprocess(audio_path: Path, image_path: Path, output_path: Pa
         'audio_duration_sec': round(len(speech) / sample_rate, 3),
         'chunk_timings': chunk_timings,
         'output_path': str(output_path),
+    }
+
+
+def _flashhead_session_snapshot(session_id: str) -> Dict[str, Any] | None:
+    sid = _sanitize_output_token(session_id or '')
+    with _FLASHHEAD_SESSION_LOCK:
+        session = _FLASHHEAD_SESSIONS.get(sid)
+        if not session:
+            return None
+        chunks = [dict(item) for _, item in sorted((session.get('chunks') or {}).items())]
+        return {
+            'session_id': sid,
+            'avatar_id': session.get('avatar_id') or '',
+            'image_path': session.get('image_path') or '',
+            'model_type': session.get('model_type') or '',
+            'status': session.get('status') or 'active',
+            'created_at': session.get('created_at'),
+            'updated_at': session.get('updated_at'),
+            'chunk_count': len(chunks),
+            'chunks': chunks,
+            'final_video_url': session.get('final_video_url') or '',
+            'cache': {
+                'audio_dq': True,
+                'latent_motion_frames': session.get('latent_motion_frames') is not None,
+                'generator_state': session.get('generator_state') is not None,
+                'source': 'SoulX-FlashHead gradio_app_streaming.py',
+            },
+        }
+
+
+def _start_flashhead_session(req: FlashHeadSessionStartRequest) -> Dict[str, Any]:
+    mode = 'soulx_flashhead_2d'
+    if not DIGITAL_HUMAN_ENABLED:
+        return {'ok': False, 'status': 'disabled', 'message': _disabled_response(mode).message}
+    entry = FLASHHEAD_ROOT / 'generate_video.py'
+    if not entry.exists():
+        return {'ok': False, 'status': 'unavailable', 'message': 'SoulX-FlashHead 代码入口不存在。'}
+    if not _flashhead_ckpt_ready() or not _wav2vec_ready():
+        return {'ok': False, 'status': 'unavailable', 'message': 'SoulX-FlashHead 权重或 wav2vec2 目录未挂载。'}
+    if not _gpu_ready():
+        return {'ok': False, 'status': 'unavailable', 'message': 'SoulX-FlashHead 需要可用 NVIDIA GPU/CUDA，当前容器内 torch.cuda 不可用。'}
+
+    session_id = _sanitize_output_token(req.session_id or uuid.uuid4().hex)
+    image_path = _flashhead_avatar_image_path(req.image_path, req.avatar_id)
+    if not image_path.exists():
+        return {'ok': False, 'status': 'unavailable', 'message': 'SoulX-FlashHead 需要可访问的参考图片。', 'image_path': str(image_path)}
+
+    model_type = req.model_type or FLASHHEAD_MODEL_TYPE
+    import numpy as np
+
+    started_at = time.time()
+    with _FLASHHEAD_RUN_LOCK:
+        api = _flashhead_api()
+        pipeline_record = _get_flashhead_pipeline(model_type, image_path)
+        pipeline = pipeline_record['pipeline']
+        original_cwd = os.getcwd()
+        try:
+            os.chdir(str(FLASHHEAD_ROOT))
+            api['get_base_data'](
+                pipeline,
+                cond_image_path_or_dir=str(image_path),
+                base_seed=int(req.base_seed or 42),
+                use_face_crop=bool(req.use_face_crop),
+            )
+            infer_params = api['get_infer_params']()
+        finally:
+            os.chdir(original_cwd)
+
+        sample_rate = int(infer_params['sample_rate'])
+        tgt_fps = int(infer_params['tgt_fps'])
+        cached_audio_duration = int(infer_params['cached_audio_duration'])
+        frame_num = int(infer_params['frame_num'])
+        motion_frames_num = int(infer_params['motion_frames_num'])
+        slice_len = frame_num - motion_frames_num
+        cached_audio_length_sum = sample_rate * cached_audio_duration
+        session: Dict[str, Any] = {
+            'session_id': session_id,
+            'avatar_id': _sanitize_output_token(req.avatar_id or '', ''),
+            'image_path': str(image_path),
+            'model_type': model_type,
+            'pipeline_key': _flashhead_pipeline_key(model_type, image_path),
+            'pipeline': pipeline,
+            'infer_params': infer_params,
+            'sample_rate': sample_rate,
+            'tgt_fps': tgt_fps,
+            'frame_num': frame_num,
+            'motion_frames_num': motion_frames_num,
+            'slice_len': slice_len,
+            'speech_slice_len': slice_len * sample_rate // tgt_fps,
+            'cached_audio_length_sum': cached_audio_length_sum,
+            'audio_start_idx': cached_audio_duration * tgt_fps - frame_num,
+            'audio_end_idx': cached_audio_duration * tgt_fps,
+            'audio_dq': deque([0.0] * cached_audio_length_sum, maxlen=cached_audio_length_sum),
+            'chunks': {},
+            'audio_paths': [],
+            'video_paths': [],
+            'created_at': time.time(),
+            'updated_at': time.time(),
+            'status': 'active',
+            'pipeline_cache_hit': bool(pipeline_record.get('cache_hit')),
+            'pipeline_load_elapsed_sec': pipeline_record.get('load_elapsed_sec', 0),
+        }
+        _flashhead_capture_session_state(pipeline, session)
+
+    _flashhead_session_dir(session_id)
+    with _FLASHHEAD_SESSION_LOCK:
+        _FLASHHEAD_SESSIONS[session_id] = session
+    return {
+        'ok': True,
+        'status': 'success',
+        'message': 'FlashHead session initialized with streaming audio and motion cache.',
+        'mode': mode,
+        'session_id': session_id,
+        'image_path': str(image_path),
+        'model_type': model_type,
+        'sample_rate': int(session['sample_rate']),
+        'tgt_fps': int(session['tgt_fps']),
+        'elapsed_sec': round(time.time() - started_at, 3),
+        'pipeline_cache_hit': bool(session.get('pipeline_cache_hit')),
+        'pipeline_load_elapsed_sec': session.get('pipeline_load_elapsed_sec', 0),
+        'cache': {'audio_dq': True, 'latent_motion_frames': True, 'generator_state': session.get('generator_state') is not None},
+        'numpy_version': getattr(np, '__version__', ''),
+    }
+
+
+def _run_flashhead_session_chunk(req: FlashHeadAudioChunkRequest, audio_path: Path) -> Dict[str, Any]:
+    import librosa
+    import numpy as np
+    import torch
+
+    session_id = _sanitize_output_token(req.session_id or '')
+    chunk_index = max(0, int(req.chunk_index or 0))
+    with _FLASHHEAD_SESSION_LOCK:
+        session = _FLASHHEAD_SESSIONS.get(session_id)
+    if not session:
+        return {'ok': False, 'status': 'not_found', 'message': 'FlashHead session 不存在或已结束。', 'session_id': session_id}
+    if str(session.get('status') or '') != 'active':
+        return {'ok': False, 'status': 'finished', 'message': 'FlashHead session 已结束。', 'session_id': session_id}
+    if not audio_path.exists():
+        return {'ok': False, 'status': 'unavailable', 'message': 'audio_chunk_path 不存在。', 'audio_path': str(audio_path)}
+
+    session_dir = _flashhead_session_dir(session_id)
+    output_path = session_dir / f'chunk_{chunk_index:04d}.mp4'
+    started_at = time.time()
+    generated_list = []
+    internal_timings: List[Dict[str, Any]] = []
+
+    with _FLASHHEAD_RUN_LOCK:
+        api = _flashhead_api()
+        pipeline = session['pipeline']
+        _flashhead_restore_session_state(pipeline, session)
+
+        sample_rate = int(session['sample_rate'])
+        tgt_fps = int(session['tgt_fps'])
+        speech_slice_len = int(session['speech_slice_len'])
+        motion_frames_num = int(session['motion_frames_num'])
+        speech, _ = librosa.load(str(audio_path), sr=sample_rate, mono=True)
+        remainder = len(speech) % speech_slice_len
+        if remainder > 0:
+            speech = np.concatenate([speech, np.zeros(speech_slice_len - remainder, dtype=speech.dtype)])
+        speech_chunks = speech.reshape(-1, speech_slice_len)
+        if len(speech_chunks) == 0:
+            return {'ok': False, 'status': 'error', 'message': 'Audio chunk too short: no FlashHead slices generated.'}
+
+        audio_dq = session['audio_dq']
+        for inner_idx, speech_chunk in enumerate(speech_chunks):
+            audio_dq.extend(speech_chunk.tolist())
+            audio_array = np.array(audio_dq)
+            audio_embedding = api['get_audio_embedding'](
+                pipeline,
+                audio_array,
+                int(session['audio_start_idx']),
+                int(session['audio_end_idx']),
+            )
+            _flashhead_cuda_sync(torch)
+            chunk_started_at = time.time()
+            video = api['run_pipeline'](pipeline, audio_embedding)
+            video = video[motion_frames_num:]
+            _flashhead_cuda_sync(torch)
+            generated_list.append(video.cpu())
+            internal_timings.append({'inner_chunk': inner_idx, 'elapsed_sec': round(time.time() - chunk_started_at, 3)})
+        _flashhead_capture_session_state(pipeline, session)
+
+    api['save_video'](generated_list, str(output_path), str(audio_path), fps=int(session['tgt_fps']))
+    public_url = _flashhead_public_url(output_path)
+    chunk_record = {
+        'chunk_index': chunk_index,
+        'text': req.text,
+        'turn_id': int(req.turn_id or 0),
+        'audio_path': str(audio_path),
+        'video_chunk_path': str(output_path),
+        'video_chunk_url': public_url,
+        'video_url': public_url,
+        'elapsed_sec': round(time.time() - started_at, 3),
+        'internal_chunk_count': len(internal_timings),
+        'internal_timings': internal_timings,
+        'created_at': time.time(),
+        'cache': {'audio_dq': True, 'latent_motion_frames': True},
+    }
+    with _FLASHHEAD_SESSION_LOCK:
+        current = _FLASHHEAD_SESSIONS.get(session_id)
+        if current is not None:
+            current.setdefault('chunks', {})[chunk_index] = chunk_record
+            current.setdefault('audio_paths', []).append(str(audio_path))
+            current.setdefault('video_paths', []).append(str(output_path))
+            current['updated_at'] = time.time()
+    return {
+        'ok': True,
+        'status': 'success',
+        'message': 'FlashHead video chunk generated.',
+        'mode': 'soulx_flashhead_2d',
+        'session_id': session_id,
+        'chunk_index': chunk_index,
+        'video_chunk_path': str(output_path),
+        'video_chunk_url': public_url,
+        'video_url': public_url,
+        'details': chunk_record,
     }
 
 
@@ -1355,6 +1973,112 @@ async def health() -> Dict[str, Any]:
     }
 
 
+@app.post('/flashhead/session/start')
+async def flashhead_session_start(req: FlashHeadSessionStartRequest) -> Dict[str, Any]:
+    return _start_flashhead_session(req)
+
+
+@app.post('/flashhead/session/push_audio_chunk')
+async def flashhead_push_audio_chunk(req: FlashHeadAudioChunkRequest) -> Dict[str, Any]:
+    audio_path = _write_flashhead_uploaded_audio(req)
+    if audio_path is None:
+        audio_path = _resolve_audio_path(
+            req.audio_chunk_path or req.audio_path,
+            req.audio_url,
+            [req.audio_url] if req.audio_url else [],
+        )
+    if not audio_path:
+        return {
+            'ok': False,
+            'status': 'unavailable',
+            'message': 'FlashHead push_audio_chunk 需要 audio_chunk_path、audio_path、audio_url 或 audio_b64。',
+            'session_id': _sanitize_output_token(req.session_id or ''),
+            'chunk_index': req.chunk_index,
+        }
+    return _run_flashhead_session_chunk(req, audio_path)
+
+
+@app.post('/flashhead/session/push_audio_chunk/upload')
+async def flashhead_push_audio_chunk_upload(request: Request) -> Dict[str, Any]:
+    params = request.query_params
+    session_id = str(params.get('session_id') or '')
+    chunk_index = int(params.get('chunk_index') or 0)
+    filename = str(params.get('filename') or 'chunk.wav')
+    suffix = Path(filename).suffix or '.wav'
+    audio_path = _flashhead_session_dir(session_id) / f'audio_upload_{chunk_index:04d}{suffix}'
+    audio_bytes = await request.body()
+    if not audio_bytes:
+        return {'ok': False, 'status': 'unavailable', 'message': '上传音频为空。', 'session_id': session_id, 'chunk_index': chunk_index}
+    audio_path.write_bytes(audio_bytes)
+    req = FlashHeadAudioChunkRequest(
+        session_id=session_id,
+        chunk_index=chunk_index,
+        audio_chunk_path=str(audio_path),
+        text=str(params.get('text') or ''),
+        turn_id=int(params.get('turn_id') or 0),
+    )
+    return _run_flashhead_session_chunk(req, audio_path)
+
+
+@app.get('/flashhead/session/{session_id}/chunks')
+async def flashhead_session_chunks(session_id: str) -> Dict[str, Any]:
+    snapshot = _flashhead_session_snapshot(session_id)
+    if not snapshot:
+        return {'ok': False, 'status': 'not_found', 'message': 'FlashHead session 不存在或已结束。', 'session_id': _sanitize_output_token(session_id or '')}
+    return {'ok': True, 'status': snapshot.get('status') or 'active', **snapshot}
+
+
+@app.post('/flashhead/session/finish')
+async def flashhead_session_finish(req: FlashHeadFinishRequest) -> Dict[str, Any]:
+    session_id = _sanitize_output_token(req.session_id or '')
+    with _FLASHHEAD_SESSION_LOCK:
+        session = _FLASHHEAD_SESSIONS.get(session_id)
+    if not session:
+        return {'ok': False, 'status': 'not_found', 'message': 'FlashHead session 不存在或已结束。', 'session_id': session_id}
+
+    chunks = [dict(item) for _, item in sorted((session.get('chunks') or {}).items())]
+    video_paths = [Path(item['video_chunk_path']) for item in chunks if item.get('video_chunk_path') and Path(item['video_chunk_path']).exists()]
+    final_video_path = None
+    final_video_url = ''
+    merge_result: Dict[str, Any] = {}
+    if req.merge and video_paths:
+        final_video_path = _flashhead_session_dir(session_id) / 'final.mp4'
+        merge_result = _concat_mp4_chunks(video_paths, final_video_path)
+        if final_video_path.exists() and int(merge_result.get('returncode', 1)) == 0:
+            final_video_url = _flashhead_public_url(final_video_path)
+
+    with _FLASHHEAD_SESSION_LOCK:
+        current = _FLASHHEAD_SESSIONS.pop(session_id, session)
+    cleaned: List[str] = []
+    if req.cleanup:
+        keep = {str(final_video_path)} if final_video_path else set()
+        for raw in list(current.get('audio_paths') or []) + list(current.get('video_paths') or []):
+            if raw in keep:
+                continue
+            try:
+                path = Path(raw)
+                path.unlink(missing_ok=True)
+                cleaned.append(raw)
+            except Exception:
+                logger.debug('FlashHead cleanup skipped for %s', raw, exc_info=True)
+
+    return {
+        'ok': True,
+        'status': 'finished',
+        'message': 'FlashHead session finished.',
+        'mode': 'soulx_flashhead_2d',
+        'session_id': session_id,
+        'total_chunks': len(chunks),
+        'chunks': chunks,
+        'merged': bool(final_video_url),
+        'final_video_path': str(final_video_path or ''),
+        'final_video_url': final_video_url,
+        'cleanup': bool(req.cleanup),
+        'cleaned_paths': cleaned,
+        'merge_result': merge_result,
+    }
+
+
 @app.post('/avatar/init', response_model=VisionResponse)
 async def avatar_init(req: AvatarInitRequest) -> VisionResponse:
     session_id = _sanitize_output_token(req.session_id or uuid.uuid4().hex)
@@ -1421,21 +2145,44 @@ def _submit_avatar_speak(req: AvatarSpeakRequest, audio_path: Path) -> VisionRes
             'stream_mode': req.stream_mode or DIGITAL_HUMAN_STREAM_MODE,
         },
     )
+    _put_task(
+        task_id,
+        {
+            'status': 'queued',
+            'mode': 'livetalking_musetalk',
+            'created_at': time.time(),
+            'message': 'MuseTalk 任务已排队。',
+            'session_id': session_id,
+            'avatar_id': avatar_id,
+            'turn_id': int(req.turn_id or 0),
+            'segment_index': int(req.segment_index if req.segment_index is not None else -1),
+            'audio_path': str(audio_path),
+        },
+    )
     _EXECUTOR.submit(_run_musetalk_stream_task, task_id, req.copy(update={'session_id': session_id, 'avatar_id': avatar_id}), audio_path)
     stream_mode = (req.stream_mode or DIGITAL_HUMAN_STREAM_MODE or 'websocket').strip().lower()
     response = VisionResponse(
         status='streaming',
-        message='实时 2D 数字人任务已接收，前端可立即连接实时流。',
+        message='MuseTalk 2D 数字人任务已接收，前端可连接流并等待真实视频帧或生成后的视频片段。',
         mode='livetalking_musetalk',
         enabled=DIGITAL_HUMAN_ENABLED,
         task_id=task_id,
+        poll_url=f'/vision/tasks/{task_id}',
         stream_url=_avatar_stream_url(session_id),
         stream_mode=stream_mode,
         queued=True,
-        real_time_fallback=False,
+        real_time_fallback=not (_musetalk_official_ready() or bool(LIVETALKING_URL) or bool(MUSETALK_COMMAND_TEMPLATE)),
         available=_component_status(),
         animation_data={'talking': True, 'source': 'musetalk_realtime_stream'},
-        details={'audio_path': str(audio_path), 'avatar_id': avatar_id},
+        details={
+            'audio_path': str(audio_path),
+            'avatar_id': avatar_id,
+            'turn_id': int(req.turn_id or 0),
+            'segment_index': int(req.segment_index if req.segment_index is not None else -1),
+            'musetalk_official_ready': _musetalk_official_ready(),
+            'livetalking_url_configured': bool(LIVETALKING_URL),
+            'command_template_configured': bool(MUSETALK_COMMAND_TEMPLATE),
+        },
     )
     if stream_mode == 'webrtc':
         response.webrtc = {

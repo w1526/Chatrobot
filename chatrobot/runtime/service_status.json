@@ -212,8 +212,8 @@
     ],
     "cities": {
       "上海": {
-        "updated_at": "2026-05-19T09:32:40.319147+00:00",
-        "expires_at": "2026-05-19T10:02:40.319147+00:00",
+        "updated_at": "2026-05-23T04:18:43.973052+00:00",
+        "expires_at": "2026-05-23T04:48:43.973052+00:00",
         "provider": "open-meteo",
         "hours": 72
       }
@@ -221,7 +221,7 @@
   },
   "clock": {
     "tz": "Asia/Shanghai",
-    "now": "本地 2026-05-20 00:18:24 (Asia/Shanghai)，UTC 2026-05-19 16:18:24"
+    "now": "本地 2026-05-23 12:19:21 (Asia/Shanghai)，UTC 2026-05-23 04:19:21"
   },
   "log_files": {
     "chat": "/app/logs/chat_api.log",
@@ -233,5 +233,5 @@
     "sensevoice_emotion": "/app/logs/sensevoice_emotion.log",
     "status": "/app/runtime/service_status.json"
   },
-  "timestamp": "2026-05-19T16:18:24.121243Z"
+  "timestamp": "2026-05-23T04:19:21.458406Z"
 }

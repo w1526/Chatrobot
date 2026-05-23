@@ -1,1 +1,1 @@
-2026-05-19 08:57:23,125 [INFO] llm backend active=dashscope model=qwen2.5-32b-instruct base=https://dashscope.aliyuncs.com/compatible-mode/v1
+2026-05-22 15:48:47,155 [INFO] llm backend active=dashscope model=qwen2.5-32b-instruct base=https://dashscope.aliyuncs.com/compatible-mode/v1

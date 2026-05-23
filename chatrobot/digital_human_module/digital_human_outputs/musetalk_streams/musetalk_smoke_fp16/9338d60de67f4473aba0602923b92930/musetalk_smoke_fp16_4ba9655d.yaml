@@ -1,0 +1,4 @@
+task_0:
+  video_path: "/models/digital_human/SoulX-FlashHead-code/examples/girl.png"
+  audio_path: "/app/digital_human_outputs/musetalk_smoke.wav"
+  result_name: "musetalk_smoke_fp16_4ba9655d.mp4"

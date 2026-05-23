@@ -192,7 +192,34 @@ MEM0_WRITE_ASYNC = os.getenv('MEM0_WRITE_ASYNC', '').strip().lower() in ('1', 't
 MEMORY_CLEANUP_ENABLED = os.getenv('MEMORY_CLEANUP_ENABLED', '1').strip().lower() in ('1', 'true', 'yes', 'on')
 MEMORY_CLEANUP_DELETE_CONFLICTS = os.getenv('MEMORY_CLEANUP_DELETE_CONFLICTS', '0').strip().lower() in ('1', 'true', 'yes', 'on')
 DIGITAL_HUMAN_CLIENT_ENABLED = os.getenv('DIGITAL_HUMAN_CLIENT_ENABLED', '0').strip().lower() in ('1', 'true', 'yes', 'on')
-DIGITAL_HUMAN_MODE = os.getenv('DIGITAL_HUMAN_MODE', 'flashhead_2d').strip() or 'flashhead_2d'
+
+
+def _normalize_digital_human_2d(value: str | None, fallback: str = 'flashhead_2d') -> str:
+    raw = str(value or '').strip()
+    key = raw.lower().replace('-', '_').replace(' ', '_')
+    aliases = {
+        'flashhead': 'flashhead_2d',
+        'flashhead_2d': 'flashhead_2d',
+        'soulx_flashhead': 'flashhead_2d',
+        'soulx_flashhead_2d': 'flashhead_2d',
+        '2d_clone': 'flashhead_2d',
+        'musetalk': 'livetalking_musetalk',
+        'livetalking': 'livetalking_musetalk',
+        'livetalking_musetalk': 'livetalking_musetalk',
+        'musetalk_v15': 'livetalking_musetalk',
+        'realtime_2d': 'livetalking_musetalk',
+        'mock': 'mock',
+        'none': 'none',
+        'off': 'none',
+        'disabled': 'none',
+    }
+    return aliases.get(key) or str(fallback or 'flashhead_2d').strip() or 'flashhead_2d'
+
+
+DIGITAL_HUMAN_MODE = _normalize_digital_human_2d(
+    os.getenv('DIGITAL_HUMAN_2D'),
+    os.getenv('DIGITAL_HUMAN_MODE', 'flashhead_2d'),
+)
 DIGITAL_HUMAN_2D_ENABLED = os.getenv(
     'DIGITAL_HUMAN_2D_ENABLED',
     '1' if DIGITAL_HUMAN_CLIENT_ENABLED else '0',
@@ -224,6 +251,13 @@ try:
     DIGITAL_HUMAN_CLIENT_TIMEOUT = max(3, min(7200, int(os.getenv('DIGITAL_HUMAN_CLIENT_TIMEOUT', '60'))))
 except ValueError:
     DIGITAL_HUMAN_CLIENT_TIMEOUT = 60
+try:
+    DIGITAL_HUMAN_FLASHHEAD_TIMEOUT = max(
+        DIGITAL_HUMAN_CLIENT_TIMEOUT,
+        min(7200, int(os.getenv('DIGITAL_HUMAN_FLASHHEAD_TIMEOUT', '1800'))),
+    )
+except ValueError:
+    DIGITAL_HUMAN_FLASHHEAD_TIMEOUT = max(DIGITAL_HUMAN_CLIENT_TIMEOUT, 1800)
 # 本地 Mem0 + Redis Stack 向量库（需 REDIS_URL 可连；embedding 维度须与 embedder 模型一致）
 REDIS_URL = os.getenv('REDIS_URL', 'redis://redis_service:6379').strip()
 MEM0_REDIS_COLLECTION = os.getenv('MEM0_REDIS_COLLECTION', 'chatrobot_memories').strip() or 'chatrobot_memories'
@@ -4353,6 +4387,7 @@ def _audio_events_from_tts_payload(segment_id: int, text: str, payload: Dict[str
     yield {
         'type': 'audio_meta',
         'segment_id': segment_id,
+        'text': text,
         'sample_rate': sample_rate,
         'channels': int(payload.get('channels') or 1),
         'format': payload.get('format') or 'pcm_s16le',
@@ -4920,6 +4955,10 @@ class DigitalHumanSegmentEventStreamer:
         self.segment_count = 0
         self.success_count = 0
         self.error_count = 0
+        self.submitted_segment_ids: set[int] = set()
+        self.flashhead_session_id = f'{self.session_id}_turn{self.turn_id:04d}_{uuid4().hex[:8]}'
+        self.flashhead_session_started = False
+        self.flashhead_session_error = ''
         self._finished_input = False
         self._thread: Optional[threading.Thread] = None
         if self.enabled:
@@ -4942,6 +4981,7 @@ class DigitalHumanSegmentEventStreamer:
             'real_request_sent': True,
             'turn_id': self.turn_id,
             'session_id': self.session_id,
+            'flashhead_session_id': self.flashhead_session_id if _is_flashhead_2d_mode(self.mode) else '',
             'stream_url': f'/ws/avatar/{self.session_id}' if _is_realtime_2d_mode(self.mode) else '',
             'stream_mode': 'websocket' if _is_realtime_2d_mode(self.mode) else '',
             'video_url': '',
@@ -4952,17 +4992,30 @@ class DigitalHumanSegmentEventStreamer:
         evt: Mapping[str, Any],
         segment_meta: Mapping[int, Dict[str, Any]],
     ) -> None:
-        if not self.enabled or str(evt.get('type') or '') != 'tts_segment_end':
+        if not self.enabled:
+            return
+        event_type = str(evt.get('type') or '')
+        if event_type not in {'audio_meta', 'tts_segment_end'}:
             return
         try:
             segment_id = int(evt.get('segment_id') if evt.get('segment_id') is not None else -1)
         except Exception:
             segment_id = -1
+        if segment_id in self.submitted_segment_ids:
+            return
         meta = dict(segment_meta.get(segment_id, {})) if segment_id >= 0 else {}
         if meta.get('quick_ack'):
             return
         audio_url = str(evt.get('audio_url') or '').strip()
         if not audio_url:
+            if event_type == 'audio_meta':
+                logger.info(
+                    'digital human waits for tts_segment_end session=%s turn=%s segment_id=%s reason=audio_url_not_ready',
+                    self.session_id,
+                    self.turn_id,
+                    segment_id,
+                )
+                return
             logger.warning(
                 'digital human segment skipped session=%s turn=%s segment_id=%s reason=missing_audio_url',
                 self.session_id,
@@ -4973,6 +5026,7 @@ class DigitalHumanSegmentEventStreamer:
         text = str(evt.get('text') or '').strip()
         segment_index = self.segment_count
         self.segment_count += 1
+        self.submitted_segment_ids.add(segment_id)
         self.segment_queue.put(
             {
                 'session_id': self.session_id,
@@ -4982,6 +5036,28 @@ class DigitalHumanSegmentEventStreamer:
                 'text': text,
                 'audio_url': audio_url,
                 'sample_rate': int(evt.get('sample_rate') or 0),
+            }
+        )
+        self.event_queue.put(
+            {
+                'type': 'digital_human_segment_queued',
+                'session_id': self.session_id,
+                'turn_id': self.turn_id,
+                'segment_index': segment_index,
+                'segment_id': segment_id,
+                'text': text,
+                'audio_url': audio_url,
+                'mode': self.mode,
+                'trigger_event': event_type,
+                'message': (
+                    '音频文件已就绪，FlashHead 已和 TTS 播放并行提交。'
+                    if _is_flashhead_2d_mode(self.mode)
+                    else (
+                        '音频文件已就绪，MuseTalk 已和 TTS 播放并行提交。'
+                        if event_type == 'audio_meta'
+                        else 'TTS 实时音频落盘完成，MuseTalk 已提交。'
+                    )
+                ),
             }
         )
 
@@ -5037,12 +5113,66 @@ class DigitalHumanSegmentEventStreamer:
             payload['image_path'] = str(self.face_profile.get('reference_image_path') or '')
         return payload
 
+    def _ensure_flashhead_session(self) -> None:
+        if self.flashhead_session_started:
+            return
+        payload = {
+            'session_id': self.flashhead_session_id,
+            'image_path': str(self.face_profile.get('reference_image_path') or ''),
+            'model_type': '',
+        }
+        resp = requests.post(
+            f'{VISION_SERVICE_URL}/flashhead/session/start',
+            json=payload,
+            timeout=DIGITAL_HUMAN_FLASHHEAD_TIMEOUT,
+        )
+        data = resp.json() if resp.headers.get('content-type', '').startswith('application/json') else {}
+        if resp.status_code >= 400 or not bool(data.get('ok', str(data.get('status') or '') == 'success')):
+            raise RuntimeError(str(data.get('message') or data.get('status') or f'http_{resp.status_code}'))
+        self.flashhead_session_started = True
+
     def _request_segment(self, item: Mapping[str, Any]) -> Dict[str, Any]:
         payload = self._segment_payload(item)
         segment_index = int(item.get('segment_index') or 0)
         audio_url = str(item.get('audio_url') or '')
         endpoint = '/avatar/speak' if _is_realtime_2d_mode(self.mode) else '/vision/clone2d'
         try:
+            if _is_flashhead_2d_mode(self.mode):
+                self._ensure_flashhead_session()
+                payload = {
+                    'session_id': self.flashhead_session_id,
+                    'chunk_index': segment_index,
+                    'audio_url': audio_url,
+                    'text': str(item.get('text') or ''),
+                    'turn_id': self.turn_id,
+                }
+                resp = requests.post(
+                    f'{VISION_SERVICE_URL}/flashhead/session/push_audio_chunk',
+                    json=payload,
+                    timeout=DIGITAL_HUMAN_FLASHHEAD_TIMEOUT,
+                )
+                data = resp.json() if resp.headers.get('content-type', '').startswith('application/json') else {}
+                video_url = _public_vision_url(str(data.get('video_chunk_url') or data.get('video_url') or ''))
+                if resp.status_code < 400 and str(data.get('status') or '') == 'success' and video_url:
+                    self.success_count += 1
+                    return {
+                        'type': 'digital_human_segment',
+                        'session_id': self.session_id,
+                        'flashhead_session_id': self.flashhead_session_id,
+                        'turn_id': self.turn_id,
+                        'segment_index': segment_index,
+                        'text': str(item.get('text') or ''),
+                        'audio_url': audio_url,
+                        'video_url': video_url,
+                        'mode': data.get('mode') or self.mode,
+                        'message': data.get('message') or 'FlashHead 视频片段已生成。',
+                        'details': data.get('details') or {},
+                        'video_includes_audio': True,
+                        'is_final': False,
+                    }
+                status = str(data.get('status') or f'http_{resp.status_code}')
+                raise RuntimeError(str(data.get('message') or status or 'flashhead_chunk_failed'))
+
             resp = requests.post(
                 f'{VISION_SERVICE_URL}{endpoint}',
                 json=payload,
@@ -5063,6 +5193,7 @@ class DigitalHumanSegmentEventStreamer:
                     'stream_url': stream_url,
                     'stream_mode': data.get('stream_mode') or 'websocket',
                     'task_id': data.get('task_id') or '',
+                    'poll_url': data.get('poll_url') or '',
                     'mode': data.get('mode') or self.mode,
                     'message': data.get('message') or '实时数字人流已接收音频片段。',
                     'details': data.get('details') or {},
@@ -5112,7 +5243,7 @@ class DigitalHumanSegmentEventStreamer:
     def _run(self) -> None:
         input_done = False
         pending: Dict[int, concurrent.futures.Future[Dict[str, Any]]] = {}
-        max_workers = max(1, DIGITAL_HUMAN_2D_MAX_CONCURRENT_SEGMENTS)
+        max_workers = 1 if _is_flashhead_2d_mode(self.mode) else max(1, DIGITAL_HUMAN_2D_MAX_CONCURRENT_SEGMENTS)
         with concurrent.futures.ThreadPoolExecutor(
             max_workers=max_workers,
             thread_name_prefix=f'dh-seg-{self.session_id}-{self.turn_id}',
@@ -5155,15 +5286,28 @@ class DigitalHumanSegmentEventStreamer:
                     pending.pop(segment_index, None)
 
                 if input_done and not pending:
+                    finish_details: Dict[str, Any] = {}
+                    if _is_flashhead_2d_mode(self.mode) and self.flashhead_session_started:
+                        try:
+                            resp = requests.post(
+                                f'{VISION_SERVICE_URL}/flashhead/session/finish',
+                                json={'session_id': self.flashhead_session_id, 'merge': False, 'cleanup': False},
+                                timeout=DIGITAL_HUMAN_FLASHHEAD_TIMEOUT,
+                            )
+                            finish_details = resp.json() if resp.headers.get('content-type', '').startswith('application/json') else {}
+                        except Exception as exc:
+                            finish_details = {'ok': False, 'status': 'error', 'message': str(exc)}
                     self.event_queue.put(
                         {
                             'type': 'digital_human_segment_done',
                             'session_id': self.session_id,
+                            'flashhead_session_id': self.flashhead_session_id if _is_flashhead_2d_mode(self.mode) else '',
                             'turn_id': self.turn_id,
                             'total_segments': self.segment_count,
                             'success_segments': self.success_count,
                             'failed_segments': self.error_count,
                             'mode': self.mode,
+                            'finish': finish_details,
                         }
                     )
                     return
@@ -6850,9 +6994,10 @@ class ChatGraph:
                     message=str(evt.get('error') or evt.get('text') or ''),
                     error_code='TTS_FAILED' if evt_state == 'error' else '',
                 )
-            yield evt
             if digital_human_streamer is not None and tts_streamer is not None:
                 digital_human_streamer.enqueue_from_tts_event(evt, tts_streamer.segment_meta)
+            yield evt
+            if digital_human_streamer is not None and tts_streamer is not None:
                 for dh_evt in digital_human_streamer.drain_events():
                     yield frontend_state_event(
                         state_for_stream_event(dh_evt),
@@ -6895,6 +7040,7 @@ class ChatGraph:
             'type': 'digital_human_start',
             'mode': DIGITAL_HUMAN_MODE,
             'session_id': str(state.get('session_id') or 'default'),
+            'flashhead_session_id': streamer.flashhead_session_id if _is_flashhead_2d_mode(DIGITAL_HUMAN_MODE) else '',
             'turn_id': int(state.get('turn_id') or 0),
             'segment_mode': True,
             'stream_url': f'/ws/avatar/{str(state.get("session_id") or "default")}' if _is_realtime_2d_mode(DIGITAL_HUMAN_MODE) else '',
@@ -7427,6 +7573,7 @@ def frontend_contract() -> dict:
             'tts_error',
             'digital_human_start',
             'digital_human_stream',
+            'digital_human_segment_queued',
             'digital_human_segment',
             'digital_human_segment_error',
             'digital_human_segment_done',

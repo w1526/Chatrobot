@@ -1,0 +1,4 @@
+task_0:
+  video_path: "/app/digital_human_outputs/musetalk_sources/wangca_1778909591_b1a830e273_crop768_9f94d026d459.jpg"
+  audio_path: "/app/tts_audio/qwen3_tts_realtime_8e57b65ca3573268.wav"
+  result_name: "wangca_b2398db5.mp4"
