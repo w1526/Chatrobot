@@ -332,6 +332,9 @@ DASHSCOPE_BASE_URL = os.getenv(
 ).strip().rstrip('/')
 INTENT_LLM_MODEL = os.getenv('INTENT_LLM_MODEL', 'qwen3-30b-a3b').strip()
 INTENT_LLM_TIMEOUT = max(3, int(os.getenv('INTENT_LLM_TIMEOUT', '12')))
+REACT_MAX_MEMORY_ROUNDS = max(0, min(3, int(os.getenv('CHATROBOT_REACT_MAX_MEMORY_ROUNDS', '1'))))
+REACT_MAX_TOOL_ROUNDS = max(0, min(4, int(os.getenv('CHATROBOT_REACT_MAX_TOOL_ROUNDS', '2'))))
+REACT_MAX_RESEARCH_STEPS = max(1, min(6, int(os.getenv('CHATROBOT_REACT_MAX_RESEARCH_STEPS', '4'))))
 # 结构化 JSON（intent+slots）需要比单 intent 更多 token；默认放宽。
 _INTENT_MAX_TOK_RAW = os.getenv('INTENT_LLM_MAX_TOKENS', '192')
 try:
@@ -2551,12 +2554,19 @@ class ChatState(TypedDict):
 
     session_id: str
     user_text: str
+    raw_user_input: str
+    asr_text: str
     raw_text: str
     normalized_text: str  # 方言归一化 + 口语修正后的文本 (C)
+    flow_version: str
+    final_react_enabled: bool
+    graph_source: str
     emotion_preset: str
     emotion: str  # G 情绪识别
     intent: str
     slots: Dict[str, str]
+    decision_result: Dict[str, Any]
+    is_complete: bool
     missing_slots: List[str]
     need_clarification: bool
     clarification_question: str
@@ -2587,6 +2597,7 @@ class ChatState(TypedDict):
     sensor_risk_context: Dict[str, Any]
     risk_level: str
     memory_retrieved: Dict[str, Any]  # E memory_retriever 输出
+    memory_results: Dict[str, Any]
     need_memory: bool
     memory_query: str
     memory_rounds: int
@@ -2599,6 +2610,11 @@ class ChatState(TypedDict):
     tool_query: str
     tool_results: Dict[str, Any]
     tool_rounds: int
+    research_trace: List[Dict[str, Any]]
+    evidence_items: List[Dict[str, Any]]
+    resolved_facts: Dict[str, Any]
+    missing_facts: List[str]
+    answerability: Dict[str, Any]
     tool_needed: str
     external_search_failed: bool
     mcp_context: str  # N MCP内容服务
@@ -2612,11 +2628,13 @@ class ChatState(TypedDict):
     high_risk_notification: Dict[str, Any]
     search_context: str
     risk_reason: str
+    high_risk_triggered: bool
     response_plan: str
     react_trace: List[Dict[str, Any]]
     errors: List[Dict[str, Any]]
     high_risk_intervention: bool  # M 高风险干预
     response_draft: str  # O 回复生成草稿
+    final_response: str
     response: str
     digital_human: Dict[str, Any]
     digital_human_video_url: str
@@ -3821,6 +3839,374 @@ def _search_preview_text(data: Mapping[str, Any], limit: int = 2, max_chars: int
     if len(preview) > max_chars:
         preview = preview[: max_chars - 1].rstrip() + '…'
     return preview
+
+
+def _research_evidence_items(data: Mapping[str, Any], query: str, limit: int = 5) -> List[Dict[str, Any]]:
+    items: List[Dict[str, Any]] = []
+    answer = str((data or {}).get('answer') or '').strip()
+    if answer:
+        items.append({'title': 'Tavily answer', 'url': '', 'content': answer, 'query': query, 'source': 'tavily_answer', 'trusted': False})
+    for item in _tavily_result_items(data, limit=limit):
+        content = str(item.get('content') or '').strip()
+        title = str(item.get('title') or '').strip()
+        if not content and not title:
+            continue
+        items.append(
+            {
+                'title': title,
+                'url': str(item.get('url') or '').strip(),
+                'content': content,
+                'query': query,
+                'source': 'tavily_result',
+                'trusted': True,
+                'score': item.get('score'),
+            }
+        )
+    return items
+
+
+def _evidence_text(evidence_items: List[Mapping[str, Any]], max_chars: int = 6000, *, trusted_only: bool = True) -> str:
+    parts: List[str] = []
+    for i, item in enumerate(evidence_items, 1):
+        if trusted_only and item.get('source') == 'tavily_answer':
+            continue
+        title = str(item.get('title') or '').strip()
+        content = str(item.get('content') or '').strip()
+        url = str(item.get('url') or '').strip()
+        bit = f'[{i}]'
+        if title:
+            bit += f' title={title}'
+        if content:
+            bit += f' content={content}'
+        if url:
+            bit += f' url={url}'
+        parts.append(bit)
+    return '\n'.join(parts)[:max_chars]
+
+
+def _infer_required_facts(question: str) -> List[str]:
+    q = question or ''
+    facts: List[str] = []
+    if any(k in q for k in ('冠军', '获胜者', '得主', '榜首', '票房冠军')):
+        facts.append('target_entity')
+    if any(k in q for k in ('家乡', '出生地', '出生在哪里', '来自哪里', '故乡')):
+        facts.append('hometown_or_birthplace')
+    if any(k in q for k in ('所在省份', '哪个省', '哪一省', '属于哪个省')):
+        facts.append('province')
+    if '省会' in q:
+        facts.append('capital')
+    if '导演' in q:
+        facts.append('director')
+    if '教练' in q:
+        facts.append('coach')
+    if any(k in q for k in ('母校', '毕业于', '哪所大学', '学校')):
+        facts.append('alma_mater')
+    if not facts:
+        facts.append('answer')
+    return facts
+
+
+def _relative_query_year(text: str) -> str:
+    t = text or ''
+    now_year = datetime.now(ZoneInfo('Asia/Shanghai')).year
+    if '去年' in t:
+        return str(now_year - 1)
+    if '今年' in t:
+        return str(now_year)
+    m = re.search(r'(20\d{2})', t)
+    return m.group(1) if m else ''
+
+
+def _initial_entity_query(question: str) -> str:
+    q = (question or '').strip()
+    year = _relative_query_year(q)
+    year_prefix = f'{year} ' if year else ''
+    if '斯诺克' in q and '世锦赛' in q:
+        return f'{year_prefix}World Snooker Championship winner champion 斯诺克世锦赛 冠军'
+    if '澳网' in q:
+        return f'{year_prefix}Australian Open winner champion 澳网 冠军'
+    m = re.search(r'(.{0,80}?(?:冠军|获胜者|得主|榜首|票房冠军))', q)
+    if m:
+        base = m.group(1)
+        base = re.sub(r'(的家乡.*|的出生地.*|所在省份.*|省会.*|导演.*|教练.*|母校.*)$', '', base)
+        return f'{year_prefix}{base} 是谁 winner champion'.strip()
+    return q
+
+
+def _is_supported_value(value: Any, evidence_items: List[Mapping[str, Any]]) -> bool:
+    text = _evidence_text(evidence_items, max_chars=12000, trusted_only=True).lower()
+    value_text = str(value or '').strip().lower()
+    if not value_text:
+        return False
+    if value_text in text:
+        return True
+    collapsed = re.sub(r'\s+', '', value_text)
+    return bool(collapsed and collapsed in re.sub(r'\s+', '', text))
+
+
+def _clean_extracted_entity(value: str) -> str:
+    cleaned = str(value or '').strip(" .,:;，。；：'\"")
+    cleaned = re.split(r'\s+(?:has\s+been|have\s+been|was|were|is|are|after|before|from|in)\b', cleaned, maxsplit=1, flags=re.IGNORECASE)[0]
+    return cleaned.strip(" .,:;，。；：'\"")
+
+
+def _extract_champion_name_from_search(text: str) -> str:
+    hay = text or ''
+    patterns = [
+        r'(?:champion|winner)\s+(?:is|was|:)\s*([A-Z][A-Za-z\'’.-]+(?:\s+[A-Z][A-Za-z\'’.-]+){1,3})',
+        r'([A-Z][A-Za-z\'’.-]+(?:\s+[A-Z][A-Za-z\'’.-]+){1,3})\s+(?:won|wins|defeated|beat|beats|is the champion)',
+        r'([A-Z][A-Za-z\'’.-]+(?:\s+[A-Z][A-Za-z\'’.-]+){1,3})\s+(?:has\s+been\s+)?(?:crowned|becomes|became).{0,80}champion',
+        r'([A-Z][A-Za-z\'’.-]+(?:\s+[A-Z][A-Za-z\'’.-]+){1,3})\s+beats?.{0,80}(?:to\s+become|and\s+becomes).{0,80}champion',
+        r'(?:冠军|夺冠者|获胜者|得主)(?:是|为|：|:)?\s*([\u4e00-\u9fff]{2,8})',
+        r'([\u4e00-\u9fff]{2,8})(?:夺得|获得|赢得).{0,18}(?:冠军|世锦赛|公开赛)',
+        r'([\u4e00-\u9fff]{2,8}).{0,30}(?:夺冠|首夺|摘得|加冕|成为).{0,30}(?:冠军|世锦赛)',
+    ]
+    bad = {'World Snooker', 'Snooker Championship', 'Australian Open', 'The World'}
+    for pat in patterns:
+        m = re.search(pat, hay, flags=re.IGNORECASE)
+        if not m:
+            continue
+        name = _clean_extracted_entity(m.group(1))
+        if name and name not in bad and len(name) <= 60:
+            return name
+    return ''
+
+
+def _extract_generic_named_entity(text: str) -> str:
+    hay = text or ''
+    champion = _extract_champion_name_from_search(hay)
+    if champion:
+        return champion
+    patterns = [
+        r'(?:winner|recipient|laureate|president|CEO|director|coach)\s+(?:is|was|:)\s*([A-Z][A-Za-z\'’.-]+(?:\s+[A-Z][A-Za-z\'’.-]+){0,4})',
+        r'([\u4e00-\u9fff]{2,8})(?:获得|赢得|当选|担任|执导)',
+        r'(?:是|为|叫|名叫)([\u4e00-\u9fff]{2,8})',
+    ]
+    for pat in patterns:
+        m = re.search(pat, hay, flags=re.IGNORECASE)
+        if m:
+            value = _clean_extracted_entity(m.group(1))
+            if value and len(value) <= 60:
+                return value
+    return ''
+
+
+def _extract_home_from_search(text: str, entity: str = '') -> str:
+    hay = text or ''
+    if entity:
+        idx = hay.lower().find(entity.lower())
+        if idx >= 0:
+            hay = hay[max(0, idx - 240): idx + 700]
+    patterns = [
+        r'(?:born|birthplace|hometown|home town)\s+(?:is|was|in|at|:)?\s*([A-Z][A-Za-z\'’. -]+(?:,\s*[A-Z][A-Za-z\'’. -]+){0,3})',
+        r'(?:was|were)\s+born\s+in\s+([A-Z][A-Za-z\'’. -]+(?:,\s*[A-Z][A-Za-z\'’. -]+){0,3})',
+        r'(?:comes|came)\s+from\s+([A-Z][A-Za-z\'’. -]+(?:,\s*[A-Z][A-Za-z\'’. -]+){0,3})',
+        r'(?:出生于|出生在|出生地(?:是|为|：|:)?|家乡(?:是|为|：|:)?|来自)([\u4e00-\u9fffA-Za-z0-9·\'’.,， -]{2,40})',
+    ]
+    stop_words = ('。', '，', ',', ';', '；', '\n', ' and ', ' who ', ' where ', ' with ', ' in northwest', ' in northern', ' in southern')
+    for pat in patterns:
+        m = re.search(pat, hay, flags=re.IGNORECASE)
+        if not m:
+            continue
+        value = m.group(1).strip(" .,:;，。；：'\"")
+        for stop in stop_words:
+            pos = value.lower().find(stop.strip().lower()) if stop.strip() else -1
+            if pos > 0:
+                value = value[:pos].strip(" .,:;，。；：'\"")
+        if value and len(value) <= 60:
+            return value
+    return ''
+
+
+def _extract_province_for_place(text: str, place: str = '') -> str:
+    hay = text or ''
+    if place:
+        idx = hay.lower().find(place.lower())
+        if idx >= 0:
+            hay = hay[max(0, idx - 220): idx + 500]
+    return _extract_province_from_text(hay)
+
+
+def _extract_province_from_text(text: str) -> str:
+    hay = text or ''
+    patterns = [
+        r'\b([A-Z][A-Za-z\'’-]{1,30})\s+(?:Province|province)',
+        r'(?:located|lies|is)\s+(?:in|within)\s+([A-Z][A-Za-z\'’ -]+)\s+(?:Province|province)',
+        r'(?:province\s+of|Province\s+of)\s+([A-Z][A-Za-z\'’ -]+)',
+        r'(?:位于|属于|隶属|地处)([\u4e00-\u9fff]{2,12})(?:省|自治区|特别行政区)',
+        r'([\u4e00-\u9fff]{2,12})(?:省|自治区|特别行政区)',
+    ]
+    for pat in patterns:
+        m = re.search(pat, hay, flags=re.IGNORECASE)
+        if m:
+            value = m.group(1).strip(" .,:;，。；：'\"")
+            if value and len(value) <= 40:
+                return value
+    return ''
+
+
+def _extract_capital_for_province(text: str, province: str = '') -> str:
+    hay = text or ''
+    if province:
+        idx = hay.lower().find(province.lower())
+        if idx >= 0:
+            hay = hay[max(0, idx - 260): idx + 600]
+    return _extract_capital_from_text(hay)
+
+
+def _extract_capital_from_text(text: str) -> str:
+    hay = text or ''
+    patterns = [
+        r'(?:capital city|capital)\s+(?:of\s+[A-Z][A-Za-z\'’ -]+\s+)?(?:is|:)\s*([A-Z][A-Za-z\'’ -]+)',
+        r'([A-Z][A-Za-z\'’ -]+)\s+is\s+the\s+capital\s+(?:city\s+)?of',
+        r'(?:省会|首府)(?:是|为|：|:)?\s*([\u4e00-\u9fffA-Za-z\'’ -]{2,30})',
+    ]
+    for pat in patterns:
+        m = re.search(pat, hay, flags=re.IGNORECASE)
+        if m:
+            value = m.group(1).strip(" .,:;，。；：'\"")
+            if value and len(value) <= 40:
+                return value
+    return ''
+
+
+def _extract_named_relation(text: str, relation: str) -> str:
+    hay = text or ''
+    patterns_by_relation = {
+        'director': [
+            r'(?:directed by|director is|director:)\s*([A-Z][A-Za-z\'’.-]+(?:\s+[A-Z][A-Za-z\'’.-]+){0,4})',
+            r'(?:导演(?:是|为|：|:)?)([\u4e00-\u9fffA-Za-z·\'’ -]{2,40})',
+        ],
+        'coach': [
+            r'(?:coached by|coach is|coach:)\s*([A-Z][A-Za-z\'’.-]+(?:\s+[A-Z][A-Za-z\'’.-]+){0,4})',
+            r'(?:教练(?:是|为|：|:)?)([\u4e00-\u9fffA-Za-z·\'’ -]{2,40})',
+        ],
+        'alma_mater': [
+            r'(?:alma mater is|alma mater:|graduated from|attended)\s*([A-Z][A-Za-z\'’.& -]+)',
+            r'(?:母校(?:是|为|：|:)?|毕业于)([\u4e00-\u9fffA-Za-z·\'’& -]{2,50})',
+        ],
+    }
+    for pat in patterns_by_relation.get(relation, []):
+        m = re.search(pat, hay, flags=re.IGNORECASE)
+        if m:
+            value = m.group(1).strip(" .,:;，。；：'\"")
+            if value and len(value) <= 80:
+                return value
+    return ''
+
+
+def _extract_research_facts(question: str, evidence_items: List[Mapping[str, Any]], existing: Optional[Mapping[str, Any]] = None) -> Dict[str, Any]:
+    facts: Dict[str, Any] = dict(existing or {})
+    text = _evidence_text(evidence_items, max_chars=9000, trusted_only=True)
+    if 'target_entity' not in facts:
+        entity = _extract_generic_named_entity(text)
+        if entity:
+            facts['target_entity'] = entity
+    if 'hometown_or_birthplace' not in facts:
+        home = _extract_home_from_search(text, str(facts.get('target_entity') or '')) if facts.get('target_entity') else ''
+        if home and _is_supported_value(home, evidence_items):
+            facts['hometown_or_birthplace'] = home
+    if 'province' not in facts:
+        province = _extract_province_for_place(text, str(facts.get('hometown_or_birthplace') or '')) if facts.get('hometown_or_birthplace') else ''
+        if province and _is_supported_value(province, evidence_items):
+            facts['province'] = province
+    if 'capital' not in facts:
+        capital = _extract_capital_for_province(text, str(facts.get('province') or '')) if facts.get('province') else ''
+        if capital and _is_supported_value(capital, evidence_items):
+            facts['capital'] = capital
+    for relation in ('director', 'coach', 'alma_mater'):
+        if relation not in facts:
+            value = _extract_named_relation(text, relation)
+            if value:
+                facts[relation] = value
+    if 'answer' not in facts:
+        for item in evidence_items:
+            if str(item.get('source') or '') == 'tavily_answer' and str(item.get('content') or '').strip():
+                if _infer_required_facts(question) == ['answer']:
+                    facts['answer'] = str(item.get('content') or '').strip()
+                break
+    return facts
+
+
+def _missing_required_facts(question: str, facts: Mapping[str, Any]) -> List[str]:
+    return [key for key in _infer_required_facts(question) if not facts.get(key)]
+
+
+def _last_resolved_target(facts: Mapping[str, Any]) -> str:
+    for key in ('capital', 'province', 'hometown_or_birthplace', 'target_entity', 'answer'):
+        value = str(facts.get(key) or '').strip()
+        if value:
+            return value
+    return ''
+
+
+def _next_research_query(question: str, facts: Mapping[str, Any], missing: List[str], previous_queries: List[str]) -> str:
+    missing_key = missing[0] if missing else ''
+    target = _last_resolved_target(facts)
+    if missing_key == 'target_entity':
+        query = _initial_entity_query(question)
+    elif missing_key == 'hometown_or_birthplace' and target:
+        query = f'{target} hometown birthplace born 家乡 出生地'
+    elif missing_key == 'province' and target:
+        query = f'{target} province administrative division 所在省份'
+    elif missing_key == 'capital' and target:
+        query = f'{target} capital city 省会'
+    elif missing_key == 'director' and target:
+        query = f'{target} director 导演'
+    elif missing_key == 'coach' and target:
+        query = f'{target} coach 教练'
+    elif missing_key == 'alma_mater' and target:
+        query = f'{target} alma mater graduated from 母校'
+    elif target:
+        query = f'{target} {missing_key} {question}'
+    else:
+        query = question
+    query = query.strip()
+    if query in previous_queries:
+        for suffix in (' official source', ' reliable source', ' Wikipedia'):
+            candidate = f'{query} {suffix}'.strip()
+            if candidate not in previous_queries:
+                return candidate
+        return ''
+    return query
+
+
+def _compose_research_answer(question: str, facts: Mapping[str, Any]) -> str:
+    if facts.get('final_answer'):
+        return str(facts.get('final_answer') or '').strip()
+    if facts.get('answer') and _infer_required_facts(question) == ['answer']:
+        return str(facts.get('answer') or '').strip()
+    labels = {
+        'target_entity': '对象',
+        'hometown_or_birthplace': '家乡或出生地',
+        'province': '所在省份',
+        'capital': '省会',
+        'director': '导演',
+        'coach': '教练',
+        'alma_mater': '母校',
+    }
+    ordered = [key for key in _infer_required_facts(question) if facts.get(key)]
+    if not ordered:
+        return ''
+    final_key = ordered[-1]
+    final_value = str(facts.get(final_key) or '').strip()
+    chain = '，'.join(f'{labels.get(key, key)}是{facts.get(key)}' for key in ordered if facts.get(key))
+    if final_value:
+        return f'据联网查询结果，{chain}。所以这个问题的答案是：{final_value}。'
+    return ''
+
+
+def _research_answerability(question: str, facts: Mapping[str, Any], evidence_items: List[Mapping[str, Any]], stopped_by: str = '') -> Dict[str, Any]:
+    missing = _missing_required_facts(question, facts)
+    answer = _compose_research_answer(question, facts) if not missing else ''
+    return {
+        'can_answer': bool(answer and not missing),
+        'answer': answer,
+        'confidence': 'medium' if answer and not missing else 'low',
+        'missing_facts': missing,
+        'evidence_count': len(evidence_items),
+        'stopped_by': stopped_by,
+    }
 
 
 def fetch_sensevoice_emotion_coarse(audio_bytes: bytes) -> Optional[str]:
@@ -5765,61 +6151,631 @@ class ChatGraph:
         return {**_strip_node_timings(dict(out)), 'node_timings': chunk}
 
     def _build_graph(self):
-        """编译 LangGraph，对齐用户提供的 Mermaid 目标流程图：支持 clarification 回路 (F-->D)、memory_retriever 独立节点、多输入汇聚到 llm决策中枢 (J)、MCP、response_generator 等。"""
+        """编译 FastAPI 主服务实际运行的 final ReACT LangGraph。
+
+        旧图曾固定执行 intent_slot -> memory_retriever -> tool_router ->
+        action -> mcp_content -> llm_decision_hub。现在主服务先进入统一
+        llm_decision_center，由该节点一次性给出结构化决策，再按需进入
+        clarification、memory、tool、高风险或回复分支。
+        """
         workflow = StateGraph(ChatState)
 
-        # 核心节点映射 Mermaid
-        workflow.add_node('emotion', lambda s: self._node_timed('emotion', self._emotion_node, s))  # G
-        workflow.add_node('intent_slot', lambda s: self._node_timed('intent_slot', self._intent_slot_node, s))  # D
-        workflow.add_node('clarify', lambda s: self._node_timed('clarify', self._clarify_node, s))  # F (will support loop)
-        workflow.add_node('dialect_normalizer', lambda s: self._node_timed('dialect_normalizer', self._dialect_normalizer_node, s))  # C (stub for now)
-        workflow.add_node('memory_retriever', lambda s: self._node_timed('memory_retriever', self._memory_retriever_node, s))  # E
-        workflow.add_node('memory_writer', lambda s: self._node_timed('memory_writer', self._memory_writer_node, s))  # write memory
-        workflow.add_node('memory_cleanup', lambda s: self._node_timed('memory_cleanup', self._memory_cleanup_node, s))  # cleanup
+        workflow.add_node('asr', lambda s: self._node_timed('asr', self._asr_node, s))
+        workflow.add_node('dialect_normalizer', lambda s: self._node_timed('dialect_normalizer', self._dialect_normalizer_node, s))
+        workflow.add_node('emotion', lambda s: self._node_timed('emotion', self._emotion_node, s))
+        workflow.add_node('units', lambda s: self._node_timed('units', self._units_node, s))
+        workflow.add_node('llm_decision_center', lambda s: self._node_timed('llm_decision_center', self._llm_decision_center_node, s))
+        workflow.add_node('completeness_judge', lambda s: self._node_timed('completeness_judge', self._completeness_judge_node, s))
+        workflow.add_node('clarification', lambda s: self._node_timed('clarification', self._clarify_node, s))
+        workflow.add_node('memory_need_judge', lambda s: self._node_timed('memory_need_judge', self._memory_need_judge_node, s))
+        workflow.add_node('memory_retriever', lambda s: self._node_timed('memory_retriever', self._memory_retriever_node, s))
+        workflow.add_node('memory_result_injection', lambda s: self._node_timed('memory_result_injection', self._memory_result_injection_node, s))
+        workflow.add_node('external_tool_need_judge', lambda s: self._node_timed('external_tool_need_judge', self._external_tool_need_judge_node, s))
         workflow.add_node('tool_router', lambda s: self._node_timed('tool_router', self._tool_router_node, s))
-        workflow.add_node('units', lambda s: self._node_timed('units', self._units_node, s))  # I
-        workflow.add_node('mcp_content', lambda s: self._node_timed('mcp_content', self._mcp_content_node, s))  # N
-        workflow.add_node('llm_decision_hub', self._llm_decision_hub_node)  # J (renamed from respond, convergence point)
-        workflow.add_node('action', lambda s: self._node_timed('action', self._action_node, s))  # K
-        workflow.add_node('response_generator', lambda s: self._node_timed('response_generator', self._response_generator_node, s))  # O
-        workflow.add_node('high_risk_intervention', lambda s: self._node_timed('high_risk_intervention', self._high_risk_node, s))  # M
+        workflow.add_node('tool_type_judge', lambda s: self._node_timed('tool_type_judge', self._tool_type_judge_node, s))
+        workflow.add_node('mcp_content', lambda s: self._node_timed('mcp_content', self._mcp_content_node, s))
+        workflow.add_node('tavily_search', lambda s: self._node_timed('tavily_search', self._tavily_search_node, s))
+        workflow.add_node('action', lambda s: self._node_timed('action', self._action_node, s))
+        workflow.add_node('tool_result_injection', lambda s: self._node_timed('tool_result_injection', self._tool_result_injection_node, s))
+        workflow.add_node('high_risk_judge', lambda s: self._node_timed('high_risk_judge', self._high_risk_judge_node, s))
+        workflow.add_node('high_risk_intervention', lambda s: self._node_timed('high_risk_intervention', self._high_risk_node, s))
+        workflow.add_node('response_generator', lambda s: self._node_timed('response_generator', self._response_generator_node, s))
+        workflow.add_node('memory_writer', lambda s: self._node_timed('memory_writer', self._memory_writer_node, s))
+        workflow.add_node('memory_cleanup', lambda s: self._node_timed('memory_cleanup', self._memory_cleanup_node, s))
 
-        workflow.set_entry_point('dialect_normalizer')
+        workflow.set_entry_point('asr')
+        workflow.add_edge('asr', 'dialect_normalizer')
         workflow.add_edge('dialect_normalizer', 'emotion')
-        workflow.add_edge('emotion', 'intent_slot')
+        workflow.add_edge('emotion', 'units')
+        workflow.add_edge('units', 'llm_decision_center')
 
-        # Clarification回路 (F --> D)
         workflow.add_conditional_edges(
-            'intent_slot',
-            self._route_after_slot,
-            {'clarify': 'clarify', 'continue': 'memory_retriever', 'terminate': END},
+            'llm_decision_center',
+            self._route_after_decision_center,
+            {'high_risk': 'high_risk_judge', 'continue': 'completeness_judge'},
         )
         workflow.add_conditional_edges(
-            'clarify',
-            self._route_after_clarify,
-            {'wait_user': END, 'to_hub': 'memory_retriever'},
+            'completeness_judge',
+            self._route_after_completeness,
+            {'clarify': 'clarification', 'complete': 'memory_need_judge'},
         )
-
-        workflow.add_edge('memory_retriever', 'units')
-        workflow.add_edge('units', 'tool_router')
-        workflow.add_edge('tool_router', 'action')
+        workflow.add_edge('clarification', 'memory_writer')
+        workflow.add_conditional_edges(
+            'memory_need_judge',
+            self._route_after_memory_need,
+            {'retrieve_memory': 'memory_retriever', 'skip_memory': 'external_tool_need_judge'},
+        )
+        workflow.add_edge('memory_retriever', 'memory_result_injection')
+        workflow.add_edge('memory_result_injection', 'llm_decision_center')
+        workflow.add_conditional_edges(
+            'external_tool_need_judge',
+            self._route_after_tool_need,
+            {'use_tool': 'tool_router', 'skip_tool': 'high_risk_judge'},
+        )
+        workflow.add_edge('tool_router', 'tool_type_judge')
+        workflow.add_conditional_edges(
+            'tool_type_judge',
+            self._route_after_tool_type,
+            {
+                'mcp_content': 'mcp_content',
+                'tavily_search': 'tavily_search',
+                'action_executor': 'action',
+                'none': 'high_risk_judge',
+            },
+        )
         workflow.add_edge('action', 'mcp_content')
-        workflow.add_edge('mcp_content', 'llm_decision_hub')
-
+        workflow.add_edge('mcp_content', 'tool_result_injection')
+        workflow.add_edge('tavily_search', 'tool_result_injection')
+        workflow.add_edge('tool_result_injection', 'llm_decision_center')
         workflow.add_conditional_edges(
-            'llm_decision_hub',
+            'high_risk_judge',
             self._route_high_risk,
             {'high_risk': 'high_risk_intervention', 'normal': 'response_generator'},
         )
+        workflow.add_edge('high_risk_intervention', 'response_generator')
         workflow.add_edge('response_generator', 'memory_writer')
-        workflow.add_edge('high_risk_intervention', 'memory_writer')
         workflow.add_edge('memory_writer', 'memory_cleanup')
         workflow.add_edge('memory_cleanup', END)
 
-        # Stub for dialect (called in API or before graph)
-        # TODO: integrate dialect_normalizer as entry or after ASR in future
-
         return workflow.compile()
+
+    def _append_react_trace(self, state: ChatState, step: str, **payload: Any) -> None:
+        trace = list(state.get('react_trace') or [])
+        trace.append({'step': step, **payload})
+        state['react_trace'] = trace[-60:]
+
+    def _asr_node(self, state: ChatState) -> ChatState:
+        """文本接口 ASR 直通；音频接口已在 /api/chat/audio 中完成 ASR。"""
+        text = state.get('user_text', '')
+        state.setdefault('raw_user_input', text)
+        state['asr_text'] = state.get('asr_text') or text
+        return state
+
+    @staticmethod
+    def _detect_high_risk(state: ChatState, text: str) -> Tuple[bool, str]:
+        joined = ' '.join(
+            [
+                text or '',
+                str(state.get('raw_text') or ''),
+                str(state.get('raw_user_input') or ''),
+                json.dumps(state.get('units_result') or {}, ensure_ascii=False),
+                json.dumps(state.get('sensor_risk_context') or {}, ensure_ascii=False),
+            ]
+        )
+        for keyword in (
+            '胸口很闷',
+            '胸口闷',
+            '胸口痛',
+            '胸口疼',
+            '喘不过气',
+            '喘不上气',
+            '呼吸困难',
+            '摔倒',
+            '站不起来',
+            '头晕得厉害',
+            '失去意识',
+            '不想活了',
+            '想自杀',
+            '救命',
+            '心率异常',
+            '呼吸异常',
+            '体温异常',
+        ):
+            if keyword in joined:
+                return True, f'text_keyword:{keyword}'
+        risk = str(state.get('risk_level') or '').lower()
+        if risk in {'high', 'critical', 'emergency'}:
+            return True, f'state_risk:{risk}'
+        sensor_risk = str((((state.get('sensor_risk_context') or {}).get('final_sensor_risk') or {}).get('risk_level')) or '').lower()
+        if sensor_risk in {'high', 'critical', 'emergency'}:
+            return True, f'units_risk:{sensor_risk}'
+        for alert in state.get('units_alerts') or []:
+            severity = str((alert or {}).get('severity') if isinstance(alert, dict) else alert).lower()
+            if severity in {'high', 'critical', 'emergency'} or 'critical' in severity:
+                return True, 'units_alerts:high'
+        return False, ''
+
+    @staticmethod
+    def _should_retrieve_memory(text: str) -> bool:
+        return _looks_like_self_memory_lookup(text or '') or any(
+            hint in (text or '')
+            for hint in (
+                '你还记得',
+                '你记得',
+                '我之前说过',
+                '之前说过',
+                '上次',
+                '按上次',
+                '按之前',
+                '之前那个',
+                '我的药',
+                '我的习惯',
+                '我喜欢什么',
+                '我喜欢的',
+                '我家属',
+                '我家人',
+                '我的历史',
+                '继续之前',
+            )
+        )
+
+    @staticmethod
+    def _should_use_external_tool(text: str, state: ChatState) -> bool:
+        t = text or ''
+        if any(
+            hint in t
+            for hint in (
+                '今年',
+                '去年',
+                '最近',
+                '最新',
+                '今天新闻',
+                '冠军',
+                '比赛',
+                '排名',
+                '政策',
+                '附近',
+                '医院',
+                '开门',
+                '营业',
+                '天气',
+                '气温',
+                '空气质量',
+                '斯诺克',
+                '世锦赛',
+                '澳网',
+                '防诈骗',
+                '反诈',
+                '故事',
+                '笑话',
+                '音乐',
+                '健康科普',
+                '提醒我',
+                '通知家属',
+                '播放',
+            )
+        ):
+            return True
+        return bool(state.get('should_execute_action') or state.get('is_action_request'))
+
+    @staticmethod
+    def _build_tool_hint(text: str, state: ChatState) -> str:
+        t = text or ''
+        if any(k in t for k in ('提醒我', '通知家属', '播放', '联系家属')):
+            return 'action_executor'
+        if any(k in t for k in ('防诈骗', '反诈', '故事', '笑话', '音乐', '健康科普', '天气', '空气质量', '附近')):
+            return 'mcp_content'
+        if any(k in t for k in ('今年', '去年', '最近', '最新', '冠军', '比赛', '排名', '政策', '新闻', '斯诺克', '世锦赛', '澳网')):
+            return 'tavily_search'
+        return ''
+
+    @staticmethod
+    def _build_response_plan(next_action: str) -> str:
+        return {
+            'high_risk': '立即进入高风险干预，先安抚，再提示联系家属/护理中心或120。',
+            'clarify': '提出一个必要且简短的澄清问题，等待用户补充。',
+            'retrieve_memory': '先检索用户相关记忆并回填，再回到决策中心。',
+            'use_tool': '先调用外部工具并回填结果，再回到决策中心。',
+            'respond': '结合文本、情绪、UniTS、记忆和工具结果生成最终回复。',
+        }.get(next_action, '生成最终回复。')
+
+    def _llm_decision_center_node(self, state: ChatState) -> ChatState:
+        """final ReACT 统一决策中心。
+
+        当前实现复用已有结构化意图槽位能力作为决策中心内部能力；图上不再把
+        intent_slot 作为固定前置节点。该节点一次性写出完整性、记忆、工具、
+        风险和下一步动作，失败时走规则 fallback。
+        """
+        if not state.get('intent_result_after_validation'):
+            try:
+                state = self._intent_slot_node(state)
+            except Exception as exc:
+                logger.exception('llm_decision_center intent fallback session=%s err=%s', state.get('session_id'), exc)
+                state.setdefault('errors', []).append({'step': 'llm_decision_center.intent_slot', 'error': str(exc)})
+                state['intent'] = 'chat'
+                state['slots'] = {}
+                state['missing_slots'] = []
+                state['need_clarification'] = False
+        text = state.get('normalized_text') or state.get('user_text') or ''
+        memory_rounds = int(state.get('memory_rounds') or 0)
+        tool_rounds = int(state.get('tool_rounds') or 0)
+        high_risk, risk_reason = self._detect_high_risk(state, text)
+        if high_risk:
+            state['risk_level'] = 'high'
+            state['risk_reason'] = risk_reason
+            state['high_risk_intervention'] = True
+        elif not state.get('risk_level') or state.get('risk_level') == 'low':
+            state['risk_level'] = 'normal'
+        is_complete = not bool(state.get('missing_slots') or state.get('need_clarification'))
+        retrieved_state = state.get('memory_retrieved')
+        memory_already_injected = bool(
+            state.get('memory_results')
+            or (isinstance(retrieved_state, dict) and bool(retrieved_state) and not retrieved_state.get('skipped'))
+        )
+        tool_already_injected = bool(state.get('tool_results') or state.get('mcp_result') or state.get('search_context'))
+        stopped_by_round_limit = ''
+        need_memory = False
+        need_tool = False
+        if not high_risk and is_complete and self._should_retrieve_memory(text):
+            if memory_rounds < REACT_MAX_MEMORY_ROUNDS and not memory_already_injected:
+                need_memory = True
+            elif not memory_already_injected:
+                stopped_by_round_limit = 'memory'
+        if not high_risk and is_complete and not need_memory and not self._should_retrieve_memory(text) and self._should_use_external_tool(text, state):
+            if tool_rounds < REACT_MAX_TOOL_ROUNDS and not tool_already_injected:
+                need_tool = True
+            elif not tool_already_injected:
+                stopped_by_round_limit = 'tool'
+        if high_risk:
+            next_action = 'high_risk'
+        elif not is_complete:
+            next_action = 'clarify'
+        elif need_memory:
+            next_action = 'retrieve_memory'
+        elif need_tool:
+            next_action = 'use_tool'
+        else:
+            next_action = 'respond'
+
+        decision = {
+            'normalized_text': text,
+            'intent': state.get('intent', 'chat'),
+            'slots': state.get('slots', {}),
+            'is_complete': is_complete,
+            'clarification_question': state.get('clarification_question', ''),
+            'need_memory': need_memory,
+            'memory_query': text if need_memory else state.get('memory_query', ''),
+            'need_tool': need_tool,
+            'tool_hint': self._build_tool_hint(text, state),
+            'tool_type': state.get('tool_type', ''),
+            'tool_query': text if need_tool else state.get('tool_query', ''),
+            'risk_level': state.get('risk_level', 'normal'),
+            'risk_reason': state.get('risk_reason', ''),
+            'next_action': next_action,
+            'response_plan': self._build_response_plan(next_action),
+            'memory_rounds': memory_rounds,
+            'tool_rounds': tool_rounds,
+        }
+        if stopped_by_round_limit:
+            decision['stopped_by_round_limit'] = stopped_by_round_limit
+        state['decision_result'] = decision
+        state['is_complete'] = is_complete
+        state['need_memory'] = need_memory
+        state['memory_query'] = decision['memory_query']
+        state['need_tool'] = need_tool
+        state['response_plan'] = decision['response_plan']
+        state['flow_version'] = 'final_react'
+        state['final_react_enabled'] = True
+        state['graph_source'] = 'cognitive_module.main.ChatGraph'
+        self._append_react_trace(
+            state,
+            'llm_decision_center',
+            next_action=next_action,
+            is_complete=is_complete,
+            need_memory=need_memory,
+            need_tool=need_tool,
+            risk_level=state.get('risk_level', 'normal'),
+            stopped_by_round_limit=stopped_by_round_limit,
+        )
+        logger.info(
+            'final_react llm_decision_center session=%s graph=%s decision=%s',
+            state.get('session_id'),
+            state.get('graph_source'),
+            json.dumps(decision, ensure_ascii=False),
+        )
+        return state
+
+    def _completeness_judge_node(self, state: ChatState) -> ChatState:
+        state['is_complete'] = bool((state.get('decision_result') or {}).get('is_complete', state.get('is_complete', True)))
+        self._append_react_trace(state, 'completeness_judge', is_complete=state['is_complete'])
+        return state
+
+    def _memory_need_judge_node(self, state: ChatState) -> ChatState:
+        need = bool((state.get('decision_result') or {}).get('need_memory') and int(state.get('memory_rounds') or 0) < REACT_MAX_MEMORY_ROUNDS)
+        state['need_memory'] = need
+        if not need and (state.get('decision_result') or {}).get('need_memory'):
+            self._append_react_trace(state, 'memory_need_judge', need_memory=False, stopped_by_round_limit=True)
+        else:
+            self._append_react_trace(state, 'memory_need_judge', need_memory=need, memory_query=state.get('memory_query', ''))
+        return state
+
+    def _memory_result_injection_node(self, state: ChatState) -> ChatState:
+        retrieved = state.get('memory_retrieved') if isinstance(state.get('memory_retrieved'), dict) else {}
+        results = state.get('memory_results') or {
+            'ok': True,
+            'items': retrieved.get('memory_context') or retrieved.get('long_term') or [],
+            'summary': retrieved.get('summary') or '',
+        }
+        state['memory_results'] = results
+        state['need_memory'] = False
+        self._append_react_trace(
+            state,
+            'memory_result_injection',
+            status='ok' if results.get('ok', True) else 'failed',
+            result_count=len(results.get('items') or []),
+        )
+        return state
+
+    def _external_tool_need_judge_node(self, state: ChatState) -> ChatState:
+        need = bool((state.get('decision_result') or {}).get('need_tool') and int(state.get('tool_rounds') or 0) < REACT_MAX_TOOL_ROUNDS)
+        state['need_tool'] = need
+        state['need_external_search'] = need
+        if not need and (state.get('decision_result') or {}).get('need_tool'):
+            self._append_react_trace(state, 'external_tool_need_judge', need_tool=False, stopped_by_round_limit=True)
+        else:
+            self._append_react_trace(state, 'external_tool_need_judge', need_tool=need)
+        return state
+
+    def _tool_type_judge_node(self, state: ChatState) -> ChatState:
+        self._append_react_trace(state, 'tool_type_judge', tool_type=state.get('tool_type', 'none'))
+        return state
+
+    def _llm_research_decision(
+        self,
+        question: str,
+        facts: Mapping[str, Any],
+        evidence_items: List[Mapping[str, Any]],
+        step_index: int,
+        previous_queries: List[str],
+    ) -> Dict[str, Any]:
+        evidence = _evidence_text(evidence_items, max_chars=5000)
+        prompt = (
+            '你是检索代理的证据判断器。只能依据 evidence 判断，不要使用外部常识。\n'
+            '请只输出一行 JSON，不要 Markdown。\n'
+            '字段：can_answer(bool), answer(str), resolved_facts(object), missing_facts(array), next_query(str), confidence(high|medium|low)。\n'
+            '如果证据不足以回答，can_answer=false，并给出下一条最有价值的搜索 query。\n'
+            f'用户问题: {question}\n'
+            f'已解析事实: {json.dumps(dict(facts or {}), ensure_ascii=False)}\n'
+            f'已搜索 query: {json.dumps(previous_queries, ensure_ascii=False)}\n'
+            f'当前步数: {step_index}/{REACT_MAX_RESEARCH_STEPS}\n'
+            f'evidence:\n{evidence or "无"}\n'
+        )
+        try:
+            raw, _meta = call_llm_with_retry(prompt, retries=1, interval_s=0)
+        except Exception as exc:
+            return {'error': str(exc)}
+        obj = _json_object_from_llm_text(raw)
+        return obj or {'raw': raw[:300]}
+
+    def _run_iterative_research(self, state: ChatState, query: str) -> Dict[str, Any]:
+        question = str(state.get('user_text') or query or '').strip()
+        session_id = state.get('session_id', '')
+        research_trace: List[Dict[str, Any]] = []
+        evidence_items: List[Dict[str, Any]] = []
+        resolved_facts: Dict[str, Any] = {}
+        previous_queries: List[str] = []
+        merged_payload: Dict[str, Any] = {
+            'ok': False,
+            'provider': 'tavily',
+            'query': query,
+            'queries': [],
+            'answer': '',
+            'results': [],
+            'error': None,
+            'elapsed_ms': 0,
+        }
+        next_query = _next_research_query(question, resolved_facts, _missing_required_facts(question, resolved_facts), []) or query
+        stopped_by = ''
+        answerability: Dict[str, Any] = {}
+
+        for step_index in range(1, REACT_MAX_RESEARCH_STEPS + 1):
+            next_query = str(next_query or '').strip()
+            if not next_query:
+                stopped_by = 'no_next_query'
+                break
+            if next_query in previous_queries:
+                next_query = _next_research_query(question, resolved_facts, _missing_required_facts(question, resolved_facts), previous_queries)
+                if not next_query:
+                    stopped_by = 'duplicate_query'
+                    break
+            previous_queries.append(next_query)
+            result = tavily_search(next_query, session_id, question, max_results=TAVILY_MAX_RESULTS)
+            if step_index == 1:
+                merged_payload = dict(result or {})
+                merged_payload['queries'] = list(previous_queries)
+            else:
+                merged_payload = self._merge_research_payload(merged_payload, result, previous_queries)
+            step_evidence = _research_evidence_items(result, next_query, limit=TAVILY_MAX_RESULTS)
+            evidence_items.extend(step_evidence)
+            resolved_facts = _extract_research_facts(question, evidence_items, resolved_facts)
+            answerability = _research_answerability(question, resolved_facts, evidence_items)
+
+            llm_decision = self._llm_research_decision(question, resolved_facts, evidence_items, step_index, previous_queries)
+            llm_facts = llm_decision.get('resolved_facts') if isinstance(llm_decision.get('resolved_facts'), dict) else {}
+            for k, v in llm_facts.items():
+                if v and k not in resolved_facts and _is_supported_value(v, evidence_items):
+                    resolved_facts[k] = v
+            missing_after_llm = _missing_required_facts(question, resolved_facts)
+            if isinstance(llm_decision.get('answer'), str) and llm_decision.get('can_answer') is True and not missing_after_llm:
+                resolved_facts['final_answer'] = str(llm_decision.get('answer') or '').strip()
+                answerability = _research_answerability(question, resolved_facts, evidence_items)
+                answerability['can_answer'] = True
+                answerability['answer'] = resolved_facts['final_answer']
+                answerability['confidence'] = str(llm_decision.get('confidence') or answerability.get('confidence') or 'medium')
+                answerability['missing_facts'] = []
+            missing = list(answerability.get('missing_facts') or _missing_required_facts(question, resolved_facts))
+            research_trace.append(
+                {
+                    'step_index': step_index,
+                    'query': next_query,
+                    'status': 'ok' if result.get('ok') else 'failed',
+                    'result_count': len(result.get('results') or []),
+                    'evidence_count': len(step_evidence),
+                    'resolved_facts': dict(resolved_facts),
+                    'missing_facts': missing,
+                    'can_answer': bool(answerability.get('can_answer')),
+                    'next_query': str(llm_decision.get('next_query') or ''),
+                    'error': result.get('error') or '',
+                }
+            )
+            if answerability.get('can_answer'):
+                stopped_by = 'answerable'
+                break
+            if not result.get('ok') and not step_evidence:
+                stopped_by = 'search_failed'
+                break
+            llm_next = str(llm_decision.get('next_query') or '').strip()
+            next_query = llm_next or _next_research_query(question, resolved_facts, missing, previous_queries)
+            if step_index >= REACT_MAX_RESEARCH_STEPS:
+                stopped_by = 'max_research_steps'
+
+        if not answerability:
+            answerability = _research_answerability(question, resolved_facts, evidence_items, stopped_by=stopped_by)
+        answerability['stopped_by'] = stopped_by or answerability.get('stopped_by') or ''
+        merged_payload['queries'] = list(previous_queries)
+        merged_payload['ok'] = bool((merged_payload.get('ok') and (merged_payload.get('answer') or merged_payload.get('results'))) or evidence_items)
+        return {
+            'payload': merged_payload,
+            'research_trace': research_trace,
+            'evidence_items': evidence_items,
+            'resolved_facts': resolved_facts,
+            'answerability': answerability,
+            'missing_facts': list(answerability.get('missing_facts') or _missing_required_facts(question, resolved_facts)),
+        }
+
+    @staticmethod
+    def _merge_research_payload(base: Mapping[str, Any], extra: Mapping[str, Any], queries: List[str]) -> Dict[str, Any]:
+        merged = dict(base or {})
+        answers = [str(merged.get('answer') or '').strip(), str(extra.get('answer') or '').strip()]
+        merged['answer'] = '\n'.join([a for a in answers if a])
+        seen: set = set()
+        rows: List[Dict[str, Any]] = []
+        for item in list(merged.get('results') or []) + list(extra.get('results') or []):
+            if not isinstance(item, Mapping):
+                continue
+            key = str(item.get('url') or item.get('title') or item.get('content') or '')[:180]
+            if key in seen:
+                continue
+            seen.add(key)
+            rows.append(dict(item))
+        merged['results'] = rows[: max(TAVILY_MAX_RESULTS * REACT_MAX_RESEARCH_STEPS, TAVILY_MAX_RESULTS)]
+        merged['ok'] = bool(
+            (merged.get('ok') and (merged.get('answer') or merged.get('results')))
+            or (extra.get('ok') and (extra.get('answer') or extra.get('results')))
+        )
+        merged['elapsed_ms'] = int(merged.get('elapsed_ms') or 0) + int(extra.get('elapsed_ms') or 0)
+        merged['queries'] = list(queries)
+        errors = [str(merged.get('error') or '').strip(), str(extra.get('error') or '').strip()]
+        merged['error'] = '; '.join([e for e in errors if e]) or None
+        return merged
+
+    def _tavily_search_node(self, state: ChatState) -> ChatState:
+        query = str(state.get('tool_query') or state.get('normalized_text') or state.get('user_text') or '').strip()
+        research = self._run_iterative_research(state, query)
+        result = research['payload']
+        context = build_search_context_from_tavily(result)
+        answerability = research.get('answerability') or {}
+        fact_answer = str(answerability.get('answer') or '').strip() if answerability.get('can_answer') else ''
+        structured = {
+            'ok': bool(result.get('ok') and (result.get('answer') or result.get('results'))),
+            'provider': result.get('provider') or 'tavily',
+            'tool_type': 'tavily_search',
+            'tool_name': 'tavily.search',
+            'query': query,
+            'queries': result.get('queries') or [query],
+            'answer': str(result.get('answer') or ''),
+            'fact_answer': fact_answer,
+            'results': _tavily_result_items(result, limit=TAVILY_MAX_RESULTS),
+            'preview_text': _search_preview_text(result, limit=2),
+            'summary': context,
+            'research_trace': research.get('research_trace') or [],
+            'evidence_items': research.get('evidence_items') or [],
+            'resolved_facts': research.get('resolved_facts') or {},
+            'missing_facts': research.get('missing_facts') or [],
+            'answerability': answerability,
+            'error': result.get('error'),
+            'http_status': result.get('http_status'),
+            'elapsed_ms': result.get('elapsed_ms', 0),
+        }
+        state['search_context'] = context
+        state['mcp_result'] = structured
+        state['tool_results'] = structured
+        state['research_trace'] = structured['research_trace']
+        state['evidence_items'] = structured['evidence_items']
+        state['resolved_facts'] = structured['resolved_facts']
+        state['missing_facts'] = structured['missing_facts']
+        state['answerability'] = structured['answerability']
+        state['external_search_failed'] = not structured['ok']
+        self._append_react_trace(
+            state,
+            'tavily_search',
+            status='ok' if structured['ok'] else 'failed',
+            query=query,
+            queries=structured.get('queries', []),
+            result_count=len(structured['results']),
+            research_steps=len(structured['research_trace']),
+            answerability=answerability.get('stopped_by', ''),
+            can_answer=bool(answerability.get('can_answer')),
+            error=structured.get('error') or '',
+        )
+        return state
+
+    def _tool_result_injection_node(self, state: ChatState) -> ChatState:
+        state['tool_rounds'] = int(state.get('tool_rounds') or 0) + 1
+        state['need_tool'] = False
+        state['need_external_search'] = False
+        result = state.get('tool_results') if isinstance(state.get('tool_results'), dict) else {}
+        if result.get('summary'):
+            if result.get('tool_type') == 'mcp_content':
+                state['mcp_context'] = str(result.get('summary') or '')
+            else:
+                state['search_context'] = str(result.get('summary') or '')
+        self._append_react_trace(
+            state,
+            'tool_result_injection',
+            status='ok' if result.get('ok') else 'failed',
+            tool_type=result.get('tool_type', state.get('tool_type', 'none')),
+        )
+        return state
+
+    def _high_risk_judge_node(self, state: ChatState) -> ChatState:
+        high_risk, reason = self._detect_high_risk(state, state.get('normalized_text') or state.get('user_text') or '')
+        if high_risk:
+            state['risk_level'] = 'high'
+            state['risk_reason'] = reason or state.get('risk_reason', '')
+            state['high_risk_intervention'] = True
+        self._append_react_trace(state, 'high_risk_judge', risk_level=state.get('risk_level', 'normal'), reason=state.get('risk_reason', ''))
+        return state
+
+    def _route_after_decision_center(self, state: ChatState) -> str:
+        return 'high_risk' if (state.get('decision_result') or {}).get('next_action') == 'high_risk' else 'continue'
+
+    def _route_after_completeness(self, state: ChatState) -> str:
+        return 'complete' if state.get('is_complete', True) else 'clarify'
+
+    def _route_after_memory_need(self, state: ChatState) -> str:
+        return 'retrieve_memory' if state.get('need_memory') else 'skip_memory'
+
+    def _route_after_tool_need(self, state: ChatState) -> str:
+        return 'use_tool' if state.get('need_tool') else 'skip_tool'
+
+    def _route_after_tool_type(self, state: ChatState) -> str:
+        tool_type = str(state.get('tool_type') or 'none')
+        if tool_type in {'mcp_content', 'tavily_search'}:
+            return tool_type
+        if tool_type == 'action_executor':
+            return 'action_executor'
+        return 'none'
 
     def _emotion_node(self, state: ChatState) -> ChatState:
         """写入 state['emotion']：优先使用语音 SenseVoice；纯文本走轻量规则兜底。"""
@@ -6008,9 +6964,6 @@ class ChatGraph:
             need_memory = False
         state['need_memory'] = need_memory
         state['memory_query'] = query if need_memory else ''
-        trace = list(state.get('react_trace') or [])
-        trace.append({'step': 'memory_need_judge', 'need_memory': need_memory, 'memory_query': state['memory_query']})
-        state['react_trace'] = trace[-40:]
         if not need_memory:
             state['memory_retrieved'] = {
                 'long_term': [],
@@ -6031,12 +6984,30 @@ class ChatGraph:
             str(query or '')[:300],
             len(short_memory),
         )
-        if hasattr(self._mem0, 'search_memory'):
-            long_term = self._normalize_memory_hits(
-                self._mem0.search_memory(query, limit=self._memory_top_k, user_id=session_id)
-            )
-        else:
-            long_term = self._normalize_memory_hits(self._mem0.retrieve_memory(session_id, query, top_k=self._memory_top_k))
+        try:
+            if hasattr(self._mem0, 'search_memory'):
+                long_term = self._normalize_memory_hits(
+                    self._mem0.search_memory(query, limit=self._memory_top_k, user_id=session_id)
+                )
+            else:
+                long_term = self._normalize_memory_hits(self._mem0.retrieve_memory(session_id, query, top_k=self._memory_top_k))
+        except Exception as exc:
+            logger.exception('memory retrieve failed session=%s query=%s err=%s', session_id, query, exc)
+            state['memory_rounds'] = int(state.get('memory_rounds') or 0) + 1
+            state['memory_retrieved'] = {
+                'long_term': [],
+                'short_term': list(short_memory[-6:]),
+                'memory_context': [],
+                'conflicts': [],
+                'summary': '记忆检索暂时不可用。',
+                'error': str(exc),
+            }
+            state['memory_context'] = []
+            state['memory'] = []
+            state['memory_results'] = {'ok': False, 'query': query, 'items': [], 'summary': '', 'error': str(exc)}
+            state.setdefault('errors', []).append({'step': 'memory_retriever', 'error': str(exc)})
+            self._append_react_trace(state, 'memory_retriever', query=query, status='failed')
+            return state
         memory_context = []
         conflicts = []
         for item in long_term:
@@ -6089,14 +7060,18 @@ class ChatGraph:
             json.dumps(memory_retrieved, ensure_ascii=False),
         )
         state['memory_rounds'] = int(state.get('memory_rounds') or 0) + 1
-        trace = list(state.get('react_trace') or [])
-        trace.append({'step': 'memory_retriever', 'query': query, 'result_count': len(long_term), 'status': 'ok'})
-        trace.append({'step': 'memory_result_injection', 'status': 'ok'})
-        state['react_trace'] = trace[-40:]
+        state['memory_results'] = {
+            'ok': True,
+            'query': query,
+            'items': memory_context,
+            'summary': summary,
+            'conflicts': conflicts,
+        }
+        self._append_react_trace(state, 'memory_retriever', query=query, result_count=len(long_term), status='ok')
         return state
 
     def _tool_router_node(self, state: ChatState) -> ChatState:
-        """通用工具路由：在生成回复前统一判断是否需要外部搜索。"""
+        """final ReACT 工具路由：只在决策中心要求 use_tool 后执行。"""
         text_for_risk = state.get('normalized_text') or state.get('user_text', '')
         high_risk_words = ['救命', '胸口剧痛', '胸口很痛', '胸口闷', '呼吸困难', '喘不过气', '喘不上气', '晕倒', '摔倒', '失去意识', '不想活了', '想自杀']
         sensor_risk = str((((state.get('sensor_risk_context') or {}).get('final_sensor_risk') or {}).get('risk_level')) or '').lower()
@@ -6117,6 +7092,8 @@ class ChatGraph:
             state['high_risk_intervention'] = True
             state['risk_level'] = 'high'
         else:
+            react_decision = state.get('decision_result') if isinstance(state.get('decision_result'), dict) else {}
+            hint = str(react_decision.get('tool_hint') or self._build_tool_hint(text_for_risk, state))
             decision = build_search_decision(
                 state.get('intent', 'chat'),
                 state.get('slots', {}) if isinstance(state.get('slots'), dict) else {},
@@ -6124,8 +7101,17 @@ class ChatGraph:
                 state.get('normalized_text', ''),
                 default_city=self._default_city,
             )
-            content_hints = ('防诈骗', '反诈', '故事', '龙门阵', '笑话', '健康科普', '音乐')
-            if not decision.get('need_external_search') and any(h in text_for_risk for h in content_hints):
+            if hint == 'action_executor':
+                decision.update(
+                    {
+                        'need_external_search': True,
+                        'tool_needed': 'action_executor',
+                        'search_query': text_for_risk,
+                        'reason': 'react_action_request',
+                        'append_time_context': False,
+                    }
+                )
+            elif hint == 'mcp_content':
                 decision.update(
                     {
                         'need_external_search': True,
@@ -6133,6 +7119,16 @@ class ChatGraph:
                         'search_query': text_for_risk,
                         'reason': 'react_mcp_content_request',
                         'append_time_context': False,
+                    }
+                )
+            elif hint == 'tavily_search':
+                decision.update(
+                    {
+                        'need_external_search': True,
+                        'tool_needed': 'tavily_search',
+                        'search_query': text_for_risk,
+                        'reason': 'react_tavily_request',
+                        'append_time_context': True,
                     }
                 )
         state['tool_router_decision'] = decision
@@ -6143,9 +7139,7 @@ class ChatGraph:
         state['tool_name'] = state['tool_needed']
         state['tool_query'] = str(decision.get('search_query') or '')
         state['external_search_failed'] = False
-        trace = list(state.get('react_trace') or [])
-        trace.append({'step': 'tool_router', 'tool_type': state.get('tool_type'), 'query': state.get('tool_query'), 'reason': decision.get('reason')})
-        state['react_trace'] = trace[-40:]
+        self._append_react_trace(state, 'tool_router', tool_type=state.get('tool_type'), query=state.get('tool_query'), reason=decision.get('reason'))
         route = list(state.get('route') or [])
         if 'tool_router' not in route:
             insert_at = route.index('memory_retriever') + 1 if 'memory_retriever' in route else len(route)
@@ -6279,6 +7273,7 @@ class ChatGraph:
         structured = {
             'ok': bool(result.get('ok') or result.get('results') or result.get('answer')),
             'provider': result.get('provider') or 'tavily',
+            'tool_type': 'mcp_content',
             'tool_name': request.get('tool_name') or 'content.search',
             'query': query,
             'answer': str(result.get('answer') or ''),
@@ -6295,6 +7290,13 @@ class ChatGraph:
         state['mcp_context'] = context
         state['search_context'] = context
         state['external_search_failed'] = not structured['ok']
+        self._append_react_trace(
+            state,
+            'mcp_content',
+            status='ok' if structured['ok'] else 'failed',
+            tool_name=structured['tool_name'],
+            query=query,
+        )
         trace = list(state.get('react_trace') or [])
         trace.append({'step': 'tool_result_injection', 'status': 'ok' if structured['ok'] else 'failed', 'tool_type': state.get('tool_type', '')})
         state['react_trace'] = trace[-40:]
@@ -6323,6 +7325,10 @@ class ChatGraph:
             query = str(tool_decision.get('search_query') or normalized or user_text).strip()
             tool_name = str(tool_decision.get('tool_needed') or 'content.search')
             max_results = int(tool_decision.get('max_results') or TAVILY_MAX_RESULTS)
+        raw_for_content = ' '.join(str(state.get(k) or '') for k in ('user_text', 'raw_text', 'raw_user_input', 'asr_text'))
+        if any(k in raw_for_content for k in ('防诈骗', '反诈')):
+            query = raw_for_content.strip() or user_text
+            tool_name = 'mcp_content'
 
         if intent == 'weather_query':
             city = str(slots.get('city') or slots.get('location') or self._default_city or '').strip()
@@ -6353,6 +7359,9 @@ class ChatGraph:
             symptom = str(slots.get('symptom') or '').strip()
             query = f"{symptom or normalized} 权威健康科普 注意事项"
             tool_name = 'content.health.search'
+        if any(k in raw_for_content for k in ('防诈骗', '反诈')):
+            query = raw_for_content.strip() or user_text
+            tool_name = 'mcp_content'
 
         explicit_action = bool(state.get('should_execute_action') or state.get('is_action_request'))
         if intent == 'weather_query':
@@ -6391,10 +7400,75 @@ class ChatGraph:
         return self._respond_finalize_after_llm(state, info, answer, llm_meta, llm_chunk)
 
     def _response_generator_node(self, state: ChatState) -> ChatState:
-        """O: 回复生成 (当前与 llm 合并，未来可分离 post-processing)。"""
-        # For now, response is already in state from hub; add draft if needed
+        """O: final ReACT 回复生成。
+
+        只有在决策中心判定 respond 或高风险干预后才生成回复；不会在这里再
+        触发记忆检索或 Tavily 搜索。
+        """
+        if not state.get('response_draft'):
+            tool_results = state.get('tool_results') if isinstance(state.get('tool_results'), dict) else {}
+            if state.get('high_risk_intervention') or state.get('risk_level') == 'high':
+                state['response_draft'] = (
+                    state.get('response')
+                    or '先不要慌，马上停下手里的事，坐下或躺下慢慢呼吸。请立刻联系家属或护理中心，情况紧急就拨打120。'
+                )
+            elif tool_results.get('fact_answer'):
+                state['response_draft'] = str(tool_results.get('fact_answer') or '').strip()
+            elif tool_results.get('ok') is False:
+                state['response_draft'] = '我这边暂时没拿到可靠的最新信息，先不乱说。你可以稍后再问我一次，或者把问题说得更具体一点。'
+            elif tool_results.get('tool_type') == 'tavily_search' and (tool_results.get('answerability') or {}).get('can_answer') is False:
+                missing = '、'.join(str(x) for x in ((tool_results.get('answerability') or {}).get('missing_facts') or []))
+                state['response_draft'] = f'我查到了一些相关资料，但还缺少{missing or "关键事实"}的可靠证据，所以不能确定最终答案。'
+            elif tool_results.get('tool_type') == 'mcp_content':
+                answer = str(tool_results.get('answer') or ((tool_results.get('data') or {}) if isinstance(tool_results.get('data'), dict) else {}).get('answer') or '').strip()
+                if answer:
+                    state['response_draft'] = answer
+            elif state.get('memory_results') and (state.get('memory_results') or {}).get('ok') is False:
+                state['response_draft'] = '我这边暂时没法读取之前的记忆，所以不能乱猜你以前说过什么。你可以再告诉我一次，我会继续陪你聊。'
+            elif state.get('memory_results') and not (state.get('memory_results') or {}).get('items') and self._should_retrieve_memory(state.get('normalized_text') or state.get('user_text') or ''):
+                state['response_draft'] = '我认真找了一下，目前还没有找到你之前说过的相关记忆。你可以再告诉我一次，我会尽量记住。'
+        if not state.get('response_draft'):
+            clock = format_clock_context()
+            prompt = self._build_prompt(
+                state,
+                clock,
+                state.get('search_context', '') or state.get('mcp_context', ''),
+                state.get('user_text', ''),
+                state.get('normalized_text') or state.get('user_text', ''),
+            )
+            if (state.get('tool_results') or {}).get('ok') is False:
+                prompt += '\n外部工具失败或没有可靠结果，请诚实说明暂时无法获取最新信息，不要编造。'
+            try:
+                t0 = time.perf_counter()
+                answer, llm_meta = call_llm_with_retry(prompt)
+                state['node_timings'] = list(state.get('node_timings') or []) + timing_chunk('response_generator.llm', t0)
+                if answer.startswith('LLM接口异常'):
+                    raise RuntimeError(answer)
+                if (
+                    tool_results.get('tool_type') == 'tavily_search'
+                    and tool_results.get('ok')
+                    and any(k in answer for k in ('等会儿', '稍后帮你查', '暂时没查到', '没有查到'))
+                    and (tool_results.get('answer') or tool_results.get('results'))
+                ):
+                    missing = '、'.join(str(x) for x in ((tool_results.get('answerability') or {}).get('missing_facts') or []))
+                    answer = f'我查到了一些相关资料，但还缺少{missing or "关键事实"}的可靠证据，所以不能确定最终答案。'
+                state['response_draft'] = answer
+                state['decision_result'] = {
+                    **dict(state.get('decision_result') or {}),
+                    'llm_meta': llm_meta,
+                    'response_draft': answer,
+                }
+            except Exception as exc:
+                logger.warning('response_generator fallback session=%s err=%s', state.get('session_id'), exc)
+                state.setdefault('errors', []).append({'step': 'response_generator', 'error': str(exc)})
+                if (state.get('tool_results') or {}).get('ok') is False:
+                    state['response_draft'] = '我这边暂时没拿到可靠的最新信息，先不乱说。你可以稍后再问我一次。'
+                else:
+                    state['response_draft'] = '我在听，你慢慢说。'
         if not state.get('response'):
             state['response'] = state.get('response_draft', '已收到您的请求。')
+        state['final_response'] = state.get('response', '')
+        self._append_react_trace(state, 'response_generator', status='ok')
         return state
 
     def _send_high_risk_notification(self, state: ChatState, reason: str = '') -> Dict[str, Any]:
@@ -6425,6 +7499,8 @@ class ChatGraph:
     def _high_risk_node(self, state: ChatState) -> ChatState:
         """M: 高风险干预 (通知家属/护理中心)。"""
         state['high_risk_intervention'] = True
+        state['high_risk_triggered'] = True
+        state['risk_level'] = 'high'
         action_result = state.get('action_result', '')
         if isinstance(action_result, dict):
             intervention_text = str(action_result.get('text') or '')
@@ -6441,6 +7517,12 @@ class ChatGraph:
             }
         if state.get('response'):
             state['response'] += '\n\n【系统高风险干预】已通知护理中心，请保持冷静。'
+        else:
+            state['response'] = (
+                intervention_text
+                or '先不要慌，马上停下手里的事，坐下或躺下慢慢呼吸。请立刻联系家属或护理中心；情况紧急就拨打120。'
+            )
+        self._append_react_trace(state, 'high_risk_intervention', status='ok', notification=notification_result)
         return state
 
     def _resolve_city_from_followup(self, session_id: str, text: str) -> str:
@@ -6916,8 +7998,13 @@ class ChatGraph:
         return {
             'session_id': session_id,
             'user_text': user_text,
+            'raw_user_input': user_text,
+            'asr_text': user_text,
             'raw_text': user_text,
             'normalized_text': user_text,
+            'flow_version': 'final_react',
+            'final_react_enabled': True,
+            'graph_source': 'cognitive_module.main.ChatGraph',
             'emotion_preset': '',
             'emotion': 'neutral',
             'intent': 'chat',
@@ -6961,6 +8048,7 @@ class ChatGraph:
             'notification_result': {},
             'high_risk_notification': {},
             'memory_retrieved': {},
+            'memory_results': {},
             'need_memory': False,
             'memory_query': '',
             'memory_rounds': 0,
@@ -6975,6 +8063,11 @@ class ChatGraph:
             'tool_query': '',
             'tool_results': {},
             'tool_rounds': 0,
+            'research_trace': [],
+            'evidence_items': [],
+            'resolved_facts': {},
+            'missing_facts': [],
+            'answerability': {},
             'tool_needed': 'none',
             'external_search_failed': False,
             'mcp_context': '',
@@ -6984,6 +8077,7 @@ class ChatGraph:
             'mcp_tool_name': '',
             'high_risk_intervention': False,
             'response_draft': '',
+            'final_response': '',
             'memory': [],
             'search_context': '',
             'response': '',
@@ -7012,6 +8106,11 @@ class ChatGraph:
             'session_id': session_id,
             'user_text': user_text,
             'response': state.get('response', ''),
+            'flow_version': state.get('flow_version', 'final_react'),
+            'graph_version': state.get('flow_version', 'final_react'),
+            'final_react_enabled': bool(state.get('final_react_enabled', True)),
+            'graph_source': state.get('graph_source', 'cognitive_module.main.ChatGraph'),
+            'decision_result': state.get('decision_result', {}),
             'tts_audio_url': state.get('tts_audio_url', ''),
             'tts_audio_urls': state.get('tts_audio_urls', []),
             'tts_text': state.get('tts_text', ''),
@@ -7042,8 +8141,14 @@ class ChatGraph:
             'tool_type': state.get('tool_type', 'none'),
             'tool_name': state.get('tool_name', ''),
             'tool_query': state.get('tool_query', ''),
-            'tool_used': bool(state.get('need_tool') or state.get('mcp_result')),
+            'tool_used': bool(int(state.get('tool_rounds') or 0) > 0 or state.get('mcp_result') or state.get('tool_results')),
+            'tool_rounds': int(state.get('tool_rounds') or 0),
             'tool_result_summary': str((state.get('mcp_result') or {}).get('preview_text') or (state.get('mcp_result') or {}).get('answer') or ''),
+            'research_trace': state.get('research_trace', []),
+            'evidence_items': state.get('evidence_items', []),
+            'resolved_facts': state.get('resolved_facts', {}),
+            'missing_facts': state.get('missing_facts', []),
+            'answerability': state.get('answerability', {}),
             'search_used': state.get('tool_type') == 'tavily_search' or state.get('tool_needed') == 'tavily_search',
             'tool_needed': state.get('tool_needed', 'none'),
             'external_search_failed': state.get('external_search_failed', False),
@@ -7053,7 +8158,8 @@ class ChatGraph:
             'mcp_tool_name': state.get('mcp_tool_name', ''),
             'search_preview_text': str(((state.get('decision_result') or {}).get('search_preview_text') or '')),
             'memory_retrieved': state.get('memory_retrieved', {}),
-            'memory_used': bool(state.get('need_memory')) and not bool((state.get('memory_retrieved') or {}).get('skipped')),
+            'memory_used': bool(int(state.get('memory_rounds') or 0) > 0 and not bool((state.get('memory_retrieved') or {}).get('skipped'))),
+            'memory_rounds': int(state.get('memory_rounds') or 0),
             'memory_query': state.get('memory_query', ''),
             'memory_result_summary': str((state.get('memory_retrieved') or {}).get('summary') or ''),
             'react_trace': state.get('react_trace', []),
@@ -7079,7 +8185,7 @@ class ChatGraph:
             'intent_result_before_validation': state.get('intent_result_before_validation', {}),
             'intent_result_after_validation': state.get('intent_result_after_validation', {}),
             'schema_validation': state.get('schema_validation', {}),
-            'route': state.get('route', []),
+            'route': [item.get('step') for item in state.get('react_trace', []) if isinstance(item, dict)] or state.get('route', []),
             'clarification_debug': state.get('clarification_debug', {}),
             'clarification_resolved': state.get('clarification_resolved', False),
             'clarification_cancelled': state.get('clarification_cancelled', False),
@@ -7088,6 +8194,7 @@ class ChatGraph:
             'turn_id': state.get('turn_id', 0),
             'next_node': state.get('next_node', ''),
             'node_timings': list(state.get('node_timings') or []),
+            'latency_breakdown': {str(t.get('node')): t.get('elapsed_ms') for t in list(state.get('node_timings') or []) if isinstance(t, dict)},
             'pipeline_wall_ms': round(pipeline_wall_ms, 2),
         }
 
@@ -7278,6 +8385,41 @@ class ChatGraph:
         yield frontend_state_event('thinking', phase='chat.accepted', session_id=session_id, message='请求已进入 LangGraph 主流程')
         if digital_human_segment_streamer is not None and digital_human_segment_streamer.enabled:
             yield self._segment_stream_start_event(s, digital_human_segment_streamer)
+
+        # final ReACT runtime path for streaming endpoints: use the same compiled
+        # graph as /api/chat/text instead of the legacy hand-written fixed chain.
+        s = self._app.invoke(s)
+        tts_streamer = TTSAudioEventStreamer(session_id, s.get('emotion', 'neutral'), voice_profile, self._tts_policy_for_state(s))
+        tts_streamer.push_final_text(s.get('response', ''))
+        for evt in self._iter_tts_events_with_first_audio(
+            s,
+            tts_streamer.iter_until_done(),
+            t_wall,
+            tts_streamer=tts_streamer,
+            digital_human_streamer=digital_human_segment_streamer,
+        ):
+            yield evt
+        _attach_tts_state(s, tts_streamer)
+        if digital_human_segment_streamer is not None and digital_human_segment_streamer.enabled:
+            s['digital_human'] = digital_human_segment_streamer.snapshot()
+            s['digital_human_video_url'] = ''
+        else:
+            yield from self._run_full_digital_human_stream(s)
+        pipeline_wall_ms = (time.perf_counter() - t_wall) * 1000
+        logger.info(
+            'final_react stream done session=%s graph=%s flow=%s wall_ms=%.2f trace=%s',
+            session_id,
+            s.get('graph_source', 'cognitive_module.main.ChatGraph'),
+            s.get('flow_version', 'final_react'),
+            pipeline_wall_ms,
+            json.dumps(s.get('react_trace', []), ensure_ascii=False),
+        )
+        yield self._stream_emit_done(
+            session_id, user_text, s, pipeline_wall_ms, trace_source, extra_node_timings_prefix
+        )
+        yield from self._drain_segment_streamer_after_done(s, digital_human_segment_streamer)
+        return
+
         s = merge_chat_state_timings(s, self._node_timed('dialect_normalizer', self._dialect_normalizer_node, s))
         s = merge_chat_state_timings(s, self._node_timed('emotion', self._emotion_node, s))
         s = merge_chat_state_timings(s, self._node_timed('intent_slot', self._intent_slot_node, s))
@@ -7597,6 +8739,11 @@ class ChatGraph:
             'session_id': session_id,
             'user_text': user_text,
             'response': result['response'],
+            'flow_version': result.get('flow_version', 'final_react'),
+            'graph_version': result.get('flow_version', 'final_react'),
+            'final_react_enabled': bool(result.get('final_react_enabled', True)),
+            'graph_source': result.get('graph_source', 'cognitive_module.main.ChatGraph'),
+            'decision_result': result.get('decision_result', {}),
             'tts_audio_url': result.get('tts_audio_url', ''),
             'tts_audio_urls': result.get('tts_audio_urls', []),
             'tts_text': result.get('tts_text', ''),
@@ -7631,13 +8778,20 @@ class ChatGraph:
             'tool_type': result.get('tool_type', 'none'),
             'tool_name': result.get('tool_name', ''),
             'tool_query': result.get('tool_query', ''),
-            'tool_used': bool(result.get('need_tool') or result.get('mcp_result')),
+            'tool_used': bool(int(result.get('tool_rounds') or 0) > 0 or result.get('mcp_result') or result.get('tool_results')),
+            'tool_rounds': int(result.get('tool_rounds') or 0),
             'tool_result_summary': str((result.get('mcp_result') or {}).get('preview_text') or (result.get('mcp_result') or {}).get('answer') or ''),
+            'research_trace': result.get('research_trace', []),
+            'evidence_items': result.get('evidence_items', []),
+            'resolved_facts': result.get('resolved_facts', {}),
+            'missing_facts': result.get('missing_facts', []),
+            'answerability': result.get('answerability', {}),
             'search_used': result.get('tool_type') == 'tavily_search' or result.get('tool_needed') == 'tavily_search',
             'tool_needed': result.get('tool_needed', 'none'),
             'external_search_failed': result.get('external_search_failed', False),
             'memory_retrieved': result.get('memory_retrieved', {}),
-            'memory_used': bool(result.get('need_memory')) and not bool((result.get('memory_retrieved') or {}).get('skipped')),
+            'memory_used': bool(int(result.get('memory_rounds') or 0) > 0 and not bool((result.get('memory_retrieved') or {}).get('skipped'))),
+            'memory_rounds': int(result.get('memory_rounds') or 0),
             'memory_query': result.get('memory_query', ''),
             'memory_result_summary': str((result.get('memory_retrieved') or {}).get('summary') or ''),
             'react_trace': result.get('react_trace', []),
@@ -7658,7 +8812,7 @@ class ChatGraph:
             'intent_result_before_validation': result.get('intent_result_before_validation', {}),
             'intent_result_after_validation': result.get('intent_result_after_validation', {}),
             'schema_validation': result.get('schema_validation', {}),
-            'route': result.get('route', []),
+            'route': [item.get('step') for item in result.get('react_trace', []) if isinstance(item, dict)] or result.get('route', []),
             'clarification_debug': result.get('clarification_debug', {}),
             'clarification_resolved': result.get('clarification_resolved', False),
             'clarification_cancelled': result.get('clarification_cancelled', False),
@@ -7667,6 +8821,7 @@ class ChatGraph:
             'turn_id': result.get('turn_id', 0),
             'next_node': result.get('next_node', ''),
             'node_timings': timings,
+            'latency_breakdown': {str(t.get('node')): t.get('elapsed_ms') for t in timings if isinstance(t, dict)},
             'pipeline_wall_ms': round(pipeline_wall_ms, 2),
         }
 
@@ -7941,7 +9096,35 @@ def graph_nodes() -> dict:
         nodes.append(node)
     return {
         'ok': True,
-        'flowchart': str(Path(__file__).resolve().parents[1] / 'Langgraph流程图.png'),
+        'flowchart': str(Path(__file__).resolve().parents[1] / 'final_ReACT.png'),
+        'flow_version': 'final_react',
+        'final_react_enabled': True,
+        'graph_source': 'cognitive_module.main.ChatGraph',
+        'runtime_entrypoint': 'cognitive_module.main:app -> chat_graph = ChatGraph()',
+        'runtime_nodes': [
+            'asr',
+            'dialect_normalizer',
+            'emotion',
+            'units',
+            'llm_decision_center',
+            'completeness_judge',
+            'clarification',
+            'memory_need_judge',
+            'memory_retriever',
+            'memory_result_injection',
+            'external_tool_need_judge',
+            'tool_router',
+            'tool_type_judge',
+            'mcp_content',
+            'tavily_search',
+            'action',
+            'tool_result_injection',
+            'high_risk_judge',
+            'high_risk_intervention',
+            'response_generator',
+            'memory_writer',
+            'memory_cleanup',
+        ],
         'nodes': nodes,
         'missing_or_placeholder': [
             n for n in nodes
