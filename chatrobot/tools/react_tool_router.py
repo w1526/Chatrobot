@@ -10,6 +10,11 @@ import os
 import re
 from typing import Any, Dict, Mapping
 
+try:
+    from .reminder_tool import looks_like_reminder_tool_request
+except Exception:  # pragma: no cover - support legacy direct imports
+    from reminder_tool import looks_like_reminder_tool_request
+
 
 REALTIME_HINTS = (
     "今年",
@@ -81,7 +86,7 @@ def route_react_tool(state: Mapping[str, Any]) -> Dict[str, Any]:
     if not query or query in {"tavily_search", "mcp_content", "action_executor"}:
         query = text
 
-    if any(h in text for h in ACTION_HINTS) or intent in {"set_reminder", "reminder", "contact_family"}:
+    if any(h in text for h in ACTION_HINTS) or intent in {"set_reminder", "reminder", "reminder_create", "contact_family"} or looks_like_reminder_tool_request(text):
         return _plan("action_executor", "action.execute", query, "用户请求执行本地动作", intent=intent)
 
     content_type = _detect_content_type(text, slots)

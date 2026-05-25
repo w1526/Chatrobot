@@ -20,6 +20,16 @@ export interface StatusCardState {
   detail: unknown;
 }
 
+export interface ReminderItem {
+  id?: string;
+  content?: string;
+  remind_at?: string;
+  priority?: string;
+  status?: string;
+  confirm_required?: boolean;
+  [key: string]: unknown;
+}
+
 export interface StreamEvent {
   type?: string;
   state?: string;
@@ -62,6 +72,8 @@ export interface StreamEvent {
   memory_written?: boolean;
   memory_cleanup?: Record<string, unknown>;
   mcp_result?: Record<string, unknown>;
+  reminders?: ReminderItem[];
+  reminder_precheck?: Record<string, unknown>;
   need_external_search?: boolean;
   mcp_search_query?: string;
   search_preview_text?: string;

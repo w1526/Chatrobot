@@ -78,6 +78,16 @@ export async function getMemoryHealth(): Promise<unknown> {
   return resp.json().catch(() => ({}));
 }
 
+export async function getReminders(sessionId: string): Promise<Record<string, unknown>> {
+  const resp = await fetch(apiUrl(`/api/reminders/list?session_id=${encodeURIComponent(sessionId)}`));
+  return resp.json().catch(() => ({}));
+}
+
+export async function pollReminders(sessionId: string): Promise<Record<string, unknown>> {
+  const resp = await fetch(apiUrl(`/api/reminders/poll?session_id=${encodeURIComponent(sessionId)}`));
+  return resp.json().catch(() => ({}));
+}
+
 export async function getFaceStatus(sessionId: string): Promise<Record<string, unknown>> {
   const resp = await fetch(apiUrl(`/api/digital-human/face/status?session_id=${encodeURIComponent(sessionId)}`));
   return resp.json().catch(() => ({}));

@@ -1,6 +1,6 @@
 import { useCallback, useEffect, useMemo, useRef, useState, type RefObject } from 'react';
-import type { ChatMessage, StatusCardState, StatusKind, StreamEvent } from '../types';
-import { consumeNdjsonStream, getFaceStatus, getMemoryHealth, resetFace, sendAudioChunk, sendAudioStream, sendTextStream, uploadFace } from '../services/api';
+import type { ChatMessage, ReminderItem, StatusCardState, StatusKind, StreamEvent } from '../types';
+import { consumeNdjsonStream, getFaceStatus, getMemoryHealth, getReminders, pollReminders, resetFace, sendAudioChunk, sendAudioStream, sendTextStream, uploadFace } from '../services/api';
 import { asDisplay, digitalHumanEngineLabel } from '../services/format';
 import { getSessionId } from '../config';
 import { useTtsPlayer } from './useTtsPlayer';
@@ -67,6 +67,7 @@ export function useChatRobot(videoRef: RefObject<HTMLVideoElement | null>) {
   const [partialTranscript, setPartialTranscript] = useState('');
   const [voiceStatus, setVoiceStatus] = useState('默认音色');
   const [memoryHealth, setMemoryHealth] = useState<unknown>(null);
+  const [reminders, setReminders] = useState<ReminderItem[]>([]);
   const abortRef = useRef<AbortController | null>(null);
   const botMessageIdRef = useRef('');
   const micStreamRef = useRef<MediaStream | null>(null);
@@ -113,6 +114,12 @@ export function useChatRobot(videoRef: RefObject<HTMLVideoElement | null>) {
     setPartialTranscript('');
     setStatus('avatar', 'waiting', 'FlashHead 待命', 'FlashHead 会话式分段数字人待命。');
   }, [setStatus]);
+
+  const refreshReminders = useCallback(async () => {
+    const data = await getReminders(sessionId).catch(() => ({ items: [] }));
+    const items = Array.isArray(data.items) ? data.items as ReminderItem[] : [];
+    setReminders(items);
+  }, [sessionId]);
 
   const applyDone = useCallback((event: StreamEvent) => {
     setStatus('intent', 'success', '完成', event.intent || 'chat');
@@ -184,12 +191,14 @@ export function useChatRobot(videoRef: RefObject<HTMLVideoElement | null>) {
         streaming: false,
         audioUrls: event.tts_audio_urls || (event.tts_audio_url ? [String(event.tts_audio_url)] : []),
       }));
+      if (Array.isArray(event.reminders)) setReminders(event.reminders as ReminderItem[]);
+      void refreshReminders();
       applyDone(event);
     }
     if (event.type === 'tts_error' || event.type === 'error') {
       setStatus('tts', 'error', '失败', event.error || event.message || event);
     }
-  }, [appendMessage, applyDone, avatar, setStatus, tts, updateMessage]);
+  }, [appendMessage, applyDone, avatar, refreshReminders, setStatus, tts, updateMessage]);
 
   const sendText = useCallback(async (text: string) => {
     const clean = text.trim();
@@ -417,8 +426,24 @@ export function useChatRobot(videoRef: RefObject<HTMLVideoElement | null>) {
   useEffect(() => {
     void refreshFace();
     void refreshMemoryHealth();
+    void refreshReminders();
     return () => stopRecording();
-  }, [refreshFace, refreshMemoryHealth, stopRecording]);
+  }, [refreshFace, refreshMemoryHealth, refreshReminders, stopRecording]);
+
+  useEffect(() => {
+    const timer = window.setInterval(() => {
+      void pollReminders(sessionId).then((data) => {
+        const items = Array.isArray(data.reminders) ? data.reminders as ReminderItem[] : [];
+        if (items.length) setReminders(items);
+        if (data.should_speak && data.message_hint) {
+          appendMessage('assistant', String(data.message_hint));
+          setStatus('mcp', 'success', '到期提醒', data);
+          void refreshReminders();
+        }
+      }).catch(() => undefined);
+    }, 15000);
+    return () => window.clearInterval(timer);
+  }, [appendMessage, refreshReminders, sessionId, setStatus]);
 
   const statusList = useMemo(() => Object.values(statuses), [statuses]);
 
@@ -434,6 +459,7 @@ export function useChatRobot(videoRef: RefObject<HTMLVideoElement | null>) {
     partialTranscript,
     voiceStatus,
     memoryHealth,
+    reminders,
     avatarState: avatar.state,
     sendText,
     sendAudioBlob,

@@ -50,6 +50,13 @@ try:
 except Exception:
     select_cleanup_candidates = None  # type: ignore
 try:
+    from tools.reminder_background import ReminderBackgroundScheduler
+    from tools.reminder_tool import ReminderTool, looks_like_reminder_tool_request
+except Exception:
+    ReminderBackgroundScheduler = None  # type: ignore
+    ReminderTool = None  # type: ignore
+    looks_like_reminder_tool_request = None  # type: ignore
+try:
     from tools.units import UnitsAnomalyDetector as SensorUnitsAnomalyDetector
 except Exception:
     SensorUnitsAnomalyDetector = None  # type: ignore
@@ -2637,6 +2644,9 @@ except Exception:  # pragma: no cover - script-style import fallback
 class ActionExecutor:
     """动作执行器：普通动作 + 高风险干预。"""
 
+    def __init__(self, reminder_tool: Optional[Any] = None) -> None:
+        self._reminder_tool = reminder_tool
+
     def execute(self, state: 'ChatState') -> Dict[str, Any]:
         intent = canonicalize_intent(state.get('intent', 'chat'))
         slots = state.get('slots', {})
@@ -2663,6 +2673,24 @@ class ActionExecutor:
                 'result': f"检测到风险信号（{'; '.join(units_alerts) if units_alerts else '用户负向情绪'}），建议尽快复测并由家属关注。",
             }
 
+        reminder_text = state.get('normalized_text') or user_text
+        reminder_requested = bool(
+            intent == 'reminder_create'
+            or (looks_like_reminder_tool_request is not None and looks_like_reminder_tool_request(reminder_text))
+        )
+        if reminder_requested and self._reminder_tool is not None:
+            reminder_user_id = resolve_session_id(str(state.get('session_id') or 'default'))
+            return dict(
+                self._reminder_tool.execute(
+                    'dispatch_text',
+                    {
+                        'user_id': reminder_user_id,
+                        'session_id': reminder_user_id,
+                        'text': reminder_text,
+                    },
+                )
+            )
+
         if not state.get('should_execute_action', False):
             return {
                 'action_type': 'no_action',
@@ -2680,13 +2708,11 @@ class ActionExecutor:
             }
 
         if intent == 'reminder_create':
-            task = slots.get('reminder_content') or slots.get('task') or '待补充提醒事项'
-            time_text = slots.get('time') or slots.get('date') or '待补充时间'
             return {
                 'action_type': 'normal_action',
                 'severity': 'low',
                 'notify_targets': [],
-                'result': f'提醒动作已登记：{time_text}提醒{task}',
+                'result': '提醒工具暂时不可用，请稍后再试。',
             }
 
         return {
@@ -5966,7 +5992,18 @@ class ChatGraph:
         logger.info('intent+slots backend: dashscope model=%s', INTENT_LLM_MODEL)
         self._clarification = ClarificationService()
         self._units_detector = SensorUnitsAnomalyDetector() if SensorUnitsAnomalyDetector is not None else UnitsAnomalyDetector()
-        self._action_executor = ActionExecutor()
+        self._reminder_tool = ReminderTool() if ReminderTool is not None else None
+        self._action_executor = ActionExecutor(reminder_tool=self._reminder_tool)
+        self._reminder_startup_checked_sessions: set[str] = set()
+        self._reminder_scheduler = None
+        if self._reminder_tool is not None and ReminderBackgroundScheduler is not None:
+            try:
+                interval = int(os.getenv('REMINDER_BACKGROUND_INTERVAL_SECONDS', '60'))
+            except ValueError:
+                interval = 60
+            self._reminder_scheduler = ReminderBackgroundScheduler(self._reminder_tool, interval_seconds=interval)
+            if os.getenv('REMINDER_BACKGROUND_TIMER_ENABLED', '1').strip().lower() not in {'0', 'false', 'no', 'off'}:
+                self._reminder_scheduler.start()
         self._session_memory: Dict[str, List[str]] = {}
         self._pending_clarifications: Dict[str, Dict[str, Any]] = {}
         self._session_turns: Dict[str, int] = {}
@@ -6042,6 +6079,112 @@ class ChatGraph:
 
     def weather_cache_status(self) -> Dict[str, Any]:
         return self._weather_cache.status()
+
+    def _register_reminder_session(self, session_id: str) -> str:
+        resolved_session = resolve_session_id(str(session_id or 'default'))
+        if self._reminder_scheduler is not None:
+            self._reminder_scheduler.register_session(resolved_session, resolved_session)
+        return resolved_session
+
+    def _run_reminder_prechecks(self, session_id: str) -> Dict[str, Any]:
+        if self._reminder_tool is None:
+            return {'ok': False, 'should_speak': False, 'action': 'none', 'reason': 'reminder_tool_unavailable', 'reminders': []}
+        resolved_session = self._register_reminder_session(session_id)
+        notifications: List[Dict[str, Any]] = []
+        try:
+            if resolved_session not in self._reminder_startup_checked_sessions:
+                startup = self._reminder_tool.execute(
+                    'startup_check',
+                    {'user_id': resolved_session, 'session_id': resolved_session},
+                )
+                self._reminder_startup_checked_sessions.add(resolved_session)
+                if startup.get('should_speak'):
+                    notifications.append(startup)
+            due = self._reminder_tool.execute(
+                'check_due',
+                {'user_id': resolved_session, 'session_id': resolved_session},
+            )
+            if due.get('should_speak'):
+                notifications.append(due)
+        except Exception as exc:
+            logger.exception('reminder precheck failed session=%s: %s', resolved_session, exc)
+            return {'ok': False, 'should_speak': False, 'action': 'error', 'reason': str(exc), 'reminders': []}
+        if not notifications:
+            return {'ok': True, 'should_speak': False, 'action': 'silent', 'reason': 'no_due_reminders', 'reminders': []}
+        reminders: List[Dict[str, Any]] = []
+        hints: List[str] = []
+        for item in notifications:
+            reminders.extend([dict(row) for row in item.get('reminders') or [] if isinstance(row, dict)])
+            hint = str(item.get('message_hint') or '').strip()
+            if hint and hint not in hints:
+                hints.append(hint)
+        return {
+            'ok': True,
+            'should_speak': True,
+            'action': 'notify',
+            'reason': 'startup_or_due_reminder',
+            'reminders': reminders,
+            'message_hint': ' '.join(hints),
+            'items': notifications,
+        }
+
+    def list_reminders(self, session_id: str) -> Dict[str, Any]:
+        if self._reminder_tool is None:
+            return {'ok': False, 'items': [], 'count': 0, 'error': 'reminder_tool_unavailable'}
+        resolved_session = self._register_reminder_session(session_id)
+        result = self._reminder_tool.execute(
+            'query',
+            {'user_id': resolved_session, 'session_id': resolved_session, 'text': '我还有什么提醒？'},
+        )
+        return {
+            'ok': bool(result.get('ok', True)),
+            'user_id': resolved_session,
+            'session_id': resolved_session,
+            'items': list(result.get('reminders') or []),
+            'count': int(((result.get('data') or {}) if isinstance(result.get('data'), dict) else {}).get('count') or len(result.get('reminders') or [])),
+            'message_hint': result.get('message_hint'),
+            'raw': result,
+        }
+
+    def poll_due_reminders(self, session_id: str) -> Dict[str, Any]:
+        if self._reminder_tool is None:
+            return {'ok': False, 'should_speak': False, 'items': [], 'error': 'reminder_tool_unavailable'}
+        resolved_session = self._register_reminder_session(session_id)
+        queued = self._reminder_scheduler.drain(resolved_session) if self._reminder_scheduler is not None else []
+        live = self._reminder_tool.execute(
+            'check_due',
+            {'user_id': resolved_session, 'session_id': resolved_session},
+        )
+        notifications = list(queued)
+        if live.get('should_speak'):
+            notifications.append(live)
+        if notifications:
+            reminders: List[Dict[str, Any]] = []
+            hints: List[str] = []
+            for item in notifications:
+                reminders.extend([dict(row) for row in item.get('reminders') or [] if isinstance(row, dict)])
+                hint = str(item.get('message_hint') or '').strip()
+                if hint and hint not in hints:
+                    hints.append(hint)
+            return {
+                'ok': True,
+                'should_speak': True,
+                'action': 'notify',
+                'session_id': resolved_session,
+                'message_hint': ' '.join(hints),
+                'reminders': reminders,
+                'items': notifications,
+            }
+        current = self.list_reminders(resolved_session)
+        return {
+            'ok': True,
+            'should_speak': False,
+            'action': 'silent',
+            'session_id': resolved_session,
+            'message_hint': None,
+            'reminders': list(current.get('items') or []),
+            'items': [],
+        }
 
     def list_long_term_memories(self, user_id: str, limit: int = 50) -> List[Dict[str, Any]]:
         try:
@@ -6470,6 +6613,10 @@ class ChatGraph:
     @staticmethod
     def _should_use_external_tool(text: str, state: ChatState) -> bool:
         t = text or ''
+        if looks_like_reminder_tool_request is not None and looks_like_reminder_tool_request(t):
+            return True
+        if canonicalize_intent(state.get('intent', 'chat')) == 'reminder_create':
+            return True
         if (
             any(hint in t for hint in ('出门', '外出', '散步'))
             and any(hint in t for hint in ('适合', '能不能', '要不要', '方便不方便'))
@@ -6515,6 +6662,10 @@ class ChatGraph:
     @staticmethod
     def _build_tool_hint(text: str, state: ChatState) -> str:
         t = text or ''
+        if looks_like_reminder_tool_request is not None and looks_like_reminder_tool_request(t):
+            return 'action_executor'
+        if canonicalize_intent(state.get('intent', 'chat')) == 'reminder_create':
+            return 'action_executor'
         if any(k in t for k in ('提醒我', '通知家属', '播放', '联系家属')):
             return 'action_executor'
         if any(k in t for k in ('防诈骗', '反诈', '故事', '笑话', '音乐', '健康科普', '天气', '空气质量', '附近')):
@@ -6561,6 +6712,14 @@ class ChatGraph:
         elif not state.get('risk_level') or state.get('risk_level') == 'low':
             state['risk_level'] = 'normal'
         is_complete = not bool(state.get('missing_slots') or state.get('need_clarification'))
+        reminder_requested = bool(
+            looks_like_reminder_tool_request is not None
+            and looks_like_reminder_tool_request(text)
+        )
+        if reminder_requested or canonicalize_intent(state.get('intent', 'chat')) == 'reminder_create':
+            is_complete = True
+            state['missing_slots'] = []
+            state['need_clarification'] = False
         retrieved_state = state.get('memory_retrieved')
         memory_already_injected = bool(
             state.get('memory_results')
@@ -7593,6 +7752,11 @@ class ChatGraph:
         """
         if not state.get('response_draft'):
             tool_results = state.get('tool_results') if isinstance(state.get('tool_results'), dict) else {}
+            reminder_hint = ''
+            if tool_results.get('action_type') == 'mcp_reminder':
+                reminder_hint = str(tool_results.get('message_hint') or tool_results.get('result') or '').strip()
+            if reminder_hint:
+                state['response_draft'] = reminder_hint
             if state.get('high_risk_intervention') or state.get('risk_level') == 'high':
                 state['response_draft'] = (
                     state.get('response')
@@ -7651,6 +7815,19 @@ class ChatGraph:
                     state['response_draft'] = '我这边暂时没拿到可靠的最新信息，先不乱说。你可以稍后再问我一次。'
                 else:
                     state['response_draft'] = '我在听，你慢慢说。'
+        reminder_precheck = state.get('reminder_precheck') if isinstance(state.get('reminder_precheck'), dict) else {}
+        tool_results = state.get('tool_results') if isinstance(state.get('tool_results'), dict) else {}
+        if (
+            reminder_precheck.get('should_speak')
+            and reminder_precheck.get('message_hint')
+            and tool_results.get('action_type') != 'mcp_reminder'
+        ):
+            prefix = str(reminder_precheck.get('message_hint') or '').strip()
+            draft = str(state.get('response_draft') or '').strip()
+            if prefix and draft and not draft.startswith(prefix):
+                state['response_draft'] = f"{prefix} {draft}"
+            elif prefix and not draft:
+                state['response_draft'] = prefix
         state['response_draft'] = _to_simplified_chinese(state.get('response_draft', ''))
         if state.get('response'):
             state['response'] = _to_simplified_chinese(state.get('response', ''))
@@ -8176,6 +8353,14 @@ class ChatGraph:
         plan = self._action_executor.execute(state)
         state['action_plan'] = plan
         state['action_result'] = plan.get('result', '')
+        if plan.get('action_type') == 'mcp_reminder':
+            structured = dict(plan)
+            structured.setdefault('tool_type', 'mcp_reminder')
+            structured.setdefault('tool_name', 'MCP Reminder Tool')
+            structured.setdefault('summary', structured.get('message_hint') or structured.get('result') or '')
+            state['tool_results'] = structured
+            state['mcp_result'] = structured
+            state['mcp_context'] = str(structured.get('message_hint') or '')
 
         if plan.get('action_type') == 'high_risk_intervention':
             state['high_risk_intervention'] = True
@@ -8200,6 +8385,7 @@ class ChatGraph:
         return state
 
     def _init_run_state(self, session_id: str, user_text: str, units: Optional[Dict[str, Any]]) -> ChatState:
+        reminder_precheck = self._run_reminder_prechecks(session_id)
         return {
             'session_id': session_id,
             'user_text': user_text,
@@ -8279,6 +8465,7 @@ class ChatGraph:
             'mcp_context': '',
             'mcp_request': {},
             'mcp_result': {},
+            'reminder_precheck': reminder_precheck,
             'mcp_search_query': '',
             'mcp_tool_name': '',
             'high_risk_intervention': False,
@@ -8362,6 +8549,8 @@ class ChatGraph:
             'external_search_failed': state.get('external_search_failed', False),
             'mcp_request': state.get('mcp_request', {}),
             'mcp_result': state.get('mcp_result', {}),
+            'reminder_precheck': state.get('reminder_precheck', {}),
+            'reminders': (state.get('tool_results') or {}).get('reminders', []) if isinstance(state.get('tool_results'), dict) else [],
             'mcp_search_query': state.get('mcp_search_query', ''),
             'mcp_tool_name': state.get('mcp_tool_name', ''),
             'search_preview_text': str(((state.get('decision_result') or {}).get('search_preview_text') or '')),
@@ -8984,6 +9173,8 @@ class ChatGraph:
             'mcp_context': result.get('mcp_context', ''),
             'mcp_request': result.get('mcp_request', {}),
             'mcp_result': result.get('mcp_result', {}),
+            'reminder_precheck': result.get('reminder_precheck', {}),
+            'reminders': (result.get('tool_results') or {}).get('reminders', []) if isinstance(result.get('tool_results'), dict) else [],
             'mcp_search_query': result.get('mcp_search_query', ''),
             'mcp_tool_name': result.get('mcp_tool_name', ''),
             'tool_router_decision': result.get('tool_router_decision', {}),
@@ -9161,6 +9352,24 @@ def api_memory_list(user_id: str = '', limit: int = 50) -> dict:
     resolved_user_id = resolve_session_id(requested_user_id)
     items = chat_graph.list_long_term_memories(resolved_user_id, limit=limit)
     return {'ok': True, 'user_id': requested_user_id, 'resolved_user_id': resolved_user_id, 'count': len(items), 'items': items}
+
+
+@app.get('/api/reminders/list')
+def api_reminders_list(session_id: str = '', user_id: str = '') -> dict:
+    requested_user_id = requested_or_primary_user_id(user_id or session_id)
+    if not requested_user_id:
+        return {'ok': False, 'error': 'session_id or user_id is required'}
+    resolved_user_id = resolve_session_id(requested_user_id)
+    return chat_graph.list_reminders(resolved_user_id)
+
+
+@app.get('/api/reminders/poll')
+def api_reminders_poll(session_id: str = '', user_id: str = '') -> dict:
+    requested_user_id = requested_or_primary_user_id(user_id or session_id)
+    if not requested_user_id:
+        return {'ok': False, 'should_speak': False, 'error': 'session_id or user_id is required'}
+    resolved_user_id = resolve_session_id(requested_user_id)
+    return chat_graph.poll_due_reminders(resolved_user_id)
 
 
 @app.post('/api/memory/search')

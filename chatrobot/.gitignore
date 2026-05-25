@@ -13,6 +13,8 @@ models/
 !.env.example
 .runtime/
 runtime/*.json
+runtime/*.db
+runtime/*.db-*
 
 # Runtime logs and generated media
 logs/

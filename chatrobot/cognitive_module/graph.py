@@ -65,6 +65,7 @@ try:
         content_by_intent, fetch_baidu_weather, should_search, tavily_search,
     )
     from tools.mcp_client import MCPContentClientError, mcp_fetch_baidu_weather, mcp_tavily_search
+    from tools.reminder_tool import ReminderTool, looks_like_reminder_tool_request
     from tools.react_tool_router import route_react_tool
     from tools.units import UnitsAnomalyDetector
 except Exception:
@@ -74,6 +75,7 @@ except Exception:
         content_by_intent, fetch_baidu_weather, should_search, tavily_search,
     )
     from mcp_client import MCPContentClientError, mcp_fetch_baidu_weather, mcp_tavily_search
+    from reminder_tool import ReminderTool, looks_like_reminder_tool_request
     from react_tool_router import route_react_tool
     from units import UnitsAnomalyDetector
 try:
@@ -182,7 +184,9 @@ class ChatGraph:
         logger.info('intent+slots backend: dashscope model=%s', INTENT_LLM_MODEL)
         self._clarification = ClarificationService()
         self._units_detector = UnitsAnomalyDetector()
-        self._action_executor = ActionExecutor()
+        self._reminder_tool = ReminderTool()
+        self._action_executor = ActionExecutor(reminder_tool=self._reminder_tool)
+        self._reminder_startup_checked_sessions: set[str] = set()
         self._session_memory: Dict[str, List[str]] = {}
         self._pending_clarifications: Dict[str, Dict[str, Any]] = {}
         self._default_city = os.getenv('DEFAULT_CITY', '上海')
@@ -422,7 +426,8 @@ class ChatGraph:
         else:
             state['risk_reason'] = state.get('risk_reason', '')
 
-        is_complete = not bool(state.get('missing_slots'))
+        reminder_tool_candidate = looks_like_reminder_tool_request(text) or state.get('intent') == 'reminder_create'
+        is_complete = True if reminder_tool_candidate else not bool(state.get('missing_slots'))
         need_memory = (
             not high_risk
             and is_complete
@@ -691,6 +696,8 @@ class ChatGraph:
     def _should_use_external_tool(text: str, state: ChatState) -> bool:
         if bool((state.get('decision_result') or {}).get('need_tool')):
             return True
+        if looks_like_reminder_tool_request(text) or state.get('intent') == 'reminder_create':
+            return True
         realtime = (
             '今年', '去年', '最近', '最新', '现在', '新闻', '冠军', '比赛',
             '排名', '政策', '养老金', '开门', '营业', '附近', '医院', '斯诺克', '世锦赛', '澳网',
@@ -715,6 +722,8 @@ class ChatGraph:
             return 'tavily_search'
         if any(k in (text or '') for k in ('防诈骗', '故事', '笑话', '音乐', '天气', '健康科普', '附近')):
             return 'mcp_content'
+        if looks_like_reminder_tool_request(text):
+            return 'action_executor'
         if any(k in (text or '') for k in ('提醒我', '通知家属', '播放')):
             return 'action_executor'
         return ''
@@ -1134,6 +1143,14 @@ class ChatGraph:
         if not state.get('response_draft'):
             if (state.get('tool_results') or {}).get('ok') is False:
                 state['response_draft'] = self._fallback_response_text(state)
+            elif (
+                (state.get('tool_results') or {}).get('tool_type') == 'action_executor'
+                and ((state.get('tool_results') or {}).get('data') or {}).get('action_type') == 'mcp_reminder'
+            ):
+                data = ((state.get('tool_results') or {}).get('data') or {})
+                answer = str(data.get('message_hint') or data.get('result') or '').strip()
+                if answer:
+                    state['response_draft'] = answer
             elif (state.get('tool_results') or {}).get('tool_type') == 'mcp_content':
                 data = (state.get('tool_results') or {}).get('data') or {}
                 answer = str(data.get('answer') or '').strip()
@@ -1186,6 +1203,9 @@ class ChatGraph:
         if state.get('high_risk_triggered') or state.get('risk_level') == 'high':
             return '先不要慌，马上停下手里的事，坐下或躺下慢慢呼吸。请立刻联系家属或护理中心，情况紧急就拨打120。'
         if (state.get('tool_results') or {}).get('ok') is False:
+            data = (state.get('tool_results') or {}).get('data') or {}
+            if data.get('action_type') == 'mcp_reminder' and data.get('message_hint'):
+                return str(data.get('message_hint') or '')
             return '我这边暂时没查到可靠的最新信息，先不乱说。你可以稍后再问我一次，或者换个更具体的说法。'
         if state.get('memory_results') and not (state.get('memory_results') or {}).get('items'):
             return '我认真找了一下，目前还没有找到你之前说过的相关记忆。你可以再告诉我一次，我会尽量记住。'
@@ -1249,8 +1269,12 @@ class ChatGraph:
         answer = state.get('response', '')
         if user_text and answer:
             self._append_short_memory(session_id, short_memory, state.get('user_text', user_text), answer)
-            self._write_memory_maybe_async(session_id, user_text, answer)
-            state['memory_write_result'] = {'ok': True, 'mode': 'async' if MEM0_WRITE_ASYNC else 'sync_or_best_effort'}
+            tool_data = (state.get('tool_results') or {}).get('data') or {}
+            if tool_data.get('action_type') == 'mcp_reminder':
+                state['memory_write_result'] = {'ok': True, 'mode': 'short_only', 'reason': 'reminder_tool_not_long_term_memory'}
+            else:
+                self._write_memory_maybe_async(session_id, user_text, answer)
+                state['memory_write_result'] = {'ok': True, 'mode': 'async' if MEM0_WRITE_ASYNC else 'sync_or_best_effort'}
         else:
             state['memory_write_result'] = {'ok': False, 'reason': 'empty_user_or_response'}
         self._append_react_trace(state, 'memory_writer', status='ok' if state['memory_write_result'].get('ok') else 'skipped')
@@ -1809,6 +1833,45 @@ class ChatGraph:
         )
         return state
 
+    def _attach_reminder_prechecks(self, state: ChatState) -> None:
+        """Run silent Reminder checks before each interaction without adding graph nodes."""
+        session_id = state.get('session_id') or 'default'
+        user_id = state.get('user_id') or session_id
+        reminder_contexts: List[Dict[str, Any]] = []
+        try:
+            if session_id not in self._reminder_startup_checked_sessions:
+                startup = self._reminder_tool.execute(
+                    'startup_check',
+                    {'user_id': user_id, 'session_id': session_id},
+                )
+                self._reminder_startup_checked_sessions.add(session_id)
+                state['reminder_startup_check'] = startup
+                if startup.get('should_speak'):
+                    reminder_contexts.append(startup)
+            due = self._reminder_tool.execute(
+                'check_due',
+                {'user_id': user_id, 'session_id': session_id},
+            )
+            state['reminder_due_check'] = due
+            if due.get('should_speak'):
+                reminder_contexts.append(due)
+        except Exception as e:
+            state.setdefault('errors', []).append({'step': 'reminder_precheck', 'error': str(e)})
+            return
+        if not reminder_contexts:
+            return
+        hints = [str(item.get('message_hint') or '').strip() for item in reminder_contexts if item.get('message_hint')]
+        state['action_plan'] = {
+            'ok': True,
+            'action_type': 'mcp_reminder',
+            'action': 'precheck_notify',
+            'should_speak': True,
+            'result': '；'.join(hints),
+            'message_hint': '；'.join(hints),
+            'reminders': [r for item in reminder_contexts for r in list(item.get('reminders') or [])],
+            'side_effect': 'reminder_store',
+        }
+
     def _init_run_state(
         self,
         session_id: str,
@@ -1822,7 +1885,7 @@ class ChatGraph:
         tts_mode: str = 'preset',
         tts_voice_clone: Optional[Dict[str, Any]] = None,
     ) -> ChatState:
-        return {
+        init_state: ChatState = {
             'session_id': session_id,
             'user_id': session_id,
             'input_mode': input_mode,
@@ -1898,6 +1961,8 @@ class ChatGraph:
             'errors': [],
             'node_timings': [],
         }
+        self._attach_reminder_prechecks(init_state)
+        return init_state
 
     def _stream_response_payload(
         self, session_id: str, user_text: str, state: ChatState, pipeline_wall_ms: float

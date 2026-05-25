@@ -552,6 +552,58 @@ pre {
   margin-bottom: 6px;
 }
 
+.reminder-panel {
+  max-height: 240px;
+}
+
+.reminder-list {
+  display: grid;
+  gap: 8px;
+}
+
+.reminder-item {
+  display: grid;
+  grid-template-columns: minmax(0, 1fr) auto;
+  align-items: center;
+  gap: 8px;
+  padding: 9px 10px;
+  border: 1px solid #d6e2d5;
+  border-radius: 8px;
+  background: #f8fbf5;
+}
+
+.reminder-item div {
+  min-width: 0;
+  display: grid;
+  gap: 2px;
+}
+
+.reminder-item strong {
+  overflow-wrap: anywhere;
+  color: #1f342c;
+  font-size: 14px;
+}
+
+.reminder-item span,
+.empty-reminders {
+  color: #5a6f65;
+  font-size: 12px;
+}
+
+.reminder-priority {
+  padding: 3px 7px;
+  border-radius: 999px;
+  background: #e8efe6;
+  color: #365246;
+  font-size: 11px;
+  font-style: normal;
+}
+
+.reminder-priority.high {
+  background: #ffe9df;
+  color: #874527;
+}
+
 .debug-toggle {
   justify-content: center;
 }

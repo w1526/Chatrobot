@@ -789,3 +789,7 @@ CUDA kernel errors might be asynchronously reported at some other API call, so t
 For debugging consider passing CUDA_LAUNCH_BLOCKING=1
 Compile with `TORCH_USE_CUDA_DSA` to enable device-side assertions.
 
+2026-05-25 10:02:36,271 [INFO] Running digital human command cwd=/app/digital_human_outputs cmd=ffmpeg -hide_banner -loglevel error -f concat -safe 0 -i /app/digital_human_outputs/flashhead_sessions/wangca_turn0000_18e849ec/final.concat.txt -c copy /app/digital_human_outputs/flashhead_sessions/wangca_turn0000_18e849ec/final.mp4 -y
+2026-05-25 10:21:20,889 [INFO] Running digital human command cwd=/app/digital_human_outputs cmd=ffmpeg -hide_banner -loglevel error -f concat -safe 0 -i /app/digital_human_outputs/flashhead_sessions/wangca_turn0000_ce3dc68e/final.concat.txt -c copy /app/digital_human_outputs/flashhead_sessions/wangca_turn0000_ce3dc68e/final.mp4 -y
+2026-05-25 11:42:37,742 [INFO] Running digital human command cwd=/app/digital_human_outputs cmd=ffmpeg -hide_banner -loglevel error -f concat -safe 0 -i /app/digital_human_outputs/flashhead_sessions/wangca_turn0000_c495f806/final.concat.txt -c copy /app/digital_human_outputs/flashhead_sessions/wangca_turn0000_c495f806/final.mp4 -y
+2026-05-25 11:43:07,949 [INFO] Running digital human command cwd=/app/digital_human_outputs cmd=ffmpeg -hide_banner -loglevel error -f concat -safe 0 -i /app/digital_human_outputs/flashhead_sessions/wangca_turn0000_902826c7/final.concat.txt -c copy /app/digital_human_outputs/flashhead_sessions/wangca_turn0000_902826c7/final.mp4 -y

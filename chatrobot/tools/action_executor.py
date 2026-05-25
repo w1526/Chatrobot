@@ -12,6 +12,11 @@ from datetime import datetime, timezone
 from pathlib import Path
 from typing import Any, Dict, Mapping
 
+try:
+    from .reminder_tool import ReminderTool, looks_like_reminder_tool_request
+except Exception:  # pragma: no cover - support legacy direct imports
+    from reminder_tool import ReminderTool, looks_like_reminder_tool_request
+
 
 logger = logging.getLogger("chatrobot.tools.action_executor")
 if not logger.handlers:
@@ -46,6 +51,9 @@ def _text(state: Mapping[str, Any]) -> str:
 class ActionExecutor:
     """Map LLM/intent/Units context to a stable action contract."""
 
+    def __init__(self, reminder_tool: ReminderTool | None = None) -> None:
+        self._reminder_tool = reminder_tool or ReminderTool()
+
     def execute(self, state: Mapping[str, Any]) -> Dict[str, Any]:
         text = _text(state)
         intent = _intent(state)
@@ -57,8 +65,14 @@ class ActionExecutor:
         if self._is_high_risk(text, intent, risk_level, units_alerts):
             return self._high_risk_plan(state, text, risk_level, units_alerts)
 
-        if intent in {"set_reminder", "reminder", "reminder_create"}:
-            return self._reminder_plan(slots)
+        if intent in {"set_reminder", "reminder", "reminder_create"} or looks_like_reminder_tool_request(text):
+            return self._reminder_tool.dispatch_text(
+                {
+                    "user_id": state.get("user_id") or state.get("session_id") or "default_user",
+                    "session_id": state.get("session_id") or state.get("user_id") or "default_session",
+                    "text": text,
+                }
+            )
 
         if explicit_action and intent in {
             "query_weather",

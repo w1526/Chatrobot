@@ -1,1 +1,2 @@
-2026-05-25 08:26:25,378 [INFO] llm backend active=dashscope model=qwen2.5-32b-instruct base=https://dashscope.aliyuncs.com/compatible-mode/v1
+2026-05-25 10:20:32,191 [INFO] llm backend active=dashscope model=qwen2.5-32b-instruct base=https://dashscope.aliyuncs.com/compatible-mode/v1
+2026-05-25 10:21:00,440 [INFO] chat request ok (dashscope), answer_len=22

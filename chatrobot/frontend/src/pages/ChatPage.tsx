@@ -59,7 +59,7 @@ export function ChatPage({ videoRef }: Props) {
 
         <aside className="right-rail">
           <SystemStatusPanel statuses={robot.statusList} />
-          <InsightPanels statuses={robot.statuses} memoryHealth={robot.memoryHealth} />
+          <InsightPanels statuses={robot.statuses} memoryHealth={robot.memoryHealth} reminders={robot.reminders} />
           <button className="debug-toggle" type="button" onClick={() => setLogOpen((value) => !value)}>
             {logOpen ? <Square size={15} /> : <Send size={15} />}
             {logOpen ? '收起调试日志' : '展开调试日志'}
