@@ -1,0 +1,865 @@
+"""FastAPI route registration for the cognitive service.
+
+The route bodies live in this module while ``install_routes`` receives the
+initialized runtime module. This keeps public paths and response payloads
+stable while moving HTTP concerns out of ``main.py``.
+"""
+from __future__ import annotations
+
+from typing import Any
+
+from fastapi import APIRouter, File, Form, HTTPException, UploadFile
+from fastapi.responses import FileResponse, StreamingResponse
+
+router = APIRouter()
+
+@router.get('/')
+def index() -> FileResponse:
+    """返回 Web 前端入口页。"""
+    return FileResponse(frontend_dir / 'index.html')
+
+
+@router.get('/health')
+def health() -> dict:
+    """聚合本服务与 LLM/ASR 探活、检索配置、时钟与日志路径，并刷新 status 文件。"""
+    memory_health = chat_graph.memory_health()
+    data = {
+        'chat_api': {'ok': True},
+        'llm': check_service(LLM_URL, 'llm'),
+        'asr': check_service(ASR_URL, 'asr'),
+        'sensevoice_emotion': check_service(SENSEVOICE_EMOTION_URL, 'sensevoice_emotion'),
+        'memory': memory_health,
+        'search': {'provider': 'tavily', 'configured': bool(TAVILY_API_KEY)},
+        'mcp_content': {
+            'provider': 'tavily',
+            'enabled': MCP_CONTENT_SEARCH_ENABLED,
+            'configured': bool(TAVILY_API_KEY),
+            'search_depth': TAVILY_SEARCH_DEPTH,
+            'max_results': TAVILY_MAX_RESULTS,
+        },
+        'weather_cache': chat_graph.weather_cache_status(),
+        'clock': {'tz': TZ_NAME, 'now': format_clock_context()},
+        'log_files': {
+            'chat': str(LOG_PATH),
+            'search_pipeline': str(SEARCH_LOG_PATH),
+            'memory_retrieval': str(MEMORY_RETRIEVAL_LOG_PATH),
+            'node_timing': str(NODE_TIMING_LOG_PATH),
+            'llm': '/app/logs/llm_service.log',
+            'asr': '/app/logs/asr_service.log',
+            'sensevoice_emotion': '/app/logs/sensevoice_emotion.log',
+            'status': str(STATUS_PATH),
+        },
+    }
+    write_status(data)
+    return data
+
+
+@router.get('/api/frontend/contract')
+def frontend_contract() -> dict:
+    """Stable contract consumed by real frontend devices before opening streams."""
+    return {
+        'ok': True,
+        'transport': {
+            'chat_stream': 'POST /api/chat/text/stream application/x-ndjson',
+            'audio_stream': 'POST /api/chat/audio/stream multipart/form-data',
+            'audio_chunk': 'POST /api/chat/audio/chunk multipart/form-data',
+            'sensor_ingest': 'POST /api/sensors/units/ingest application/json',
+        },
+        'frontend_states': list(FRONTEND_STATES),
+        'stream_event_types': [
+            'state',
+            'transcript',
+            'token',
+            'tts_segment_start',
+            'audio_meta',
+            'audio_chunk',
+            'tts_segment_end',
+            'tts_error',
+            'digital_human_start',
+            'digital_human_stream',
+            'digital_human_segment_queued',
+            'digital_human_segment',
+            'digital_human_segment_error',
+            'digital_human_segment_done',
+            'digital_human_done',
+            'done',
+        ],
+        'error_codes': ERROR_CODES,
+        'privacy': {
+            'redacted_fields': ['api_key', 'token', 'phone', 'address', 'reference_audio_path', 'reference_image_path'],
+            'frontend_receives_secrets': False,
+            'audio_and_face_files_are_runtime_artifacts': True,
+        },
+    }
+
+
+@router.get('/api/memory/health')
+def api_memory_health() -> dict:
+    health = chat_graph.memory_health()
+    ok = bool(health.get('ok'))
+    return {
+        'ok': ok,
+        'mode': health.get('mode', 'fallback_in_memory'),
+        'degraded': bool(health.get('degraded', not ok)),
+        'reason': health.get('reason', ''),
+        'last_error': health.get('last_error', health.get('reason', '')),
+        'single_user_mode': bool(health.get('single_user_mode', SINGLE_USER_MODE)),
+        'primary_user_id': str(health.get('primary_user_id', PRIMARY_USER_ID) or PRIMARY_USER_ID),
+        'user_id_strategy': health.get('user_id_strategy', 'session_based'),
+        'write_enabled': bool(health.get('write_enabled', False)),
+        'retrieve_enabled': bool(health.get('retrieve_enabled', False)),
+        'redis': health.get('redis', {}),
+        'embedding': health.get('embedding', {}),
+    }
+
+
+@router.get('/api/memory/list')
+def api_memory_list(user_id: str = '', limit: int = 50) -> dict:
+    requested_user_id = requested_or_primary_user_id(user_id)
+    if not requested_user_id:
+        return {'ok': False, 'error': 'user_id is required'}
+    resolved_user_id = resolve_session_id(requested_user_id)
+    items = chat_graph.list_long_term_memories(resolved_user_id, limit=limit)
+    return {'ok': True, 'user_id': requested_user_id, 'resolved_user_id': resolved_user_id, 'count': len(items), 'items': items}
+
+
+@router.get('/api/reminders/list')
+def api_reminders_list(session_id: str = '', user_id: str = '') -> dict:
+    requested_user_id = requested_or_primary_user_id(user_id or session_id)
+    if not requested_user_id:
+        return {'ok': False, 'error': 'session_id or user_id is required'}
+    resolved_user_id = resolve_session_id(requested_user_id)
+    return chat_graph.list_reminders(resolved_user_id)
+
+
+@router.get('/api/reminders/poll')
+def api_reminders_poll(session_id: str = '', user_id: str = '') -> dict:
+    requested_user_id = requested_or_primary_user_id(user_id or session_id)
+    if not requested_user_id:
+        return {'ok': False, 'should_speak': False, 'error': 'session_id or user_id is required'}
+    resolved_user_id = resolve_session_id(requested_user_id)
+    return chat_graph.poll_due_reminders(resolved_user_id)
+
+
+@router.post('/api/memory/search')
+def api_memory_search(payload: dict) -> dict:
+    user_id = requested_or_primary_user_id((payload or {}).get('user_id'))
+    query = str((payload or {}).get('query') or '').strip()
+    top_k = int((payload or {}).get('top_k') or 5)
+    if not user_id or not query:
+        return {'ok': False, 'error': 'user_id and query are required'}
+    resolved_user_id = resolve_session_id(user_id)
+    items = chat_graph.search_long_term_memories(resolved_user_id, query, top_k=top_k)
+    return {'ok': True, 'user_id': user_id, 'resolved_user_id': resolved_user_id, 'query': query, 'count': len(items), 'items': items}
+
+
+@router.post('/api/memory/clear')
+def api_memory_clear(payload: dict) -> dict:
+    user_id = requested_or_primary_user_id((payload or {}).get('user_id'))
+    if not user_id:
+        return {'ok': False, 'error': 'user_id is required'}
+    resolved_user_id = resolve_session_id(user_id)
+    result = chat_graph.clear_long_term_memories(resolved_user_id)
+    return {'ok': bool(result.get('ok', False)), 'user_id': user_id, 'resolved_user_id': resolved_user_id, **result}
+
+
+@router.post('/api/memory/cleanup')
+def api_memory_cleanup(payload: dict) -> dict:
+    user_id = requested_or_primary_user_id((payload or {}).get('user_id'))
+    if not user_id:
+        return {'ok': False, 'error': 'user_id is required'}
+    dry_run = bool((payload or {}).get('dry_run', False))
+    limit_raw = (payload or {}).get('limit')
+    try:
+        limit = int(limit_raw) if limit_raw is not None else None
+    except (TypeError, ValueError):
+        limit = None
+    resolved_user_id = resolve_session_id(user_id)
+    result = chat_graph.cleanup_long_term_memories(resolved_user_id, dry_run=dry_run, limit=limit)
+    return {'ok': bool(result.get('ok', False)), 'user_id': user_id, 'resolved_user_id': resolved_user_id, **result}
+
+
+@router.delete('/api/memory/{memory_id}')
+def api_memory_delete(memory_id: str, user_id: str = '') -> dict:
+    requested_user_id = requested_or_primary_user_id(user_id)
+    if not requested_user_id:
+        return {'ok': False, 'error': 'user_id is required'}
+    resolved_user_id = resolve_session_id(requested_user_id)
+    result = chat_graph.delete_long_term_memory(resolved_user_id, memory_id)
+    return {'ok': bool(result.get('ok', False)), 'user_id': requested_user_id, 'resolved_user_id': resolved_user_id, **result}
+
+
+@router.post('/api/memory/write_test')
+def api_memory_write_test(payload: dict) -> dict:
+    user_id = requested_or_primary_user_id((payload or {}).get('user_id'))
+    user_text = str((payload or {}).get('user_text') or '').strip()
+    assistant_text = str((payload or {}).get('assistant_text') or '').strip()
+    context = (payload or {}).get('context') or {}
+    if not user_id or not user_text or not assistant_text:
+        return {'ok': False, 'error': 'user_id, user_text and assistant_text are required'}
+    try:
+        resolved_user_id = resolve_session_id(user_id)
+        result = chat_graph._mem0.write_memory(resolved_user_id, user_text, assistant_text, context=context if isinstance(context, dict) else None)
+        return {
+            'ok': bool(result.get('ok', True)),
+            'user_id': user_id,
+            'resolved_user_id': resolved_user_id,
+            'backend': result.get('backend', chat_graph._memory_backend_mode),
+            'extracted_memories': result.get('extracted_memories', []),
+            'written_memories': result.get('written_memories', []),
+            'errors': result.get('errors', []),
+            **result,
+        }
+    except Exception as exc:
+        logger.exception('memory write test failed: %s', exc)
+        return {'ok': False, 'user_id': user_id, 'error': str(exc)}
+
+
+@router.get('/ops/search-log')
+def ops_search_log(lines: int = 80) -> dict:
+    """返回 search_pipeline.log 尾部若干行，便于运维抽查。"""
+    if not SEARCH_LOG_PATH.exists():
+        return {'ok': False, 'error': 'search log not found'}
+    raw = SEARCH_LOG_PATH.read_text(encoding='utf-8', errors='ignore').splitlines()
+    tail = raw[-max(1, min(lines, 500)) :]
+    return {'ok': True, 'path': str(SEARCH_LOG_PATH), 'tail': tail}
+
+
+@router.get('/ops/memory-retrieval-log')
+def ops_memory_retrieval_log(lines: int = 120) -> dict:
+    """返回 memory_retrieval.log 尾部若干行（记忆检索 query + 命中条）。"""
+    if not MEMORY_RETRIEVAL_LOG_PATH.exists():
+        return {'ok': False, 'error': 'memory retrieval log not found'}
+    raw = MEMORY_RETRIEVAL_LOG_PATH.read_text(encoding='utf-8', errors='ignore').splitlines()
+    tail = raw[-max(1, min(lines, 800)) :]
+    return {'ok': True, 'path': str(MEMORY_RETRIEVAL_LOG_PATH), 'tail': tail}
+
+
+@router.get('/ops/status')
+def ops_status() -> dict:
+    """读取 health 最近一次写入的 JSON 快照。"""
+    if STATUS_PATH.exists():
+        return json.loads(STATUS_PATH.read_text(encoding='utf-8'))
+    return {'error': 'status_not_ready'}
+
+
+def _node_payload_to_state(payload: Dict[str, Any]) -> ChatState:
+    """将节点调试请求转成 ChatState，允许调用方传入已有 state 做单节点替换测试。"""
+    payload = payload or {}
+    state_in = payload.get('state')
+    text = str(payload.get('text') or payload.get('user_text') or '')
+    session_id = resolve_session_id(payload.get('session_id', 'default'))
+    state = chat_graph._init_run_state(session_id, text or '你好', _coerce_units(payload))
+    if isinstance(state_in, dict):
+        state.update(state_in)
+        state['session_id'] = resolve_session_id(state.get('session_id') or session_id)
+        if text:
+            state['user_text'] = text
+    if payload.get('emotion_preset'):
+        state['emotion_preset'] = str(payload.get('emotion_preset'))
+    return state
+
+
+def _node_response(node: str, state: ChatState, update: ChatState) -> dict:
+    merged = merge_chat_state_timings(state, update)
+    return {
+        'ok': True,
+        'node': node,
+        'state': {k: v for k, v in merged.items() if k != 'node_timings'},
+        'node_timings': merged.get('node_timings', []),
+    }
+
+
+@router.get('/api/graph/nodes')
+def graph_nodes() -> dict:
+    """返回流程图节点、当前实现状态和已暴露接口，供后续逐节点补全。"""
+    nodes = []
+    for item in FLOW_NODE_SERVICES:
+        node = dict(item)
+        if node['id'] == 'mcp_content':
+            node['configured'] = bool(TAVILY_API_KEY)
+            node['provider'] = 'tavily'
+            node['enabled'] = MCP_CONTENT_SEARCH_ENABLED
+        if node['id'] in {'asr_transcribe', 'emotion', 'tts_synthesis'}:
+            node['service_url'] = ASR_URL
+        if node['id'] == 'digital_human_http':
+            node['service_url'] = os.getenv('VISION_SERVICE_URL', 'http://vision_service:8003')
+            node['enabled'] = os.getenv('DIGITAL_HUMAN_ENABLED', '0').strip().lower() in ('1', 'true', 'yes')
+        nodes.append(node)
+    return {
+        'ok': True,
+        'flowchart': str(Path(__file__).resolve().parents[1] / 'final_ReACT.png'),
+        'flow_version': 'final_react',
+        'final_react_enabled': True,
+        'graph_source': 'cognitive_module.main.ChatGraph',
+        'runtime_entrypoint': 'cognitive_module.main:app -> chat_graph = ChatGraph()',
+        'runtime_nodes': [
+            'asr',
+            'dialect_normalizer',
+            'emotion',
+            'units',
+            'llm_decision_center',
+            'completeness_judge',
+            'clarification',
+            'memory_need_judge',
+            'memory_retriever',
+            'memory_result_injection',
+            'external_tool_need_judge',
+            'tool_router',
+            'tool_type_judge',
+            'mcp_content',
+            'tavily_search',
+            'action',
+            'tool_result_injection',
+            'high_risk_judge',
+            'high_risk_intervention',
+            'response_generator',
+            'memory_writer',
+            'memory_cleanup',
+        ],
+        'nodes': nodes,
+        'missing_or_placeholder': [
+            n for n in nodes
+            if (not n.get('implemented')) or str(n.get('status', '')).startswith(('stub', 'disabled', 'exposed_placeholder'))
+        ],
+    }
+
+
+@router.post('/api/graph/diagnose')
+def graph_diagnose(payload: dict) -> dict:
+    """运行一次文本链路并返回流程图节点耗时，方便定位卡在哪个节点。"""
+    units = _coerce_units(payload)
+    session_id = resolve_session_id(payload.get('session_id', 'default'))
+    text = str(payload.get('text') or payload.get('user_text') or '你好').strip() or '你好'
+    pending_before = chat_graph._pending_clarifications.get(session_id)
+    out = chat_graph.run(session_id, text, units=units)
+    pending_after = chat_graph._pending_clarifications.get(session_id)
+    return {
+        'ok': True,
+        'raw_text': text,
+        'pending_before': pending_before or {},
+        'llm_prompt_summary': out.get('llm_prompt_summary', ''),
+        'llm_raw_output': out.get('llm_raw_output', ''),
+        'intent_result_before_validation': out.get('intent_result_before_validation', {}),
+        'intent_result_after_validation': out.get('intent_result_after_validation', {}),
+        'schema_validation': {
+            'intent_allowed': bool((out.get('schema_validation') or {}).get('intent_allowed', True)),
+            'missing_slots_recomputed': bool((out.get('schema_validation') or {}).get('missing_slots_recomputed', True)),
+        },
+        'route': out.get('route', []),
+        'final_response': out.get('response', ''),
+        'pending_after': pending_after or {},
+        'utterance_type': out.get('utterance_type', 'unknown'),
+        'intent': out.get('intent', 'chat'),
+        'should_write_memory': out.get('should_write_memory', False),
+        'should_execute_action': out.get('should_execute_action', False),
+        'intent_strength': out.get('intent_strength', 'soft'),
+        'is_action_request': out.get('is_action_request', False),
+        'memory_candidate': out.get('memory_candidate', False),
+        'requires_clarification': out.get('requires_clarification', False),
+        'memory_candidates': out.get('memory_candidates', []),
+        'memory_retrieved': out.get('memory_retrieved', {}),
+        'final_slots': out.get('slots', {}),
+        'next_node': out.get('next_node', ''),
+        'pending_clarification': out.get('pending_clarification', {}),
+        **out,
+        'flowchart_timings': aggregate_timings_for_flowchart(out.get('node_timings', [])),
+        'pending_clarification_after': pending_after or {},
+    }
+
+
+@router.post('/api/session/clear')
+def clear_session(payload: dict) -> dict:
+    """清理指定会话的澄清状态、短期记忆和音频分片缓存，用于调试前端对话污染。"""
+    session_id = resolve_session_id(payload.get('session_id', 'default'))
+    chat_graph._pending_clarifications.pop(session_id, None)
+    chat_graph._session_memory.pop(session_id, None)
+    chat_graph._session_turns.pop(session_id, None)
+    clear_audio_session(session_id)
+    return {'ok': True, 'session_id': session_id}
+
+
+@router.post('/api/nodes/{node_name}')
+def run_graph_node(node_name: str, payload: dict) -> dict:
+    """单节点调试接口。传入 text/session_id/units/state，返回该节点更新后的 ChatState。"""
+    aliases = {
+        'normalizer': 'dialect_normalizer',
+        'intent': 'intent_slot',
+        'slot': 'intent_slot',
+        'clarification': 'clarify',
+        'action': 'action_executor',
+        'action_result': 'action_executor',
+        'mcp': 'mcp_content',
+        'search': 'mcp_content',
+        'llm': 'llm_decision_hub',
+        'high_risk': 'high_risk_intervention',
+        'memory': 'memory_retriever',
+        'write_memory': 'memory_writer',
+        'cleanup_memory': 'memory_cleanup',
+        'memory_cleaner': 'memory_cleanup',
+    }
+    node = aliases.get(node_name, node_name)
+    state = _node_payload_to_state(payload or {})
+    if node == 'dialect_normalizer':
+        return _node_response(node, state, chat_graph._node_timed(node, chat_graph._dialect_normalizer_node, state))
+    if node == 'emotion':
+        return _node_response(node, state, chat_graph._node_timed(node, chat_graph._emotion_node, state))
+    if node == 'intent_slot':
+        return _node_response(node, state, chat_graph._node_timed(node, chat_graph._intent_slot_node, state))
+    if node == 'clarify':
+        return _node_response(node, state, chat_graph._node_timed(node, chat_graph._clarify_node, state))
+    if node == 'memory_retriever':
+        return _node_response(node, state, chat_graph._node_timed(node, chat_graph._memory_retriever_node, state))
+    if node == 'units':
+        return _node_response(node, state, chat_graph._node_timed(node, chat_graph._units_node, state))
+    if node == 'action_executor':
+        return _node_response(node, state, chat_graph._node_timed('action', chat_graph._action_node, state))
+    if node == 'mcp_content':
+        return _node_response(node, state, chat_graph._node_timed(node, chat_graph._mcp_content_node, state))
+    if node == 'llm_decision_hub':
+        return _node_response(node, state, chat_graph._node_timed(node, chat_graph._llm_decision_hub_node, state))
+    if node == 'response_generator':
+        return _node_response(node, state, chat_graph._node_timed(node, chat_graph._response_generator_node, state))
+    if node == 'high_risk_intervention':
+        return _node_response(node, state, chat_graph._node_timed(node, chat_graph._high_risk_node, state))
+    if node == 'memory_writer':
+        user_text = state.get('user_text', '')
+        assistant_text = str((payload or {}).get('assistant_text') or state.get('response') or '')
+        if assistant_text:
+            state['response'] = assistant_text
+        return _node_response(node, state, chat_graph._node_timed(node, chat_graph._memory_writer_node, state))
+    if node == 'memory_cleanup':
+        return _node_response(node, state, chat_graph._node_timed(node, chat_graph._memory_cleanup_node, state))
+    if node == 'tts_synthesis':
+        return {
+            'ok': True,
+            'node': node,
+            'implemented': True,
+            'expected_request': {'text': '要合成的回复文本', 'speaker': 'default', 'emotion': 'neutral', 'voice_id': 'optional'},
+            'expected_stream_events': ['tts_segment_queued', 'tts_segment_start', 'audio_meta', 'audio_chunk', 'tts_segment_end'],
+            'service_url': SPEECH_SERVICE_URL,
+            'note': '聊天流中已接入文本分句 + Qwen3-TTS PCM 分片推送；speech_service 同时保留 /tts/synthesize 和 /tts/synthesize_pcm。',
+        }
+    if node == 'digital_human_http':
+        payload_state = dict(state)
+        if not payload_state.get('response'):
+            payload_state['response'] = str((payload or {}).get('text') or payload_state.get('user_text') or '')
+        if (payload or {}).get('audio_url'):
+            payload_state['tts_audio_url'] = str((payload or {}).get('audio_url') or '')
+            payload_state['tts_audio_urls'] = [payload_state['tts_audio_url']]
+        result = _generate_digital_human(payload_state)
+        return {
+            'ok': bool(result.get('ok')),
+            'node': node,
+            'implemented': True,
+            'state': {**payload_state, 'digital_human': result, 'digital_human_video_url': result.get('video_url', '')},
+            'result': result,
+            'expected_request': {'text': '回复文本', 'emotion': 'neutral', 'audio_url': '/audio/example.wav'},
+            'expected_response': {'ok': True, 'video_url': '/outputs/example.mp4'},
+            'service_url': VISION_SERVICE_URL,
+            'note': '已接入 vision_service；上传真人照片后会随请求传入 FlashHead 生成说话视频。',
+        }
+    return {
+        'ok': False,
+        'error': f'unknown node: {node_name}',
+        'available_nodes': [n['id'] for n in FLOW_NODE_SERVICES],
+    }
+
+
+@router.post('/api/sensors/units/ingest')
+def ingest_units_sensor_data(payload: dict) -> dict:
+    """External edge-sensor ingress for UniTS risk context without triggering chat/actions."""
+    payload = payload or {}
+    session_id = resolve_session_id(payload.get('session_id', 'default'))
+    units_payload = payload.get('units') if isinstance(payload.get('units'), dict) else {
+        key: value
+        for key, value in payload.items()
+        if key not in {'session_id', 'user_id', 'metadata'}
+    }
+    t0 = time.perf_counter()
+    try:
+        detected = chat_graph._units_detector.detect(units_payload, session_id=session_id)
+    except TypeError:
+        detected = chat_graph._units_detector.detect(units_payload)
+    return {
+        'ok': True,
+        'session_id': session_id,
+        'node': 'units',
+        'sensor_risk_context': detected.get('sensor_risk_context', {}),
+        'units_result': detected.get('units_result') or detected,
+        'units_model': detected.get('model', {}),
+        'units_alerts': detected.get('alerts', []),
+        'risk_level': detected.get('risk_level', 'normal'),
+        'metadata': payload.get('metadata') if isinstance(payload.get('metadata'), dict) else {},
+        'elapsed_ms': round((time.perf_counter() - t0) * 1000, 2),
+    }
+
+
+@router.post('/api/notifications/test')
+def api_notifications_test(payload: dict) -> dict:
+    """Exercise notification loop without exposing raw contact or health data."""
+    payload = payload or {}
+    message = redact_text(payload.get('message') or '上线前通知链路测试', max_chars=200)
+    target = str(payload.get('target') or os.getenv('NOTIFICATION_DEFAULT_TARGET', 'family_and_care_center'))
+    channel = str(payload.get('channel') or os.getenv('NOTIFICATION_DEFAULT_CHANNEL', 'send_message'))
+    result = send_message(
+        channel=channel,
+        target=target,
+        message=message,
+        metadata=redact_payload({
+            'source': 'api_notifications_test',
+            'session_id': payload.get('session_id', 'ops'),
+            'risk_level': payload.get('risk_level', 'test'),
+            'contact': payload.get('contact', ''),
+        }),
+    ).to_dict()
+    return {
+        'ok': bool(result.get('ok')),
+        'frontend_state': 'idle' if result.get('ok') else 'alerting',
+        'result': result,
+    }
+
+
+@router.post('/api/tts/voice/upload')
+async def upload_tts_voice_reference(
+    file: UploadFile = File(...),
+    session_id: str = Form('default'),
+    ref_text: str = Form(''),
+) -> dict:
+    """保存当前会话的 TTS 音色克隆参考音频。"""
+    try:
+        audio_bytes = await file.read()
+        profile = save_voice_profile(
+            session_id,
+            audio_bytes,
+            file.filename or 'reference.wav',
+            file.content_type or '',
+            ref_text=ref_text,
+        )
+        logger.info(
+            'voice clone upload ok session=%s voice_id=%s file=%s bytes=%s duration=%s',
+            profile.get('session_id'),
+            profile.get('voice_id'),
+            profile.get('filename'),
+            profile.get('size_bytes'),
+            profile.get('duration_sec'),
+        )
+        return {'ok': True, **profile}
+    except ValueError as exc:
+        logger.warning('voice clone upload rejected session=%s file=%s err=%s', session_id, file.filename, exc)
+        raise HTTPException(status_code=400, detail=str(exc))
+    except Exception as exc:
+        logger.exception('voice clone upload failed session=%s file=%s: %s', session_id, file.filename, exc)
+        raise HTTPException(status_code=500, detail=str(exc))
+
+
+@router.post('/api/tts/voice/reset')
+def reset_tts_voice(payload: dict | None = None) -> dict:
+    """当前会话切回默认音色，不删除历史参考音频。"""
+    payload = payload or {}
+    return reset_voice_profile(str(payload.get('session_id') or 'default'))
+
+
+@router.get('/api/tts/voice/status')
+def tts_voice_status(session_id: str = 'default') -> dict:
+    """查询当前会话是否启用了音色克隆。"""
+    return get_voice_status(session_id)
+
+
+@router.post('/api/digital-human/face/upload')
+async def upload_digital_human_face(
+    file: UploadFile = File(...),
+    session_id: str = Form('default'),
+) -> dict:
+    """保存当前会话的 FlashHead 真人参考照片。"""
+    try:
+        image_bytes = await file.read()
+        profile = save_digital_human_face_profile(
+            session_id,
+            image_bytes,
+            file.filename or 'face.jpg',
+            file.content_type or '',
+        )
+        logger.info(
+            'digital human face upload ok session=%s face_id=%s file=%s bytes=%s',
+            profile.get('session_id'),
+            profile.get('face_id'),
+            profile.get('filename'),
+            profile.get('size_bytes'),
+        )
+        return {'ok': True, **profile}
+    except ValueError as exc:
+        logger.warning('digital human face upload rejected session=%s file=%s err=%s', session_id, file.filename, exc)
+        raise HTTPException(status_code=400, detail=str(exc))
+    except Exception as exc:
+        logger.exception('digital human face upload failed session=%s file=%s: %s', session_id, file.filename, exc)
+        raise HTTPException(status_code=500, detail=str(exc))
+
+
+@router.post('/api/digital-human/face/reset')
+def reset_digital_human_face(payload: dict | None = None) -> dict:
+    """当前会话切回默认 FlashHead 参考图，不删除历史照片。"""
+    payload = payload or {}
+    return reset_digital_human_face_profile(str(payload.get('session_id') or 'default'))
+
+
+@router.get('/api/digital-human/face/status')
+def digital_human_face_status(session_id: str = 'default') -> dict:
+    """查询当前会话是否启用了真人参考照片。"""
+    return get_digital_human_face_status(session_id)
+
+
+@router.get('/api/digital-human/face/file/{face_id}')
+def digital_human_face_file(face_id: str) -> FileResponse:
+    """返回当前保存的真人参考照片预览。"""
+    with DIGITAL_HUMAN_FACE_LOCK:
+        profile = dict(DIGITAL_HUMAN_FACE_PROFILES.get(face_id, {}))
+    path = Path(str(profile.get('reference_image_path') or ''))
+    if not profile or not path.exists():
+        raise HTTPException(status_code=404, detail='face_image_not_found')
+    return FileResponse(path, media_type=str(profile.get('content_type') or 'image/jpeg'))
+
+
+@router.post('/api/chat/text')
+def chat_text(payload: dict):
+    """文本对话：body 含 session_id、text。"""
+    units = _coerce_units(payload)
+    session_id = resolve_session_id(payload.get('session_id', 'default'))
+    return chat_graph.run(session_id, payload.get('text', '').strip() or '你好', units=units)
+
+
+@router.post('/api/chat/text/stream')
+def chat_text_stream(payload: dict):
+    """文本对话流式：NDJSON。含 type=token 的增量与最后一条 type=done（字段同 chat_text）。"""
+    units = _coerce_units(payload)
+    session_id = resolve_session_id(payload.get('session_id', 'default'))
+    text = payload.get('text', '').strip() or '你好'
+
+    def gen() -> Iterator[str]:
+        for evt in chat_graph.iter_stream_events(session_id, text, units=units):
+            yield json.dumps(evt, ensure_ascii=False) + '\n'
+
+    return StreamingResponse(gen(), media_type='application/x-ndjson; charset=utf-8')
+
+
+@router.post('/api/chat/audio')
+async def chat_audio(file: UploadFile = File(...), session_id: str = Form('default')):
+    """上传音频 → ASR 与 SenseVoice 情绪（默认可并行）→ 与文本链路相同的图推理。"""
+    t_pipeline = time.perf_counter()
+    pre_asr: List[Dict[str, Any]] = []
+    t_upload = time.perf_counter()
+    audio_bytes = await file.read()
+    pre_asr.extend(timing_chunk('asr.upload_read', t_upload))
+    ok_asr, raw_text, err_detail, emotion_preset, asr_emo_chunks = run_asr_and_emotion_for_audio(
+        audio_bytes,
+        CHAT_AUDIO_ASR_EMOTION_PARALLEL,
+        filename=file.filename,
+        content_type=file.content_type,
+        session_id=resolve_session_id(session_id),
+        is_final=True,
+        vad_verify=True,
+    )
+    pre_asr.extend(asr_emo_chunks)
+
+    if ok_asr:
+        t_norm = time.perf_counter()
+        text = normalize_asr_text(raw_text)
+        pre_asr.extend(timing_chunk('asr.normalize', t_norm))
+        if not text.strip():
+            text = f"ASR接口异常：{err_detail or 'empty_transcript'}"
+    else:
+        text = '未检测到有效语音，请重试' if err_detail == 'vad_no_speech' else (f"ASR接口异常：{err_detail}" if err_detail else 'ASR接口异常：unknown')
+
+    out = chat_graph.run(resolve_session_id(session_id), text, emotion_preset=emotion_preset)
+    pipeline_wall_ms = (time.perf_counter() - t_pipeline) * 1000
+    merged = pre_asr + list(out.get('node_timings') or [])
+    out['node_timings'] = merged
+    timing_md = build_timing_markdown(merged, pipeline_wall_ms)
+    write_node_timing_trace('audio', resolve_session_id(session_id), out.get('user_text', ''), pipeline_wall_ms, timing_md)
+    out['pipeline_wall_ms'] = round(pipeline_wall_ms, 2)
+    return out
+
+
+@router.post('/api/chat/audio/stream')
+async def chat_audio_stream(file: UploadFile = File(...), session_id: str = Form('default')):
+    """上传音频 → ASR 与 SenseVoice（默认可并行）→ NDJSON 流；首行可为 transcript。"""
+    t_pipeline = time.perf_counter()
+    pre_asr: List[Dict[str, Any]] = []
+    t_upload = time.perf_counter()
+    audio_bytes = await file.read()
+    pre_asr.extend(timing_chunk('asr.upload_read', t_upload))
+    ok_asr, raw_text, err_detail, emotion_preset, asr_emo_chunks = run_asr_and_emotion_for_audio(
+        audio_bytes,
+        CHAT_AUDIO_ASR_EMOTION_PARALLEL,
+        filename=file.filename,
+        content_type=file.content_type,
+        session_id=resolve_session_id(session_id),
+        is_final=True,
+        vad_verify=True,
+    )
+    pre_asr.extend(asr_emo_chunks)
+
+    if ok_asr:
+        t_norm = time.perf_counter()
+        text = normalize_asr_text(raw_text)
+        pre_asr.extend(timing_chunk('asr.normalize', t_norm))
+        if not text.strip():
+            text = f"ASR接口异常：{err_detail or 'empty_transcript'}"
+    else:
+        text = '未检测到有效语音，请重试' if err_detail == 'vad_no_speech' else (f"ASR接口异常：{err_detail}" if err_detail else 'ASR接口异常：unknown')
+
+    sid = resolve_session_id(session_id)
+
+    def gen() -> Iterator[str]:
+        yield json.dumps(frontend_state_event('transcribing', phase='asr.final', session_id=sid, message='ASR final 文本已生成'), ensure_ascii=False) + '\n'
+        yield json.dumps({'type': 'transcript', 'user_text': text, 'is_final': True}, ensure_ascii=False) + '\n'
+        for evt in chat_graph.iter_stream_events(
+            sid,
+            text,
+            extra_node_timings_prefix=pre_asr,
+            trace_source='audio_stream',
+            emotion_preset=emotion_preset,
+        ):
+            if evt.get('type') == 'done':
+                wall = (time.perf_counter() - t_pipeline) * 1000
+                evt = {**evt, 'pipeline_wall_ms': round(wall, 2)}
+            yield json.dumps(evt, ensure_ascii=False) + '\n'
+
+    return StreamingResponse(gen(), media_type='application/x-ndjson; charset=utf-8')
+
+
+@router.post('/api/chat/audio/chunk')
+async def chat_audio_chunk(
+    file: UploadFile = File(...),
+    session_id: str = Form('default'),
+    chunk_id: int = Form(0),
+    is_final: bool = Form(False)
+):
+    """VAD流式支持：接收前端VAD分片的音频chunk，进行ASR并累积transcript。
+    - chunk_id: 分片序号，用于调试
+    - is_final: 是否为最后一个chunk（句子结束），触发完整对话流
+    返回 NDJSON，支持实时transcript更新。目标单次ASR <800ms。
+    """
+    t_start = time.perf_counter()
+    sid = resolve_session_id(session_id)
+    pre_asr: List[Dict[str, Any]] = []
+    logger.info('audio_chunk session=%s chunk=%s final=%s', sid, chunk_id, is_final)
+
+    try:
+        t_upload = time.perf_counter()
+        audio_bytes = await file.read()
+        pre_asr.extend(timing_chunk('asr.upload_read', t_upload))
+
+        if not is_final:
+            # 非 final VAD 片段只用于前端录音状态反馈；Qwen3-ASR 只跑 final，
+            # 避免 partial 反复识别造成高延迟和重复转写污染。
+            return {
+                'type': 'partial_transcript',
+                'user_text': '',
+                'chunk_id': chunk_id,
+                'is_final': False,
+                'no_speech': False,
+                'asr_skipped': True,
+                'asr_ms': round((time.perf_counter() - t_start) * 1000, 2),
+                'node_timings': pre_asr + [{'node': 'asr.partial_skipped', 'elapsed_ms': 0.0}],
+            }
+
+        # final chunk 才调用 Qwen3-ASR，并触发完整对话链路。
+        ok_asr, raw_text, err_detail, emotion_preset, asr_emo_chunks = run_asr_and_emotion_for_audio(
+            audio_bytes,
+            CHAT_AUDIO_ASR_EMOTION_PARALLEL,
+            filename=file.filename,
+            content_type=file.content_type,
+            session_id=sid,
+            chunk_id=chunk_id,
+            is_final=is_final,
+            vad_verify=True,
+        )
+        pre_asr.extend(asr_emo_chunks)
+
+        no_speech = (not ok_asr and err_detail == 'vad_no_speech')
+        if ok_asr:
+            t_norm = time.perf_counter()
+            raw_text = normalize_asr_text(raw_text)
+            pre_asr.extend(timing_chunk('asr.normalize', t_norm))
+            if not raw_text.strip():
+                raw_text = f"ASR接口异常：{err_detail or 'empty_transcript'}"
+        elif no_speech:
+            raw_text = ''
+        else:
+            raw_text = f"ASR接口异常：{err_detail}" if err_detail else 'ASR接口异常：unknown'
+
+        # 合并到session累积文本
+        full_text = merge_incremental_transcript(sid, raw_text, is_final=is_final)
+
+        if is_final:
+            clear_audio_session(sid)  # 清理会话状态
+            if no_speech and not full_text.strip():
+                def gen_no_speech() -> Iterator[str]:
+                    yield json.dumps(frontend_state_event('error', phase='asr.final', session_id=sid, message='未检测到有效语音', error_code='ASR_NO_SPEECH'), ensure_ascii=False) + '\n'
+                    yield json.dumps({
+                        'type': 'transcript',
+                        'user_text': '未检测到有效语音，请重试',
+                        'is_final': True,
+                        'chunk_id': chunk_id,
+                        'no_speech': True,
+                    }, ensure_ascii=False) + '\n'
+
+                return StreamingResponse(gen_no_speech(), media_type='application/x-ndjson; charset=utf-8')
+
+            def gen() -> Iterator[str]:
+                yield json.dumps(frontend_state_event('transcribing', phase='asr.final', session_id=sid, message='ASR final 文本已生成'), ensure_ascii=False) + '\n'
+                yield json.dumps({
+                    'type': 'transcript',
+                    'user_text': full_text,
+                    'is_final': True,
+                    'chunk_id': chunk_id
+                }, ensure_ascii=False) + '\n'
+
+                for evt in chat_graph.iter_stream_events(
+                    sid,
+                    full_text,
+                    extra_node_timings_prefix=pre_asr,
+                    trace_source='audio_chunk_final',
+                    emotion_preset=emotion_preset,
+                ):
+                    if evt.get('type') == 'done':
+                        wall = (time.perf_counter() - t_start) * 1000
+                        evt = {**evt, 'pipeline_wall_ms': round(wall, 2)}
+                    yield json.dumps(evt, ensure_ascii=False) + '\n'
+            return StreamingResponse(gen(), media_type='application/x-ndjson; charset=utf-8')
+
+    except Exception as e:
+        logger.exception('audio_chunk failed session=%s chunk=%s: %s', sid, chunk_id, e)
+        clear_audio_session(sid)
+        return {
+            'type': 'error',
+            'error': str(e),
+            'user_text': '语音识别异常，请重试'
+        }
+
+
+LEGACY_MAIN_ROUTE_EXPORTS = (
+    'index', 'health', 'frontend_contract', 'api_memory_health',
+    'api_memory_list', 'api_reminders_list', 'api_reminders_poll',
+    'api_memory_search', 'api_memory_clear', 'api_memory_cleanup',
+    'api_memory_delete', 'api_memory_write_test', 'ops_search_log',
+    'ops_memory_retrieval_log', 'ops_status', '_node_payload_to_state',
+    '_node_response', 'graph_nodes', 'graph_diagnose', 'clear_session',
+    'run_graph_node', 'ingest_units_sensor_data', 'api_notifications_test',
+    'upload_tts_voice_reference', 'reset_tts_voice', 'tts_voice_status',
+    'upload_digital_human_face', 'reset_digital_human_face',
+    'digital_human_face_status', 'digital_human_face_file', 'chat_text',
+    'chat_text_stream', 'chat_audio', 'chat_audio_stream', 'chat_audio_chunk',
+)
+
+
+def install_routes(app: Any, runtime: Any) -> None:
+    """Attach all cognitive API routes to an initialized FastAPI app."""
+    for key, value in runtime.__dict__.items():
+        if not key.startswith('__'):
+            globals()[key] = value
+    app.include_router(router)
+    for name in LEGACY_MAIN_ROUTE_EXPORTS:
+        if name in globals():
+            setattr(runtime, name, globals()[name])
