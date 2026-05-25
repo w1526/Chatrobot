@@ -938,6 +938,35 @@ def test_graph_intent_uses_session_short_memory_for_weather_followup(monkeypatch
     assert data["final_response"]
 
 
+def test_weather_query_uses_residence_memory_as_default_city(monkeypatch, patched_chat_graph):
+    client = TestClient(app)
+    sid = resolve_session_id("weather-residence-default")
+    patched_chat_graph.write_memory(sid, "我现在住在成都", "好的，我记住了。")
+    looked_up = {}
+
+    def fake_weather_lookup(city, date_key="today"):
+        looked_up["city"] = city
+        looked_up["date_key"] = date_key
+        return {
+            "ok": True,
+            "provider": "local_weather_cache",
+            "query": f"{city} {date_key} weather",
+            "answer": f"{city}今天多云，20到27度。",
+            "results": [{"title": f"{city}天气", "url": "local://weather", "content": f"{city}今天多云。"}],
+            "cache": {"hit": True},
+        }
+
+    monkeypatch.setattr(chat_graph._weather_cache, "lookup", fake_weather_lookup)
+    monkeypatch.setattr("cognitive_module.main.call_llm_with_retry", lambda prompt: ("成都今天多云，适合短时间出门。", "fake"))
+    data = client.post("/api/graph/diagnose", json={"session_id": "weather-residence-default", "text": "今天天气怎么样"}).json()
+
+    assert data["intent"] == "weather_query"
+    assert data["slots"]["city"] == "成都"
+    assert data["missing_slots"] == []
+    assert looked_up == {"city": "成都", "date_key": "today"}
+    assert data["final_response"]
+
+
 def test_tool_router_searches_static_fact_query(monkeypatch, patched_chat_graph):
     client = TestClient(app)
 

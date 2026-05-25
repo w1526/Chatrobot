@@ -165,6 +165,8 @@ Tavily key 只从 `TAVILY_API_KEY` 读取，不硬编码。工具失败时状态
 - `high_risk_triggered`
 - `latency_breakdown`
 
+`response_generator` 作为最终回复出口会统一执行简体中文规范化：即使 Tavily/MCP 检索资料或 LLM 草稿包含繁体字，接口返回的 `response` 与 `final_response` 也会转换为中文简体。
+
 可以通过 `react_trace` 确认真实执行路径，例如：
 
 ```json
@@ -196,6 +198,7 @@ python3 -m pytest tests/test_final_react_runtime_flow.py -q
 - 高风险输入跳过记忆和搜索，进入高风险干预。
 - Tavily 失败不崩溃、不编造。
 - 记忆失败不崩溃、不编造用户记忆。
+- LLM 草稿和 Tavily fact answer 含繁体时，最终接口回复统一为简体中文。
 
 ## Mermaid 基准
 

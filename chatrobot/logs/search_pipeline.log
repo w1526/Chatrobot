@@ -2042,7 +2042,6 @@ Action result (L): 已通过内容服务完成信息类查询。
   url=https://www.facebook.com/ChinaReportASEAN/posts/the-2026-world-snooker-championship-winner-wu-yi-zea-22-year-old-chinese-snooker/1395885899239757
   content=Wu Yi Ze is the second-youngest world champion after Stephen Hendry, and also the youngest world champion among players born in the 2000s.
 
-========================================================================
 本地 2026-05-24 22:24:59 (Asia/Shanghai)，UTC 2026-05-24 14:24:59 | utc_iso=2026-05-24T14:24:59.576188+00:00
 [session] wangca
 [user] 今年斯诺克世锦赛冠军的家乡所在省份的省会在哪里？
@@ -2058,3 +2057,20 @@ Action result (L): 已通过内容服务完成信息类查询。
 [Tavily result 3] title=吴宜泽世锦赛夺冠背后：家人的牺牲成就其冠军之路 - BBC
   url=https://www.bbc.com/zhongwen/articles/cnvpqllgqe6o/simp
   content=# 吴宜泽世锦赛夺冠背后：家人的牺牲成就其冠军之路. 一年前，赵心童捧起奖杯，为他的国家创下了历史。本周一，吴宜泽在谢菲尔德克鲁斯堡剧院举行的一场决赛中，以18比17击败了尚恩·墨菲（Shaun Murphy）。. 对这位22岁年轻人而言，这是格外令人动容的时刻。16岁的时候，他与父亲从家乡兰州移居英国，尽管担心母亲的健康，他仍然努力追求自己的梦想。. “我妈妈的身体状况一直不太好，”他说， “在我们住在谢菲尔德的那段时间，她经常住院。她永远是我的精神支柱。”. “她为我牺牲了一切。当时她对我说：‘不要回家，我可以应付所有的事情。’那是我在英国打球的第二年。”. “当时我的排名很低，所以那是一个关键的时期，我必须取得好的成绩，才能保住职业资格。她对我来说就是一切。”. 吴宜泽在记者会上透过翻译分享，为了努力开创职业斯诺克的生涯，当年他与父亲在“钢铁之城”谢菲尔德一间没有窗户的小公寓里，睡在同一张床。. 普京（左）与习近平（右）在北京人民大会堂茶叙时握手供媒体记者拍摄；普京身穿深色西装、白色衬衣，结波尔卡圆点领带；习近平身穿海军蓝色西装、白色衬衣，结红色领带（20/5/2026）. 七届世界冠军朗尼·奥沙利文（Ronnie O'Sullivan）以及曾于2005年夺冠的墨菲，都在本赛季早些时候预测他将会成为未来的世界冠军。. 世界职业台球与斯诺克协会主席杰森·弗格森（Jason Ferguson）表示，吴宜泽及其他新星具备改变这项运动的能力，甚至能带来“潮流的转变”。. 他对BBC体育表示：“这个年轻人非常出色。我认识吴宜泽多年，也认识他的父亲多年，见证了他们一路走来的挣扎和艰苦奋斗。”. “你无法想像这对那个家庭来说意味着什么，当他们真正站在赛场上，手捧奖杯的时候。那真是一个非凡的时刻。我们正在见证潮流的转变，而这种转变是必然会发生的。”. 在谢菲尔德为国际体育记者协会提供报导的赵梅（May Zhao，音译）表示：“这不仅会被视为又一场体育的胜利，而是更宏大世代叙事的一部分，延续赵心童的突破。”. ## 吴宜泽正在改变斯诺克的门面？. 为斯诺克世锦赛工作的中国斯诺克记者乔·刘（Joe Liu）表示：“在那次夺冠之后，他获得甘肃省副省长接见，而这次的规模将远超那次。”. “在我与他接触的过程中，无论是在各项赛事上，我都能感受到他的自信。他非常有自信，而且我认为他知道自己未来还能走得更远。”. 吴宜泽赢得世界冠军后，排名跃升至世界第四，这进一步强化外界的看法：未来数年，中国球员可能在这项运动中占据主导地位，并带来一种全新的斯诺克风格。. 六届世界冠军史蒂夫·戴维斯（Steve Davis）在BBC电视转播决赛时表示：“这项运动正在改变，击球的选择正在改变，像吴宜泽这样的球员正以更具进攻性的方式，改写斯诺克的面貌。”. 七届世界冠军亨德利（Stephen Hend
+
+========================================================================
+本地 2026-05-25 13:18:46 (Asia/Shanghai)，UTC 2026-05-25 05:18:46 | utc_iso=2026-05-25T05:18:46.238642+00:00
+[session] wangca
+[user] 昨天上海CAC决赛哪支战队夺得了冠军？
+[Tavily REQUEST] {"url": "https://api.tavily.com/search", "query": "昨天上海CAC决赛哪支战队夺得了冠军 是谁 winner champion", "search_depth": "basic", "max_results": 3, "include_answer": true, "api_key": "***REDACTED***"}
+[Tavily RESPONSE] status=200 elapsed_ms=2242
+[Tavily answer] Legacy战队在昨天的上海CAC决赛中夺得了冠军。他们以3-1击败了Team Falcons。这是Legacy的首个CAC冠军。
+[Tavily result 1] title=【 CAC 2026 上海站四強落幕：Falcons 決戰Legacy，回顧小組賽至 ...
+  url=https://www.instagram.com/p/DYrnd0oObW2
+  content=最終，由karrigan 領軍的奪冠大熱Falcons 與尋求「二連霸」的巴西黑馬Legacy 成功會師總決賽。 https://csgo.com.hk/2026/05/23/cac-2026-group-stage-
+[Tavily result 2] title=【扛住七個賽點壓力，Vitality險勝綠鷹奪IEM墨爾本冠軍 ... - Instagram
+  url=https://www.instagram.com/p/DI84b1iOCDx
+  content=完美世界電競於2026年5月20日-5月24日，在中國上海舉辦世界級賽事CAC 2026，總獎金為100萬美元！PVISION、Falcons、MOUZ、MGLZ、BC.G、TYLOO和LVG等16支戰隊
+[Tavily result 3] title=TomorrowLAN推出全新10MIX系統TomorrowLAN CS:GO 推出 ...
+  url=https://www.instagram.com/reel/B8D-FqplhLX
+  content=【CAC 2026冠軍Legacy媒體聯訪：「這是來自巴西的魔法！」】 巴西戰隊Legacy在今天的完美世界CAC 2026亞洲邀請賽總決賽中以3-1擊敗了Team Falcons衛冕總冠軍

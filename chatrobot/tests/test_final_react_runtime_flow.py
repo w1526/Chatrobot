@@ -265,6 +265,59 @@ def test_anti_fraud_story_uses_mcp_content():
     assert "诈骗" in result["response"] or "骗局" in result["response"]
 
 
+def test_llm_response_is_normalized_to_simplified_chinese(monkeypatch):
+    monkeypatch.setattr(
+        main,
+        "call_llm_with_retry",
+        lambda prompt, *args, **kwargs: ("好的，我會陪你慢慢聊，別擔心。", "test-llm"),
+    )
+    result = main.chat_graph.run("rt-simplified-llm", "你好，今天想和你聊聊天。")
+    assert "會" not in result["response"]
+    assert "別" not in result["response"]
+    assert "擔" not in result["response"]
+    assert "会陪你慢慢聊" in result["response"]
+    assert result["final_response"] == result["response"]
+
+
+def test_tool_fact_answer_is_normalized_to_simplified_chinese(monkeypatch):
+    def fake_research(state, query):
+        return {
+            "payload": {
+                "ok": True,
+                "provider": "tavily",
+                "query": query,
+                "queries": [query],
+                "answer": "Legacy奪得了冠軍。",
+                "results": [
+                    {
+                        "title": "CAC 決賽結果",
+                        "url": "https://example.test/cac",
+                        "content": "Legacy奪得了冠軍。",
+                    }
+                ],
+                "error": None,
+                "elapsed_ms": 8,
+            },
+            "research_trace": [],
+            "evidence_items": [],
+            "resolved_facts": {},
+            "missing_facts": [],
+            "answerability": {
+                "can_answer": True,
+                "answer": "Legacy奪得了冠軍。",
+                "missing_facts": [],
+                "confidence": "high",
+            },
+        }
+
+    monkeypatch.setattr(main.chat_graph, "_run_iterative_research", fake_research)
+    result = main.chat_graph.run("rt-simplified-tool", "昨天上海CAC决赛哪支战队夺得了冠军？")
+    assert "奪" not in result["response"]
+    assert "軍" not in result["response"]
+    assert "Legacy夺得了冠军" in result["response"]
+    assert result["final_response"] == result["response"]
+
+
 def test_high_risk_priority_skips_memory_and_search():
     result = main.chat_graph.run("rt-g", "我胸口很闷，喘不过气。")
     steps = _steps(result)

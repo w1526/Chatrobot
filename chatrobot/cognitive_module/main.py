@@ -76,6 +76,135 @@ except Exception:
         state_for_stream_event,
     )
 
+try:
+    from opencc import OpenCC  # type: ignore
+except Exception:
+    OpenCC = None  # type: ignore
+
+_OPENCC_T2S = None
+if OpenCC is not None:
+    try:
+        _OPENCC_T2S = OpenCC('t2s')
+    except Exception:
+        _OPENCC_T2S = None
+
+_TRADITIONAL_TO_SIMPLIFIED = str.maketrans({
+    '佔': '占', '來': '来', '侖': '仑', '侶': '侣', '係': '系', '個': '个', '們': '们',
+    '偉': '伟', '側': '侧', '偵': '侦', '備': '备', '傳': '传', '傑': '杰', '傘': '伞',
+    '傢': '家', '債': '债', '傷': '伤', '僅': '仅', '僑': '侨', '價': '价', '儀': '仪',
+    '億': '亿', '儉': '俭', '優': '优', '儲': '储', '兒': '儿', '內': '内', '兩': '两',
+    '冊': '册', '凍': '冻', '凜': '凛', '別': '别', '刪': '删', '則': '则', '剛': '刚',
+    '創': '创', '劃': '划', '劇': '剧', '劉': '刘', '劍': '剑', '劑': '剂', '勁': '劲',
+    '動': '动', '務': '务', '勝': '胜', '勞': '劳', '勢': '势', '勵': '励', '勸': '劝',
+    '區': '区', '協': '协', '卻': '却', '參': '参', '叢': '丛', '吳': '吴', '員': '员',
+    '問': '问', '啓': '启', '啟': '启', '喚': '唤', '喪': '丧', '喬': '乔', '單': '单',
+    '嗎': '吗', '嘗': '尝', '嘩': '哗', '嘮': '唠', '噴': '喷', '嚴': '严', '國': '国',
+    '圍': '围', '園': '园', '圓': '圆', '圖': '图', '團': '团', '壓': '压', '壞': '坏',
+    '壘': '垒', '壯': '壮', '壺': '壶', '壽': '寿', '夠': '够', '夢': '梦', '夾': '夹',
+    '奧': '奥', '奪': '夺', '奮': '奋', '娛': '娱', '婦': '妇', '媽': '妈', '學': '学',
+    '孫': '孙', '實': '实', '寧': '宁', '審': '审', '寫': '写', '寬': '宽', '寶': '宝',
+    '將': '将', '專': '专', '尋': '寻', '對': '对', '導': '导', '屆': '届', '層': '层',
+    '屬': '属', '峽': '峡', '崗': '岗', '嶺': '岭', '幀': '帧', '帥': '帅', '師': '师',
+    '帳': '帐', '帶': '带', '幫': '帮', '幹': '干', '幾': '几', '庫': '库', '廁': '厕',
+    '廂': '厢', '廈': '厦', '廚': '厨', '廟': '庙', '廠': '厂', '廢': '废', '廣': '广',
+    '廳': '厅', '張': '张', '強': '强', '彈': '弹', '彎': '弯', '彙': '汇', '後': '后',
+    '徑': '径', '從': '从', '復': '复', '徵': '征', '徹': '彻', '恆': '恒', '悅': '悦',
+    '悶': '闷', '惡': '恶', '惱': '恼', '愛': '爱', '態': '态', '慘': '惨', '慣': '惯',
+    '慶': '庆', '憂': '忧', '憑': '凭', '憤': '愤', '憶': '忆', '應': '应', '懷': '怀',
+    '懸': '悬', '懼': '惧', '戀': '恋', '戰': '战', '戲': '戏', '戶': '户', '掃': '扫',
+    '掙': '挣', '掛': '挂', '採': '采', '揚': '扬', '換': '换', '揮': '挥', '損': '损',
+    '搖': '摇', '搶': '抢', '擔': '担', '據': '据', '擠': '挤', '擬': '拟', '擴': '扩',
+    '擺': '摆', '攜': '携', '攝': '摄', '攤': '摊', '敗': '败', '敘': '叙', '敵': '敌',
+    '數': '数', '斷': '断', '於': '于', '時': '时', '暈': '晕', '暫': '暂', '曆': '历',
+    '曉': '晓', '曠': '旷', '書': '书', '會': '会', '東': '东', '條': '条', '棟': '栋',
+    '業': '业', '極': '极', '構': '构', '樂': '乐', '樓': '楼', '標': '标', '樣': '样',
+    '樹': '树', '橋': '桥', '機': '机', '檢': '检', '檔': '档', '權': '权', '歐': '欧',
+    '歡': '欢', '歲': '岁', '歷': '历', '歸': '归', '殘': '残', '毀': '毁', '氣': '气',
+    '決': '决', '沒': '没', '沖': '冲', '況': '况', '淨': '净', '淚': '泪', '淵': '渊',
+    '淺': '浅', '減': '减', '湯': '汤', '準': '准', '溫': '温', '滅': '灭', '滯': '滞',
+    '滲': '渗', '滾': '滚', '滿': '满', '漁': '渔', '漢': '汉', '漸': '渐', '漿': '浆',
+    '潛': '潜', '潤': '润', '潰': '溃', '澀': '涩', '潔': '洁', '澆': '浇', '澤': '泽',
+    '澱': '淀', '濁': '浊', '濃': '浓', '濕': '湿', '濟': '济', '濤': '涛', '濫': '滥',
+    '瀏': '浏', '瀕': '濒', '瀘': '泸', '瀟': '潇', '瀾': '澜', '灑': '洒', '灣': '湾',
+    '災': '灾', '為': '为', '烏': '乌', '無': '无', '煉': '炼', '煒': '炜', '煙': '烟',
+    '煩': '烦', '熱': '热', '燈': '灯', '燒': '烧', '營': '营', '燦': '灿', '燭': '烛',
+    '爭': '争', '爲': '为', '爺': '爷', '牆': '墙', '牽': '牵', '犧': '牺', '狀': '状',
+    '猶': '犹', '獄': '狱', '獎': '奖', '獨': '独', '獲': '获', '獸': '兽', '現': '现',
+    '琺': '珐', '瑪': '玛', '環': '环', '瓊': '琼', '產': '产', '甦': '苏', '畫': '画',
+    '異': '异', '當': '当', '疇': '畴', '疊': '叠', '痠': '酸', '瘋': '疯', '療': '疗',
+    '癥': '症', '發': '发', '盜': '盗', '盞': '盏', '盡': '尽', '監': '监', '盤': '盘',
+    '盧': '卢', '眾': '众', '著': '着', '睏': '困', '瞭': '了', '矇': '蒙', '礎': '础',
+    '禮': '礼', '禦': '御', '禪': '禅', '離': '离', '種': '种', '稱': '称', '穩': '稳',
+    '窩': '窝', '窪': '洼', '窮': '穷', '竄': '窜', '競': '竞', '筆': '笔', '筍': '笋',
+    '節': '节', '範': '范', '築': '筑', '篩': '筛', '簡': '简', '簽': '签', '籃': '篮',
+    '籌': '筹', '籍': '籍', '類': '类', '糧': '粮', '糾': '纠', '紀': '纪', '約': '约',
+    '紅': '红', '紋': '纹', '納': '纳', '紐': '纽', '純': '纯', '紙': '纸', '級': '级',
+    '紛': '纷', '紡': '纺', '索': '索', '緊': '紧', '線': '线', '練': '练', '緻': '致',
+    '縣': '县', '總': '总', '績': '绩', '繪': '绘', '繼': '继', '續': '续', '纏': '缠',
+    '纖': '纤', '罰': '罚', '罷': '罢', '羅': '罗', '羆': '罴', '羈': '羁', '義': '义',
+    '習': '习', '翹': '翘', '聖': '圣', '職': '职', '聞': '闻', '聯': '联', '聰': '聪', '聲': '声',
+    '聽': '听', '肅': '肃', '脅': '胁', '脈': '脉', '脫': '脱', '腦': '脑', '腳': '脚',
+    '腫': '肿', '膚': '肤', '膠': '胶', '膽': '胆', '臉': '脸', '臟': '脏', '臺': '台',
+    '與': '与', '興': '兴', '舉': '举', '舊': '旧', '艦': '舰', '艱': '艰', '藝': '艺',
+    '節': '节', '莊': '庄', '華': '华', '萬': '万', '葉': '叶', '著': '着', '蒐': '搜',
+    '蒼': '苍', '蓋': '盖', '蓮': '莲', '蔣': '蒋', '蔥': '葱', '蔭': '荫', '蕭': '萧',
+    '薩': '萨', '藍': '蓝', '藥': '药', '蘇': '苏', '處': '处', '虛': '虚', '號': '号',
+    '虧': '亏', '蟲': '虫', '蟻': '蚁', '蠟': '蜡', '蠻': '蛮', '衆': '众', '術': '术',
+    '衛': '卫', '衝': '冲', '補': '补', '裝': '装', '製': '制', '複': '复', '褲': '裤',
+    '見': '见', '規': '规', '視': '视', '覺': '觉', '覽': '览', '觀': '观', '觸': '触',
+    '訂': '订', '計': '计', '訊': '讯', '訓': '训', '託': '托', '記': '记', '訛': '讹',
+    '訝': '讶', '訟': '讼', '訣': '诀', '許': '许', '設': '设', '訪': '访', '註': '注',
+    '詐': '诈', '詔': '诏', '評': '评', '詞': '词', '試': '试', '詩': '诗', '該': '该',
+    '詳': '详', '誇': '夸', '誌': '志', '認': '认', '語': '语', '誠': '诚', '誤': '误',
+    '說': '说', '誰': '谁', '課': '课', '調': '调', '談': '谈', '請': '请', '諒': '谅',
+    '論': '论', '諮': '咨', '諾': '诺', '謀': '谋', '謊': '谎', '謎': '谜', '謠': '谣',
+    '講': '讲', '謝': '谢', '謹': '谨', '識': '识', '譜': '谱', '警': '警', '譯': '译',
+    '議': '议', '護': '护', '讀': '读', '變': '变', '讓': '让', '讚': '赞', '谷': '谷',
+    '豐': '丰', '貝': '贝', '貞': '贞', '負': '负', '財': '财', '責': '责', '貢': '贡',
+    '貧': '贫', '貨': '货', '販': '贩', '貪': '贪', '貫': '贯', '責': '责', '貯': '贮',
+    '貴': '贵', '買': '买', '費': '费', '賀': '贺', '賁': '贲', '賈': '贾', '資': '资',
+    '賊': '贼', '賓': '宾', '賞': '赏', '賠': '赔', '賢': '贤', '賣': '卖', '賤': '贱',
+    '質': '质', '賬': '账', '賽': '赛', '贊': '赞', '贏': '赢', '趙': '赵', '趕': '赶',
+    '趨': '趋', '跡': '迹', '踐': '践', '蹤': '踪', '車': '车', '軌': '轨', '軍': '军',
+    '軟': '软', '較': '较', '輔': '辅', '輕': '轻', '輛': '辆', '輝': '辉', '輩': '辈',
+    '輪': '轮', '輸': '输', '辦': '办', '辭': '辞', '農': '农', '迴': '回', '這': '这',
+    '連': '连', '週': '周', '進': '进', '遊': '游', '運': '运', '過': '过', '達': '达',
+    '違': '违', '遙': '遥', '遞': '递', '遠': '远', '適': '适', '遲': '迟', '遷': '迁',
+    '選': '选', '遺': '遗', '遼': '辽', '邁': '迈', '還': '还', '邊': '边', '郵': '邮',
+    '鄉': '乡', '鄭': '郑', '鄰': '邻', '醫': '医', '醬': '酱', '釋': '释', '針': '针',
+    '鈴': '铃', '銀': '银', '銅': '铜', '銷': '销', '鋁': '铝', '鋒': '锋', '錄': '录',
+    '錢': '钱', '錦': '锦', '錯': '错', '鍋': '锅', '鍵': '键', '鍾': '钟', '鎖': '锁',
+    '鎮': '镇', '鏡': '镜', '鐘': '钟', '鐵': '铁', '鑑': '鉴', '長': '长', '門': '门',
+    '閃': '闪', '閉': '闭', '開': '开', '閒': '闲', '間': '间', '閔': '闵', '閣': '阁',
+    '閤': '合', '閥': '阀', '閨': '闺', '閩': '闽', '閫': '阃', '閬': '阆', '閭': '闾',
+    '閱': '阅', '闆': '板', '闊': '阔', '闌': '阑', '關': '关', '闡': '阐', '隊': '队',
+    '陽': '阳', '陰': '阴', '陣': '阵', '階': '阶', '際': '际', '險': '险', '隱': '隐',
+    '難': '难', '雲': '云', '電': '电', '靈': '灵', '靜': '静', '頁': '页', '頂': '顶',
+    '項': '项', '順': '顺', '須': '须', '預': '预', '頑': '顽', '頒': '颁', '頓': '顿',
+    '頗': '颇', '領': '领', '頭': '头', '頰': '颊', '頻': '频', '題': '题', '顏': '颜',
+    '願': '愿', '類': '类', '顯': '显', '風': '风', '颱': '台', '飛': '飞', '飯': '饭',
+    '飽': '饱', '養': '养', '餓': '饿', '館': '馆', '饋': '馈', '馬': '马', '駐': '驻',
+    '駕': '驾', '駛': '驶', '騎': '骑', '騙': '骗', '騰': '腾', '驅': '驱', '驚': '惊',
+    '體': '体', '髮': '发', '鬆': '松', '鬧': '闹', '魚': '鱼', '鮮': '鲜', '鳥': '鸟',
+    '鳴': '鸣', '鹽': '盐', '麗': '丽', '麥': '麦', '黃': '黄', '點': '点', '黨': '党',
+    '齊': '齐', '齡': '龄', '齣': '出', '齒': '齿', '龍': '龙', '龜': '龟',
+})
+
+
+def _to_simplified_chinese(text: Any) -> str:
+    """Normalize assistant-facing text to Simplified Chinese before returning to UI."""
+    if text is None:
+        return ''
+    value = str(text)
+    if not value:
+        return value
+    if _OPENCC_T2S is not None:
+        try:
+            return _OPENCC_T2S.convert(value)
+        except Exception:
+            pass
+    return value.translate(_TRADITIONAL_TO_SIMPLIFIED)
+
 def _runtime_path(primary: str, fallback: str) -> Path:
     for raw in (primary, fallback):
         path = Path(raw)
@@ -1350,6 +1479,25 @@ def _normalize_city_text(text: str) -> str:
     t = t.replace('成都哈', '成都')
     t = t.replace('上海市', '上海')
     return t.strip(' ，。！？!?,.')
+
+
+def _extract_residence_city_from_text(text: str) -> str:
+    raw = str(text or '').strip()
+    if not raw:
+        return ''
+    patterns = [
+        r'(?:用户|我|你)(?:现在|目前|长期|一直|就)?住在([A-Za-z\u4e00-\u9fff]{2,16})',
+        r'(?:用户|我|你)(?:家|所在地|地址|住址)在([A-Za-z\u4e00-\u9fff]{2,16})',
+        r'(?:用户|我|你)(?:所在地|居住地|常住地)(?:是|为)?([A-Za-z\u4e00-\u9fff]{2,16})',
+    ]
+    for pattern in patterns:
+        m = re.search(pattern, raw)
+        if not m:
+            continue
+        city = _normalize_city_text(m.group(1))
+        if city:
+            return city
+    return ''
 
 
 def _normalize_symptom_text(text: str) -> str:
@@ -5707,7 +5855,7 @@ class DigitalHumanSegmentEventStreamer:
                         try:
                             resp = requests.post(
                                 f'{VISION_SERVICE_URL}/flashhead/session/finish',
-                                json={'session_id': self.flashhead_session_id, 'merge': False, 'cleanup': False},
+                                json={'session_id': self.flashhead_session_id, 'merge': True, 'cleanup': False},
                                 timeout=DIGITAL_HUMAN_FLASHHEAD_TIMEOUT,
                             )
                             finish_details = resp.json() if resp.headers.get('content-type', '').startswith('application/json') else {}
@@ -6322,6 +6470,12 @@ class ChatGraph:
     @staticmethod
     def _should_use_external_tool(text: str, state: ChatState) -> bool:
         t = text or ''
+        if (
+            any(hint in t for hint in ('出门', '外出', '散步'))
+            and any(hint in t for hint in ('适合', '能不能', '要不要', '方便不方便'))
+            and any(hint in t for hint in ('今天', '明天', '天气', '现在'))
+        ):
+            return True
         if any(
             hint in t
             for hint in (
@@ -6861,6 +7015,23 @@ class ChatGraph:
         state['response'] = state.get('response', '')
         state['pending_clarification'] = {}
 
+        if state['intent'] == 'weather_query' and not state['slots'].get('city') and 'city' in state['missing_slots']:
+            residence_city = self._extract_city_from_recent_memory(session_id)
+            if residence_city:
+                state['slots']['city'] = residence_city
+                state['missing_slots'] = [slot for slot in state['missing_slots'] if slot != 'city']
+                state['weather_city_source'] = 'memory_residence'
+                state['clarification_question'] = ''
+                state['clarification_resolved'] = not bool(state['missing_slots'])
+                state['intent_result_after_validation']['slots'] = dict(state['slots'])
+                state['intent_result_after_validation']['missing_slots'] = list(state['missing_slots'])
+        elif state['intent'] == 'weather_query' and state['slots'].get('city') and not state.get('weather_city_source'):
+            slot_city = str(state['slots'].get('city') or '').strip()
+            if slot_city and slot_city not in str(text or ''):
+                residence_city = self._extract_city_from_recent_memory(session_id)
+                if residence_city and _normalize_city_text(residence_city) == _normalize_city_text(slot_city):
+                    state['weather_city_source'] = 'memory_residence'
+
         if state['intent'] == 'cancel':
             self._pending_clarifications.pop(session_id, None)
             self._session_turns.pop(session_id, None)
@@ -6928,7 +7099,7 @@ class ChatGraph:
     def _clarify_node(self, state: ChatState) -> ChatState:
         """澄清分支 (F)：支持回路。如果仍缺失槽位，设置 flag 回 D；否则准备进入 llm决策中枢。"""
         q = state.get('clarification_question', '').strip()
-        state['response'] = q or '为了更准确地帮你，我需要补充一点信息。'
+        state['response'] = _to_simplified_chinese(q or '为了更准确地帮你，我需要补充一点信息。')
         state['next_node'] = 'END'
         # For loop support in Mermaid (F --> D)
         if state.get('missing_slots'):
@@ -7094,12 +7265,23 @@ class ChatGraph:
         else:
             react_decision = state.get('decision_result') if isinstance(state.get('decision_result'), dict) else {}
             hint = str(react_decision.get('tool_hint') or self._build_tool_hint(text_for_risk, state))
+            tool_slots = state.get('slots', {}) if isinstance(state.get('slots'), dict) else {}
+            default_weather_city = self._default_city
+            if canonicalize_intent(state.get('intent', 'chat')) == 'weather_query':
+                session_id = str(state.get('session_id') or 'default')
+                slot_city = str(tool_slots.get('city') or tool_slots.get('location') or '').strip()
+                if not slot_city:
+                    default_weather_city = self._resolve_default_weather_city(session_id)
+                elif not state.get('weather_city_source') and slot_city not in str(state.get('user_text') or ''):
+                    residence_city = self._extract_city_from_recent_memory(session_id)
+                    if residence_city and _normalize_city_text(residence_city) == _normalize_city_text(slot_city):
+                        state['weather_city_source'] = 'memory_residence'
             decision = build_search_decision(
                 state.get('intent', 'chat'),
-                state.get('slots', {}) if isinstance(state.get('slots'), dict) else {},
+                tool_slots,
                 state.get('user_text', ''),
                 state.get('normalized_text', ''),
-                default_city=self._default_city,
+                default_city=default_weather_city,
             )
             if hint == 'action_executor':
                 decision.update(
@@ -7254,7 +7436,11 @@ class ChatGraph:
             }
         elif canonicalize_intent(state.get('intent')) == 'weather_query':
             slots = state.get('slots', {}) or {}
-            city = str(slots.get('city') or slots.get('location') or self._default_city or '').strip()
+            city = str(slots.get('city') or slots.get('location') or self._resolve_default_weather_city(str(state.get('session_id') or 'default')) or '').strip()
+            if city and not state.get('weather_city_source') and city not in str(state.get('user_text') or ''):
+                residence_city = self._extract_city_from_recent_memory(str(state.get('session_id') or 'default'))
+                if residence_city and _normalize_city_text(residence_city) == _normalize_city_text(city):
+                    state['weather_city_source'] = 'memory_residence'
             date_key = _weather_date_key(str(slots.get('date') or 'today'))
             result = self._weather_cache.lookup(city, date_key=date_key) or tavily_search(
                 query,
@@ -7331,7 +7517,7 @@ class ChatGraph:
             tool_name = 'mcp_content'
 
         if intent == 'weather_query':
-            city = str(slots.get('city') or slots.get('location') or self._default_city or '').strip()
+            city = str(slots.get('city') or slots.get('location') or self._resolve_default_weather_city(str(state.get('session_id') or 'default')) or '').strip()
             date = str(slots.get('date') or '').strip()
             date_text = {'today': '今天', 'tomorrow': '明天'}.get(date, date or '今天')
             query = f"{city}{date_text}天气预报"
@@ -7465,8 +7651,12 @@ class ChatGraph:
                     state['response_draft'] = '我这边暂时没拿到可靠的最新信息，先不乱说。你可以稍后再问我一次。'
                 else:
                     state['response_draft'] = '我在听，你慢慢说。'
+        state['response_draft'] = _to_simplified_chinese(state.get('response_draft', ''))
+        if state.get('response'):
+            state['response'] = _to_simplified_chinese(state.get('response', ''))
         if not state.get('response'):
             state['response'] = state.get('response_draft', '已收到您的请求。')
+        state['response'] = _to_simplified_chinese(state.get('response', ''))
         state['final_response'] = state.get('response', '')
         self._append_react_trace(state, 'response_generator', status='ok')
         return state
@@ -7535,30 +7725,43 @@ class ChatGraph:
             return city or self._default_city
         return ''
 
+    def _resolve_default_weather_city(self, session_id: str) -> str:
+        return self._extract_city_from_recent_memory(session_id) or self._default_city
+
     def _extract_city_from_recent_memory(self, session_id: str) -> str:
-        memories = self._normalize_memory_hits(self._mem0.retrieve_memory(session_id, '我住在', top_k=12))
+        try:
+            if hasattr(self._mem0, 'search_memory'):
+                memories = self._normalize_memory_hits(self._mem0.search_memory('我住在 用户现在住在 所在地', limit=12, user_id=session_id))
+            elif hasattr(self._mem0, 'retrieve_memory'):
+                memories = self._normalize_memory_hits(self._mem0.retrieve_memory(session_id, '我住在 用户现在住在 所在地', top_k=12))
+            else:
+                memories = []
+        except Exception as exc:
+            logger.warning('city memory lookup failed session=%s err=%s', session_id, exc)
+            memories = []
         write_memory_retrieval_log(
             session_id,
             'city_slot_hint',
-            '我住在',
+            '我住在 用户现在住在 所在地',
             [item.get('content', '') for item in memories],
         )
         for item in memories:
             line = str(item.get('content') or '')
-            for pattern in [r'我住在([A-Za-z\u4e00-\u9fff]{2,12})', r'长期记忆:\s*我住在([A-Za-z\u4e00-\u9fff]{2,12})']:
-                m = re.search(pattern, line)
-                if m:
-                    city = m.group(1).strip()
-                    if city:
-                        return city
+            city = _extract_residence_city_from_text(line)
+            if city:
+                return city
 
         # 回退：扫描近期用户原文（由本地/官方后端各自提供）。
-        for user_text in reversed(self._mem0.get_recent_user_texts(session_id, limit=16)):
-            m = re.search(r'我住在([A-Za-z\u4e00-\u9fff]{2,12})', user_text)
-            if m:
-                city = m.group(1).strip()
-                if city:
-                    return city
+        recent_texts = []
+        try:
+            if hasattr(self._mem0, 'get_recent_user_texts'):
+                recent_texts = list(self._mem0.get_recent_user_texts(session_id, limit=16))
+        except Exception as exc:
+            logger.warning('recent text lookup for city failed session=%s err=%s', session_id, exc)
+        for user_text in reversed(recent_texts):
+            city = _extract_residence_city_from_text(user_text)
+            if city:
+                return city
         return ''
 
     def _units_node(self, state: ChatState) -> ChatState:
@@ -7693,6 +7896,7 @@ class ChatGraph:
             )
 
         state['search_context'] = search_context
+        answer = _to_simplified_chinese(answer)
         state['response'] = answer
         state['decision_result'] = {
             'response_draft': answer,
@@ -7830,6 +8034,7 @@ class ChatGraph:
             f"当前系统时间：{clock}\n"
             '你是一个面向老年用户的耐心、共情助手（四川方言用户）。\n'
             '请给出简洁、温和、可执行的建议，优先使用 normalized_text 和检索/MCP 结果。\n'
+            '输出规范：最终回复必须使用中文简体；即使检索资料、标题或摘要是繁体，也要转换成简体，不要夹杂繁体字。\n'
             '融合所有上游：memory_retriever、情绪识别、Units异常、action_result、MCP内容服务。\n'
             '若有高风险，优先干预文案。\n'
             f"方言归一化后文本 (C): {normalized}\n"
@@ -8010,6 +8215,7 @@ class ChatGraph:
             'intent': 'chat',
             'slots': {},
             'missing_slots': [],
+            'weather_city_source': '',
             'need_clarification': False,
             'clarification_question': '',
             'pending_clarification': {},
@@ -8105,7 +8311,8 @@ class ChatGraph:
         return {
             'session_id': session_id,
             'user_text': user_text,
-            'response': state.get('response', ''),
+            'response': _to_simplified_chinese(state.get('response', '')),
+            'final_response': _to_simplified_chinese(state.get('final_response') or state.get('response', '')),
             'flow_version': state.get('flow_version', 'final_react'),
             'graph_version': state.get('flow_version', 'final_react'),
             'final_react_enabled': bool(state.get('final_react_enabled', True)),
@@ -8126,6 +8333,7 @@ class ChatGraph:
             'intent': state.get('intent', 'chat'),
             'slots': state.get('slots', {}),
             'missing_slots': state.get('missing_slots', []),
+            'weather_city_source': state.get('weather_city_source', ''),
             'units_result': state.get('units_result', {}),
             'units_alerts': state.get('units_alerts', []),
             'units_model': state.get('units_model', {}),
@@ -8605,7 +8813,7 @@ class ChatGraph:
                     continue
                 if kind == 'error':
                     raise value
-                piece = str(value or '')
+                piece = _to_simplified_chinese(str(value or ''))
                 if piece:
                     if llm_first_token_ms is None:
                         llm_first_token_ms = round((time.perf_counter() - t_llm) * 1000, 2)
@@ -8622,10 +8830,10 @@ class ChatGraph:
                     ):
                         yield evt
             llm_thread.join(timeout=0.1)
-            answer = ''.join(pieces).strip() or '我在认真听，请再说一次。'
+            answer = _to_simplified_chinese(''.join(pieces).strip() or '我在认真听，请再说一次。')
         except Exception as e:
             logger.warning('llm stream failed session=%s err=%s', session_id, e)
-            answer = f'LLM流式异常：{e}'
+            answer = _to_simplified_chinese(f'LLM流式异常：{e}')
             llm_meta = f'stream_fail {e}'
             if not pieces:
                 tts_streamer.push_final_text(answer)
@@ -8702,6 +8910,8 @@ class ChatGraph:
         t_wall = time.perf_counter()
         result = self._app.invoke(init_state)
         voice_profile = get_active_voice_profile(session_id)
+        result['response'] = _to_simplified_chinese(result.get('response', ''))
+        result['final_response'] = _to_simplified_chinese(result.get('final_response') or result.get('response', ''))
         if TTS_STREAM_ENABLED and result.get('response'):
             t_tts = time.perf_counter()
             tts_streamer = TTSAudioEventStreamer(session_id, result.get('emotion', 'neutral'), voice_profile, self._tts_policy_for_state(result))
@@ -8735,10 +8945,13 @@ class ChatGraph:
             pipeline_wall_ms,
             json.dumps(timings, ensure_ascii=False),
         )
+        result['response'] = _to_simplified_chinese(result.get('response', ''))
+        result['final_response'] = _to_simplified_chinese(result.get('final_response') or result.get('response', ''))
         return {
             'session_id': session_id,
             'user_text': user_text,
             'response': result['response'],
+            'final_response': result.get('final_response', result['response']),
             'flow_version': result.get('flow_version', 'final_react'),
             'graph_version': result.get('flow_version', 'final_react'),
             'final_react_enabled': bool(result.get('final_react_enabled', True)),
@@ -8759,6 +8972,7 @@ class ChatGraph:
             'intent': result.get('intent', 'chat'),
             'slots': result.get('slots', {}),
             'missing_slots': result.get('missing_slots', []),
+            'weather_city_source': result.get('weather_city_source', ''),
             'units_result': result.get('units_result', {}),
             'units_alerts': result.get('units_alerts', []),
             'units_model': result.get('units_model', {}),
