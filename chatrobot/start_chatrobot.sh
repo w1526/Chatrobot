@@ -119,6 +119,15 @@ fi
 
 mkdir -p logs record/tts_audio record/digital_human_outputs record/digital_human_faces .runtime
 
+if [[ "${CHATROBOT_SKIP_ENV_CHECK:-0}" != "1" ]]; then
+  if command -v python3 >/dev/null 2>&1 && [[ -f "tools/check_env.py" ]]; then
+    log "Checking .env configuration."
+    python3 tools/check_env.py --quiet-ok || die ".env configuration check failed. Fix .env or set CHATROBOT_SKIP_ENV_CHECK=1 to bypass temporarily."
+  else
+    log "Skipping .env configuration check because python3 or tools/check_env.py is unavailable."
+  fi
+fi
+
 if [[ -z "${CHATROBOT_TTS_ENABLED}" ]]; then
   CHATROBOT_TTS_ENABLED="${TTS_ENABLED:-$(env_file_value TTS_ENABLED || true)}"
 fi

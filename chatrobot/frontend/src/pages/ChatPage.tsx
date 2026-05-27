@@ -1,5 +1,5 @@
 import type { RefObject } from 'react';
-import { Bot, BrainCircuit, Mic, Square, Send, Wifi, WifiOff } from 'lucide-react';
+import { Bot, BrainCircuit, Database, LogOut, Square, Send, UserRound, Wifi, WifiOff } from 'lucide-react';
 import { useState } from 'react';
 import { useChatRobot } from '../hooks/useChatRobot';
 import { ChatWindow } from '../components/ChatWindow';
@@ -13,9 +13,11 @@ import { InsightPanels } from '../components/InsightPanels';
 
 interface Props {
   videoRef: RefObject<HTMLVideoElement | null>;
+  currentUser?: { username: string; display_name?: string } | null;
+  onLogout?: () => void;
 }
 
-export function ChatPage({ videoRef }: Props) {
+export function ChatPage({ videoRef, currentUser, onLogout }: Props) {
   const robot = useChatRobot(videoRef);
   const [logOpen, setLogOpen] = useState(false);
 
@@ -35,9 +37,23 @@ export function ChatPage({ videoRef }: Props) {
             {robot.runtimeState}
           </span>
           <span className="session-id">session: {robot.sessionId}</span>
+          {currentUser ? (
+            <span className="session-id user-chip">
+              <UserRound size={14} />
+              {currentUser.display_name || currentUser.username}
+            </span>
+          ) : null}
+          <a className="icon-button" href="/memory.html" target="_blank" rel="noreferrer" title="打开记忆库">
+            <Database size={16} />
+          </a>
           <button className="icon-button" type="button" onClick={robot.interrupt} disabled={!robot.busy} title="中断当前回复">
             <Square size={16} />
           </button>
+          {onLogout ? (
+            <button className="icon-button" type="button" onClick={onLogout} title="退出登录">
+              <LogOut size={16} />
+            </button>
+          ) : null}
         </div>
       </header>
 

@@ -83,6 +83,7 @@ export function useChatRobot(videoRef: RefObject<HTMLVideoElement | null>) {
   const chunkIdRef = useRef(0);
   const speakingRef = useRef(false);
   const partialInFlightRef = useRef(false);
+  const streamedPcmSegmentIdsRef = useRef(new Set<number>());
   const avatar = useAvatarQueue(videoRef);
 
   const setStatus = useCallback((key: string, status: StatusKind, badge: string, detail: unknown) => {
@@ -139,7 +140,9 @@ export function useChatRobot(videoRef: RefObject<HTMLVideoElement | null>) {
       audio_urls: event.tts_audio_urls || [],
     });
     setStatus('trace', event.node_timings?.length ? 'success' : 'waiting', '完成', event.node_timings || []);
-    if (event.digital_human) avatar.handleDigitalHumanEvent({ type: 'digital_human_done', digital_human: event.digital_human });
+    if (event.digital_human) {
+      avatar.handleDigitalHumanEvent({ type: 'digital_human_done', digital_human: event.digital_human });
+    }
   }, [avatar, setStatus]);
 
   const handleEvent = useCallback(async (event: StreamEvent) => {
@@ -159,6 +162,7 @@ export function useChatRobot(videoRef: RefObject<HTMLVideoElement | null>) {
       return;
     }
     if (event.type === 'audio_chunk' && event.pcm_b64) {
+      streamedPcmSegmentIdsRef.current.add(Number(event.segment_id ?? -1));
       await tts.pushPcm(String(event.pcm_b64), Number(event.sample_rate || 24000));
       return;
     }
@@ -166,7 +170,10 @@ export function useChatRobot(videoRef: RefObject<HTMLVideoElement | null>) {
     if (event.type === 'tts_segment_start') setStatus('tts', 'processing', '合成中', `#${event.segment_id}: ${event.text || ''}`);
     if (event.type === 'tts_segment_end') {
       setStatus('tts', 'success', '片段完成', event);
-      if (event.audio_url && tts.status === 'idle') tts.playFallbackUrl(String(event.audio_url));
+      const segmentId = Number(event.segment_id ?? -1);
+      if (event.audio_url && !streamedPcmSegmentIdsRef.current.has(segmentId)) {
+        tts.playFallbackUrl(String(event.audio_url));
+      }
     }
     if (event.type === 'transcript' && event.user_text) {
       setPartialTranscript('');
@@ -211,6 +218,7 @@ export function useChatRobot(videoRef: RefObject<HTMLVideoElement | null>) {
     setBusy(true);
     setRuntimeState('thinking');
     abortRef.current = new AbortController();
+    streamedPcmSegmentIdsRef.current.clear();
     await tts.reset();
     avatar.resetQueue(false);
     try {
@@ -233,6 +241,7 @@ export function useChatRobot(videoRef: RefObject<HTMLVideoElement | null>) {
     botMessageIdRef.current = appendMessage('assistant', '', { streaming: true });
     setBusy(true);
     abortRef.current = new AbortController();
+    streamedPcmSegmentIdsRef.current.clear();
     await tts.reset();
     avatar.resetQueue(false);
     try {
@@ -269,6 +278,7 @@ export function useChatRobot(videoRef: RefObject<HTMLVideoElement | null>) {
       abortRef.current = new AbortController();
       setStatus('asr', 'processing', '识别中', '正在处理最终语音片段');
       botMessageIdRef.current = appendMessage('assistant', '', { streaming: true });
+      streamedPcmSegmentIdsRef.current.clear();
       await tts.reset();
       avatar.resetQueue(false);
     }

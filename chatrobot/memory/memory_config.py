@@ -38,6 +38,13 @@ MEMORY_MIN_SCORE = _float_env("MEMORY_MIN_SCORE", 0.45, 0.0, 1.0)
 MEMORY_VECTOR_DIM = _int_env("MEMORY_VECTOR_DIM", 512, 32, 4096)
 MEMORY_DISTANCE_METRIC = os.getenv("MEMORY_DISTANCE_METRIC", "COSINE").strip().upper() or "COSINE"
 EMBEDDING_PROVIDER = os.getenv("EMBEDDING_PROVIDER", "local_bge").strip().lower() or "local_bge"
+MEMORY_LLM_EXTRACT_ENABLED = os.getenv("MEMORY_LLM_EXTRACT_ENABLED", "1").strip().lower() in {
+    "1",
+    "true",
+    "yes",
+    "on",
+}
+MEMORY_LLM_EXTRACT_MIN_CONFIDENCE = _float_env("MEMORY_LLM_EXTRACT_MIN_CONFIDENCE", 0.55, 0.0, 1.0)
 
 
 def as_dict() -> Dict[str, Any]:
@@ -51,4 +58,6 @@ def as_dict() -> Dict[str, Any]:
         "memory_vector_dim": MEMORY_VECTOR_DIM,
         "memory_distance_metric": MEMORY_DISTANCE_METRIC,
         "embedding_provider": EMBEDDING_PROVIDER,
+        "memory_llm_extract_enabled": MEMORY_LLM_EXTRACT_ENABLED,
+        "memory_llm_extract_min_confidence": MEMORY_LLM_EXTRACT_MIN_CONFIDENCE,
     }

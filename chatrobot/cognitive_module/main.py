@@ -212,6 +212,77 @@ def _to_simplified_chinese(text: Any) -> str:
             pass
     return value.translate(_TRADITIONAL_TO_SIMPLIFIED)
 
+
+def _looks_english_dominant(text: str) -> bool:
+    """Detect accidental English answers while allowing URLs and short names."""
+    value = str(text or '')
+    latin_letters = len(re.findall(r'[A-Za-z]', value))
+    cjk_chars = len(re.findall(r'[\u4e00-\u9fff]', value))
+    latin_words = re.findall(r'\b[A-Za-z]{2,}\b', value)
+    if latin_letters < 18 or len(latin_words) < 3:
+        return False
+    return latin_letters > max(24, cjk_chars * 2)
+
+
+def _memory_or_reminder_fallback_text(state: Optional[Mapping[str, Any]], user_text: str) -> str:
+    state = state or {}
+    intent = str(state.get('intent') or '').strip()
+    slots = state.get('slots') if isinstance(state.get('slots'), Mapping) else {}
+    tool_results = state.get('tool_results') if isinstance(state.get('tool_results'), Mapping) else {}
+    reminder_text = str(
+        slots.get('reminder_content')
+        or tool_results.get('message_hint')
+        or tool_results.get('result')
+        or ''
+    ).strip()
+    clean_user = re.sub(r'\s+', ' ', str(user_text or state.get('user_text') or '')).strip(' ，。！？!?,.;；')
+    clean_user = re.sub(r'^(请你|请|麻烦你)?(记住|记得|帮我记一下|帮我记住)[，,：: ]*', '', clean_user).strip()
+    if intent == 'reminder_create' or str(tool_results.get('action_type') or '') == 'mcp_reminder':
+        content = reminder_text or clean_user or '这个提醒'
+        return f'要得，我给您记到：{content}。'
+    if intent in {'memory_update', 'memory_candidate', 'preference_share', 'self_disclosure'} or state.get('memory_candidate'):
+        content = clean_user or '您刚才说的这个事情'
+        return f'要得，我给您记到咯：{content}。'
+    return '要得，我用中文给您说：我在听，您慢慢讲，我会尽量帮您处理好。'
+
+
+def _apply_sichuan_output_tone(text: str, state: Optional[Mapping[str, Any]] = None) -> str:
+    """Keep the final answer Chinese-first with a light Sichuan spoken tone."""
+    value = _to_simplified_chinese(text).strip()
+    if not value:
+        return value
+    state = state or {}
+    risk = str(state.get('risk_level') or '').lower()
+    intent = str(state.get('intent') or '').strip()
+    if any(marker in value for marker in ('要得', '莫慌', '晓得', '记到', '巴适')):
+        return value
+    if risk in {'high', 'critical', 'emergency'} or intent == 'health_emergency':
+        return value
+    if value.startswith('好的，'):
+        return '要得，' + value[3:]
+    if value.startswith('好的。'):
+        return '要得。' + value[3:]
+    if intent in {'reminder_create', 'memory_update', 'memory_candidate', 'preference_share', 'self_disclosure', 'chat', 'general_chat', 'greeting'} and len(value) <= 160:
+        return f'要得，{value}'
+    return value
+
+
+def _ensure_assistant_output_style(
+    text: Any,
+    state: Optional[Mapping[str, Any]] = None,
+    user_text: str = '',
+) -> str:
+    """Final guardrail: simplified Chinese, no accidental English answer, light Sichuan tone."""
+    value = _to_simplified_chinese(text).strip()
+    if _looks_english_dominant(value):
+        logger.warning(
+            'assistant response looked English-dominant; applying Chinese fallback intent=%s preview=%s',
+            (state or {}).get('intent') if isinstance(state, Mapping) else '',
+            value[:120],
+        )
+        value = _memory_or_reminder_fallback_text(state, user_text)
+    return _apply_sichuan_output_tone(value, state)
+
 def _runtime_path(primary: str, fallback: str) -> Path:
     for raw in (primary, fallback):
         path = Path(raw)
@@ -5817,6 +5888,10 @@ try:
     from cognitive_module.orchestration.chat_graph import bind_runtime as _bind_chat_graph_runtime
 except Exception:
     from orchestration.chat_graph import bind_runtime as _bind_chat_graph_runtime
+try:
+    from cognitive_module.auth import AuthService
+except Exception:
+    from auth import AuthService
 import sys as _sys
 
 ChatGraph = _bind_chat_graph_runtime(_sys.modules[__name__])
@@ -5824,6 +5899,7 @@ app = FastAPI(title='LangGraph ChatRobot')
 app.add_middleware(CORSMiddleware, allow_origins=['*'], allow_credentials=True, allow_methods=['*'], allow_headers=['*'])
 _load_voice_profiles()
 _load_digital_human_faces()
+auth_service = AuthService()
 chat_graph = ChatGraph()
 _frontend_candidates = [
     Path(__file__).resolve().parent / 'frontend',

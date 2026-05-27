@@ -20,7 +20,8 @@ body {
 }
 
 button,
-textarea {
+textarea,
+input {
   font: inherit;
 }
 
@@ -59,6 +60,7 @@ button:disabled {
 .button-row,
 .composer-actions,
 .connection-pill,
+.icon-button,
 .message-row,
 .audio-links a,
 .mode-banner,
@@ -131,6 +133,12 @@ h3 {
   color: #31443c;
   font-size: 13px;
   white-space: nowrap;
+}
+
+.user-chip {
+  display: inline-flex;
+  align-items: center;
+  gap: 6px;
 }
 
 .connection-pill {
@@ -438,6 +446,7 @@ h3 {
 .icon-button {
   width: 40px;
   justify-content: center;
+  text-decoration: none;
 }
 
 .icon-text-button,
@@ -624,6 +633,90 @@ pre {
   border-radius: 8px;
   padding: 8px;
   background: #fbfcf7;
+}
+
+.auth-shell {
+  min-height: 100vh;
+  display: grid;
+  place-items: center;
+  padding: 18px;
+}
+
+.auth-panel {
+  width: min(430px, 100%);
+  display: grid;
+  gap: 18px;
+  padding: 22px;
+  border: 1px solid #dfe5da;
+  border-radius: 8px;
+  background: rgba(255, 255, 255, 0.9);
+  box-shadow: 0 16px 42px rgba(40, 49, 42, 0.11);
+}
+
+.auth-brand {
+  justify-content: center;
+}
+
+.auth-tabs {
+  display: grid;
+  grid-template-columns: 1fr 1fr;
+  gap: 8px;
+}
+
+.auth-tabs button,
+.auth-submit {
+  min-height: 40px;
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  gap: 7px;
+  border: 1px solid #d7dfd3;
+  border-radius: 8px;
+  background: #fffef9;
+  color: #25352f;
+}
+
+.auth-tabs button.active,
+.auth-submit {
+  border-color: #234f42;
+  background: #173f35;
+  color: #fffaf0;
+}
+
+.auth-form {
+  display: grid;
+  gap: 12px;
+}
+
+.auth-form label {
+  display: grid;
+  gap: 6px;
+  color: #344941;
+  font-size: 13px;
+}
+
+.auth-form input {
+  width: 100%;
+  min-height: 42px;
+  border: 1px solid #cfd9ce;
+  border-radius: 8px;
+  padding: 9px 10px;
+  background: #fffef9;
+  color: #1f2c27;
+}
+
+.auth-form input:focus {
+  outline: 2px solid rgba(35, 79, 66, 0.18);
+  border-color: #557d6d;
+}
+
+.auth-error {
+  padding: 8px 10px;
+  border: 1px solid #e5a19a;
+  border-radius: 8px;
+  background: #fff0ee;
+  color: #923a32;
+  font-size: 13px;
 }
 
 @media (max-width: 1180px) {

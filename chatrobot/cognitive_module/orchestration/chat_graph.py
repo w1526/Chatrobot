@@ -249,7 +249,12 @@ class ChatGraph:
 
     def list_long_term_memories(self, user_id: str, limit: int = 50) -> List[Dict[str, Any]]:
         try:
-            return list(self._mem0.list_memories(str(user_id or 'default'), limit=max(1, int(limit))))
+            resolved_user_id = str(user_id or 'default')
+            if hasattr(self._mem0, 'list_memories'):
+                return list(self._mem0.list_memories(resolved_user_id, limit=max(1, int(limit))))
+            if hasattr(self._mem0, 'get_all_memories'):
+                return list(self._mem0.get_all_memories(user_id=resolved_user_id, limit=max(1, int(limit))))
+            return []
         except Exception as exc:
             logger.exception('list long-term memories failed: %s', exc)
             return []
@@ -269,7 +274,12 @@ class ChatGraph:
 
     def clear_long_term_memories(self, user_id: str) -> Dict[str, Any]:
         try:
-            return dict(self._mem0.clear_memories(str(user_id or 'default')))
+            resolved_user_id = str(user_id or 'default')
+            if hasattr(self._mem0, 'clear_memories'):
+                return dict(self._mem0.clear_memories(resolved_user_id))
+            if hasattr(self._mem0, 'clear_user_memories'):
+                return dict(self._mem0.clear_user_memories(user_id=resolved_user_id))
+            return {'ok': False, 'error': 'memory backend does not support clear'}
         except Exception as exc:
             logger.exception('clear long-term memories failed: %s', exc)
             return {'ok': False, 'error': str(exc)}
@@ -674,9 +684,12 @@ class ChatGraph:
     @staticmethod
     def _should_use_external_tool(text: str, state: ChatState) -> bool:
         t = text or ''
+        intent = canonicalize_intent(state.get('intent', 'chat'))
+        if intent in {'memory_update', 'memory_candidate', 'preference_share', 'self_disclosure'} or state.get('memory_candidate'):
+            return False
         if looks_like_reminder_tool_request is not None and looks_like_reminder_tool_request(t):
             return True
-        if canonicalize_intent(state.get('intent', 'chat')) == 'reminder_create':
+        if intent == 'reminder_create':
             return True
         if (
             any(hint in t for hint in ('出门', '外出', '散步'))
@@ -723,9 +736,12 @@ class ChatGraph:
     @staticmethod
     def _build_tool_hint(text: str, state: ChatState) -> str:
         t = text or ''
+        intent = canonicalize_intent(state.get('intent', 'chat'))
+        if intent in {'memory_update', 'memory_candidate', 'preference_share', 'self_disclosure'} or state.get('memory_candidate'):
+            return ''
         if looks_like_reminder_tool_request is not None and looks_like_reminder_tool_request(t):
             return 'action_executor'
-        if canonicalize_intent(state.get('intent', 'chat')) == 'reminder_create':
+        if intent == 'reminder_create':
             return 'action_executor'
         if any(k in t for k in ('提醒我', '通知家属', '播放', '联系家属')):
             return 'action_executor'
@@ -1889,12 +1905,24 @@ class ChatGraph:
                 state['response_draft'] = f"{prefix} {draft}"
             elif prefix and not draft:
                 state['response_draft'] = prefix
-        state['response_draft'] = _to_simplified_chinese(state.get('response_draft', ''))
+        state['response_draft'] = _ensure_assistant_output_style(
+            state.get('response_draft', ''),
+            state,
+            str(state.get('user_text') or ''),
+        )
         if state.get('response'):
-            state['response'] = _to_simplified_chinese(state.get('response', ''))
+            state['response'] = _ensure_assistant_output_style(
+                state.get('response', ''),
+                state,
+                str(state.get('user_text') or ''),
+            )
         if not state.get('response'):
             state['response'] = state.get('response_draft', '已收到您的请求。')
-        state['response'] = _to_simplified_chinese(state.get('response', ''))
+        state['response'] = _ensure_assistant_output_style(
+            state.get('response', ''),
+            state,
+            str(state.get('user_text') or ''),
+        )
         state['final_response'] = state.get('response', '')
         self._append_react_trace(state, 'response_generator', status='ok')
         return state
@@ -2134,7 +2162,7 @@ class ChatGraph:
             )
 
         state['search_context'] = search_context
-        answer = _to_simplified_chinese(answer)
+        answer = _ensure_assistant_output_style(answer, state, user_text)
         state['response'] = answer
         state['decision_result'] = {
             'response_draft': answer,
@@ -2272,7 +2300,8 @@ class ChatGraph:
             f"当前系统时间：{clock}\n"
             '你是一个面向老年用户的耐心、共情助手（四川方言用户）。\n'
             '请给出简洁、温和、可执行的建议，优先使用 normalized_text 和检索/MCP 结果。\n'
-            '输出规范：最终回复必须使用中文简体；即使检索资料、标题或摘要是繁体，也要转换成简体，不要夹杂繁体字。\n'
+            '硬性输出规范：最终回复必须使用中文简体，不能输出英文句子、英文总结或英文翻译；即使检索资料、标题或摘要是英文/繁体，也要用简体中文转述。\n'
+            '口吻规范：优先使用自然、轻微的四川口语，像跟老人摆龙门阵一样亲切；可用“要得”“莫慌”“我给您记到”等表达，但不要影响事实准确性。\n'
             '融合所有上游：memory_retriever、情绪识别、Units异常、action_result、MCP内容服务。\n'
             '若有高风险，优先干预文案。\n'
             f"方言归一化后文本 (C): {normalized}\n"
@@ -2559,8 +2588,8 @@ class ChatGraph:
         return {
             'session_id': session_id,
             'user_text': user_text,
-            'response': _to_simplified_chinese(state.get('response', '')),
-            'final_response': _to_simplified_chinese(state.get('final_response') or state.get('response', '')),
+            'response': _ensure_assistant_output_style(state.get('response', ''), state, user_text),
+            'final_response': _ensure_assistant_output_style(state.get('final_response') or state.get('response', ''), state, user_text),
             'flow_version': state.get('flow_version', 'final_react'),
             'graph_version': state.get('flow_version', 'final_react'),
             'final_react_enabled': bool(state.get('final_react_enabled', True)),
@@ -2848,8 +2877,13 @@ class ChatGraph:
         # final ReACT runtime path for streaming endpoints: use the same compiled
         # graph as /api/chat/text instead of the legacy hand-written fixed chain.
         s = self._app.invoke(s)
+        response_text = _ensure_assistant_output_style(str(s.get('response') or ''), s, user_text)
+        s['response'] = response_text
+        s['final_response'] = response_text
+        if response_text:
+            yield {'type': 'token', 'text': response_text}
         tts_streamer = TTSAudioEventStreamer(session_id, s.get('emotion', 'neutral'), voice_profile, self._tts_policy_for_state(s))
-        tts_streamer.push_final_text(s.get('response', ''))
+        tts_streamer.push_final_text(response_text)
         for evt in self._iter_tts_events_with_first_audio(
             s,
             tts_streamer.iter_until_done(),
@@ -3081,7 +3115,7 @@ class ChatGraph:
                     ):
                         yield evt
             llm_thread.join(timeout=0.1)
-            answer = _to_simplified_chinese(''.join(pieces).strip() or '我在认真听，请再说一次。')
+            answer = _ensure_assistant_output_style(''.join(pieces).strip() or '我在认真听，请再说一次。', s, user_text)
         except Exception as e:
             logger.warning('llm stream failed session=%s err=%s', session_id, e)
             answer = _to_simplified_chinese(f'LLM流式异常：{e}')
@@ -3162,8 +3196,8 @@ class ChatGraph:
         t_wall = time.perf_counter()
         result = self._app.invoke(init_state)
         voice_profile = get_active_voice_profile(session_id)
-        result['response'] = _to_simplified_chinese(result.get('response', ''))
-        result['final_response'] = _to_simplified_chinese(result.get('final_response') or result.get('response', ''))
+        result['response'] = _ensure_assistant_output_style(result.get('response', ''), result, user_text)
+        result['final_response'] = _ensure_assistant_output_style(result.get('final_response') or result.get('response', ''), result, user_text)
         if TTS_STREAM_ENABLED and result.get('response'):
             t_tts = time.perf_counter()
             tts_streamer = TTSAudioEventStreamer(session_id, result.get('emotion', 'neutral'), voice_profile, self._tts_policy_for_state(result))
@@ -3197,8 +3231,8 @@ class ChatGraph:
             pipeline_wall_ms,
             json.dumps(timings, ensure_ascii=False),
         )
-        result['response'] = _to_simplified_chinese(result.get('response', ''))
-        result['final_response'] = _to_simplified_chinese(result.get('final_response') or result.get('response', ''))
+        result['response'] = _ensure_assistant_output_style(result.get('response', ''), result, user_text)
+        result['final_response'] = _ensure_assistant_output_style(result.get('final_response') or result.get('response', ''), result, user_text)
         return {
             'session_id': session_id,
             'user_text': user_text,

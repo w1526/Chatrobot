@@ -8,10 +8,134 @@ from __future__ import annotations
 
 from typing import Any
 
-from fastapi import APIRouter, File, Form, HTTPException, UploadFile
+from fastapi import APIRouter, File, Form, HTTPException, Request, UploadFile
 from fastapi.responses import FileResponse, StreamingResponse
+try:
+    from cognitive_module.auth import AuthError
+except Exception:
+    from auth import AuthError
 
 router = APIRouter()
+
+
+def _bearer_token(request: Request | None) -> str:
+    if request is None:
+        return ''
+    raw = str(request.headers.get('authorization') or '').strip()
+    if not raw:
+        return ''
+    scheme, _, value = raw.partition(' ')
+    if scheme.lower() != 'bearer' or not value.strip():
+        return ''
+    return value.strip()
+
+
+def _current_user(request: Request | None) -> dict | None:
+    if 'auth_service' not in globals():
+        return None
+    return auth_service.user_from_token(_bearer_token(request))
+
+
+def effective_user_id(raw_user_id: str = '', request: Request | None = None, *, require_auth: bool = False) -> str:
+    """Resolve the business data owner for chat, memory, reminder, voice and avatar data."""
+    if SINGLE_USER_MODE:
+        return resolve_session_id(raw_user_id or 'default')
+    user = _current_user(request)
+    if user:
+        return str(user.get('id') or '')
+    if require_auth or (getattr(auth_service, 'enabled', False) and not getattr(auth_service, 'allow_anonymous', True)):
+        raise HTTPException(status_code=401, detail='authentication_required')
+    return resolve_session_id(raw_user_id or 'default')
+
+
+def effective_memory_user_id(raw_user_id: str = '', request: Request | None = None) -> str:
+    """Resolve the memory viewer target.
+
+    Chat/runtime data stays bound to the authenticated user, but the memory
+    inspector is an operator view and can explicitly select another registered
+    user's memory bucket.
+    """
+    if SINGLE_USER_MODE:
+        return resolve_session_id(raw_user_id or 'default')
+    requested = str(raw_user_id or '').strip()
+    user = _current_user(request)
+    if user:
+        return requested or str(user.get('id') or '')
+    if getattr(auth_service, 'enabled', False) and not getattr(auth_service, 'allow_anonymous', True):
+        raise HTTPException(status_code=401, detail='authentication_required')
+    return resolve_session_id(requested or 'default')
+
+
+def _auth_response(result: dict) -> dict:
+    return result
+
+
+@router.get('/api/auth/config')
+def auth_config() -> dict:
+    return auth_service.public_config()
+
+
+@router.post('/api/auth/register')
+def auth_register(payload: dict) -> dict:
+    payload = payload or {}
+    try:
+        return _auth_response(auth_service.register(
+            username=str(payload.get('username') or ''),
+            password=str(payload.get('password') or ''),
+            display_name=str(payload.get('display_name') or ''),
+        ))
+    except AuthError as exc:
+        raise HTTPException(status_code=exc.status_code, detail=exc.code)
+
+
+@router.post('/api/auth/login')
+def auth_login(payload: dict) -> dict:
+    payload = payload or {}
+    try:
+        return _auth_response(auth_service.login(
+            username=str(payload.get('username') or ''),
+            password=str(payload.get('password') or ''),
+        ))
+    except AuthError as exc:
+        raise HTTPException(status_code=exc.status_code, detail=exc.code)
+
+
+@router.post('/api/auth/logout')
+def auth_logout(request: Request) -> dict:
+    return auth_service.logout(_bearer_token(request))
+
+
+@router.get('/api/auth/me')
+def auth_me(request: Request) -> dict:
+    user = _current_user(request)
+    return {'ok': bool(user), 'user': user or None}
+
+
+@router.get('/api/memory/users')
+def api_memory_users(request: Request, limit: int = 500) -> dict:
+    current_user = _current_user(request)
+    if SINGLE_USER_MODE:
+        primary_user_id = str(PRIMARY_USER_ID or 'wangca')
+        return {
+            'ok': True,
+            'single_user_mode': True,
+            'current_user_id': primary_user_id,
+            'users': [{
+                'id': primary_user_id,
+                'username': primary_user_id,
+                'display_name': primary_user_id,
+                'status': 'active',
+            }],
+        }
+    if getattr(auth_service, 'enabled', False) and not current_user:
+        raise HTTPException(status_code=401, detail='authentication_required')
+    users = auth_service.list_users(limit=limit) if 'auth_service' in globals() else []
+    return {
+        'ok': True,
+        'single_user_mode': False,
+        'current_user_id': str((current_user or {}).get('id') or ''),
+        'users': users,
+    }
 
 @router.get('/')
 def index() -> FileResponse:
@@ -114,58 +238,58 @@ def api_memory_health() -> dict:
 
 
 @router.get('/api/memory/list')
-def api_memory_list(user_id: str = '', limit: int = 50) -> dict:
-    requested_user_id = requested_or_primary_user_id(user_id)
+def api_memory_list(request: Request, user_id: str = '', limit: int = 50) -> dict:
+    requested_user_id = effective_memory_user_id(requested_or_primary_user_id(user_id), request)
     if not requested_user_id:
         return {'ok': False, 'error': 'user_id is required'}
-    resolved_user_id = resolve_session_id(requested_user_id)
+    resolved_user_id = requested_user_id
     items = chat_graph.list_long_term_memories(resolved_user_id, limit=limit)
     return {'ok': True, 'user_id': requested_user_id, 'resolved_user_id': resolved_user_id, 'count': len(items), 'items': items}
 
 
 @router.get('/api/reminders/list')
-def api_reminders_list(session_id: str = '', user_id: str = '') -> dict:
-    requested_user_id = requested_or_primary_user_id(user_id or session_id)
+def api_reminders_list(request: Request, session_id: str = '', user_id: str = '') -> dict:
+    requested_user_id = effective_user_id(requested_or_primary_user_id(user_id or session_id), request)
     if not requested_user_id:
         return {'ok': False, 'error': 'session_id or user_id is required'}
-    resolved_user_id = resolve_session_id(requested_user_id)
+    resolved_user_id = requested_user_id
     return chat_graph.list_reminders(resolved_user_id)
 
 
 @router.get('/api/reminders/poll')
-def api_reminders_poll(session_id: str = '', user_id: str = '') -> dict:
-    requested_user_id = requested_or_primary_user_id(user_id or session_id)
+def api_reminders_poll(request: Request, session_id: str = '', user_id: str = '') -> dict:
+    requested_user_id = effective_user_id(requested_or_primary_user_id(user_id or session_id), request)
     if not requested_user_id:
         return {'ok': False, 'should_speak': False, 'error': 'session_id or user_id is required'}
-    resolved_user_id = resolve_session_id(requested_user_id)
+    resolved_user_id = requested_user_id
     return chat_graph.poll_due_reminders(resolved_user_id)
 
 
 @router.post('/api/memory/search')
-def api_memory_search(payload: dict) -> dict:
-    user_id = requested_or_primary_user_id((payload or {}).get('user_id'))
+def api_memory_search(request: Request, payload: dict) -> dict:
+    user_id = effective_memory_user_id(requested_or_primary_user_id((payload or {}).get('user_id')), request)
     query = str((payload or {}).get('query') or '').strip()
     top_k = int((payload or {}).get('top_k') or 5)
     if not user_id or not query:
         return {'ok': False, 'error': 'user_id and query are required'}
-    resolved_user_id = resolve_session_id(user_id)
+    resolved_user_id = user_id
     items = chat_graph.search_long_term_memories(resolved_user_id, query, top_k=top_k)
     return {'ok': True, 'user_id': user_id, 'resolved_user_id': resolved_user_id, 'query': query, 'count': len(items), 'items': items}
 
 
 @router.post('/api/memory/clear')
-def api_memory_clear(payload: dict) -> dict:
-    user_id = requested_or_primary_user_id((payload or {}).get('user_id'))
+def api_memory_clear(request: Request, payload: dict) -> dict:
+    user_id = effective_memory_user_id(requested_or_primary_user_id((payload or {}).get('user_id')), request)
     if not user_id:
         return {'ok': False, 'error': 'user_id is required'}
-    resolved_user_id = resolve_session_id(user_id)
+    resolved_user_id = user_id
     result = chat_graph.clear_long_term_memories(resolved_user_id)
     return {'ok': bool(result.get('ok', False)), 'user_id': user_id, 'resolved_user_id': resolved_user_id, **result}
 
 
 @router.post('/api/memory/cleanup')
-def api_memory_cleanup(payload: dict) -> dict:
-    user_id = requested_or_primary_user_id((payload or {}).get('user_id'))
+def api_memory_cleanup(request: Request, payload: dict) -> dict:
+    user_id = effective_memory_user_id(requested_or_primary_user_id((payload or {}).get('user_id')), request)
     if not user_id:
         return {'ok': False, 'error': 'user_id is required'}
     dry_run = bool((payload or {}).get('dry_run', False))
@@ -174,31 +298,31 @@ def api_memory_cleanup(payload: dict) -> dict:
         limit = int(limit_raw) if limit_raw is not None else None
     except (TypeError, ValueError):
         limit = None
-    resolved_user_id = resolve_session_id(user_id)
+    resolved_user_id = user_id
     result = chat_graph.cleanup_long_term_memories(resolved_user_id, dry_run=dry_run, limit=limit)
     return {'ok': bool(result.get('ok', False)), 'user_id': user_id, 'resolved_user_id': resolved_user_id, **result}
 
 
 @router.delete('/api/memory/{memory_id}')
-def api_memory_delete(memory_id: str, user_id: str = '') -> dict:
-    requested_user_id = requested_or_primary_user_id(user_id)
+def api_memory_delete(request: Request, memory_id: str, user_id: str = '') -> dict:
+    requested_user_id = effective_memory_user_id(requested_or_primary_user_id(user_id), request)
     if not requested_user_id:
         return {'ok': False, 'error': 'user_id is required'}
-    resolved_user_id = resolve_session_id(requested_user_id)
+    resolved_user_id = requested_user_id
     result = chat_graph.delete_long_term_memory(resolved_user_id, memory_id)
     return {'ok': bool(result.get('ok', False)), 'user_id': requested_user_id, 'resolved_user_id': resolved_user_id, **result}
 
 
 @router.post('/api/memory/write_test')
-def api_memory_write_test(payload: dict) -> dict:
-    user_id = requested_or_primary_user_id((payload or {}).get('user_id'))
+def api_memory_write_test(request: Request, payload: dict) -> dict:
+    user_id = effective_memory_user_id(requested_or_primary_user_id((payload or {}).get('user_id')), request)
     user_text = str((payload or {}).get('user_text') or '').strip()
     assistant_text = str((payload or {}).get('assistant_text') or '').strip()
     context = (payload or {}).get('context') or {}
     if not user_id or not user_text or not assistant_text:
         return {'ok': False, 'error': 'user_id, user_text and assistant_text are required'}
     try:
-        resolved_user_id = resolve_session_id(user_id)
+        resolved_user_id = user_id
         result = chat_graph._mem0.write_memory(resolved_user_id, user_text, assistant_text, context=context if isinstance(context, dict) else None)
         return {
             'ok': bool(result.get('ok', True)),
@@ -369,9 +493,9 @@ def graph_diagnose(payload: dict) -> dict:
 
 
 @router.post('/api/session/clear')
-def clear_session(payload: dict) -> dict:
+def clear_session(request: Request, payload: dict) -> dict:
     """清理指定会话的澄清状态、短期记忆和音频分片缓存，用于调试前端对话污染。"""
-    session_id = resolve_session_id(payload.get('session_id', 'default'))
+    session_id = effective_user_id(payload.get('session_id', 'default'), request)
     chat_graph._pending_clarifications.pop(session_id, None)
     chat_graph._session_memory.pop(session_id, None)
     chat_graph._session_turns.pop(session_id, None)
@@ -467,10 +591,10 @@ def run_graph_node(node_name: str, payload: dict) -> dict:
 
 
 @router.post('/api/sensors/units/ingest')
-def ingest_units_sensor_data(payload: dict) -> dict:
+def ingest_units_sensor_data(request: Request, payload: dict) -> dict:
     """External edge-sensor ingress for UniTS risk context without triggering chat/actions."""
     payload = payload or {}
-    session_id = resolve_session_id(payload.get('session_id', 'default'))
+    session_id = effective_user_id(payload.get('session_id', 'default'), request)
     units_payload = payload.get('units') if isinstance(payload.get('units'), dict) else {
         key: value
         for key, value in payload.items()
@@ -496,7 +620,7 @@ def ingest_units_sensor_data(payload: dict) -> dict:
 
 
 @router.post('/api/notifications/test')
-def api_notifications_test(payload: dict) -> dict:
+def api_notifications_test(request: Request, payload: dict) -> dict:
     """Exercise notification loop without exposing raw contact or health data."""
     payload = payload or {}
     message = redact_text(payload.get('message') or '上线前通知链路测试', max_chars=200)
@@ -508,7 +632,7 @@ def api_notifications_test(payload: dict) -> dict:
         message=message,
         metadata=redact_payload({
             'source': 'api_notifications_test',
-            'session_id': payload.get('session_id', 'ops'),
+            'session_id': effective_user_id(payload.get('session_id', 'ops'), request),
             'risk_level': payload.get('risk_level', 'test'),
             'contact': payload.get('contact', ''),
         }),
@@ -522,6 +646,7 @@ def api_notifications_test(payload: dict) -> dict:
 
 @router.post('/api/tts/voice/upload')
 async def upload_tts_voice_reference(
+    request: Request,
     file: UploadFile = File(...),
     session_id: str = Form('default'),
     ref_text: str = Form(''),
@@ -529,8 +654,9 @@ async def upload_tts_voice_reference(
     """保存当前会话的 TTS 音色克隆参考音频。"""
     try:
         audio_bytes = await file.read()
+        resolved_session_id = effective_user_id(session_id, request)
         profile = save_voice_profile(
-            session_id,
+            resolved_session_id,
             audio_bytes,
             file.filename or 'reference.wav',
             file.content_type or '',
@@ -554,28 +680,30 @@ async def upload_tts_voice_reference(
 
 
 @router.post('/api/tts/voice/reset')
-def reset_tts_voice(payload: dict | None = None) -> dict:
+def reset_tts_voice(request: Request, payload: dict | None = None) -> dict:
     """当前会话切回默认音色，不删除历史参考音频。"""
     payload = payload or {}
-    return reset_voice_profile(str(payload.get('session_id') or 'default'))
+    return reset_voice_profile(effective_user_id(str(payload.get('session_id') or 'default'), request))
 
 
 @router.get('/api/tts/voice/status')
-def tts_voice_status(session_id: str = 'default') -> dict:
+def tts_voice_status(request: Request, session_id: str = 'default') -> dict:
     """查询当前会话是否启用了音色克隆。"""
-    return get_voice_status(session_id)
+    return get_voice_status(effective_user_id(session_id, request))
 
 
 @router.post('/api/digital-human/face/upload')
 async def upload_digital_human_face(
+    request: Request,
     file: UploadFile = File(...),
     session_id: str = Form('default'),
 ) -> dict:
     """保存当前会话的 FlashHead 真人参考照片。"""
     try:
         image_bytes = await file.read()
+        resolved_session_id = effective_user_id(session_id, request)
         profile = save_digital_human_face_profile(
-            session_id,
+            resolved_session_id,
             image_bytes,
             file.filename or 'face.jpg',
             file.content_type or '',
@@ -597,16 +725,16 @@ async def upload_digital_human_face(
 
 
 @router.post('/api/digital-human/face/reset')
-def reset_digital_human_face(payload: dict | None = None) -> dict:
+def reset_digital_human_face(request: Request, payload: dict | None = None) -> dict:
     """当前会话切回默认 FlashHead 参考图，不删除历史照片。"""
     payload = payload or {}
-    return reset_digital_human_face_profile(str(payload.get('session_id') or 'default'))
+    return reset_digital_human_face_profile(effective_user_id(str(payload.get('session_id') or 'default'), request))
 
 
 @router.get('/api/digital-human/face/status')
-def digital_human_face_status(session_id: str = 'default') -> dict:
+def digital_human_face_status(request: Request, session_id: str = 'default') -> dict:
     """查询当前会话是否启用了真人参考照片。"""
-    return get_digital_human_face_status(session_id)
+    return get_digital_human_face_status(effective_user_id(session_id, request))
 
 
 @router.get('/api/digital-human/face/file/{face_id}')
@@ -621,18 +749,18 @@ def digital_human_face_file(face_id: str) -> FileResponse:
 
 
 @router.post('/api/chat/text')
-def chat_text(payload: dict):
+def chat_text(request: Request, payload: dict):
     """文本对话：body 含 session_id、text。"""
     units = _coerce_units(payload)
-    session_id = resolve_session_id(payload.get('session_id', 'default'))
+    session_id = effective_user_id(payload.get('session_id', 'default'), request)
     return chat_graph.run(session_id, payload.get('text', '').strip() or '你好', units=units)
 
 
 @router.post('/api/chat/text/stream')
-def chat_text_stream(payload: dict):
+def chat_text_stream(request: Request, payload: dict):
     """文本对话流式：NDJSON。含 type=token 的增量与最后一条 type=done（字段同 chat_text）。"""
     units = _coerce_units(payload)
-    session_id = resolve_session_id(payload.get('session_id', 'default'))
+    session_id = effective_user_id(payload.get('session_id', 'default'), request)
     text = payload.get('text', '').strip() or '你好'
 
     def gen() -> Iterator[str]:
@@ -643,19 +771,20 @@ def chat_text_stream(payload: dict):
 
 
 @router.post('/api/chat/audio')
-async def chat_audio(file: UploadFile = File(...), session_id: str = Form('default')):
+async def chat_audio(request: Request, file: UploadFile = File(...), session_id: str = Form('default')):
     """上传音频 → ASR 与 SenseVoice 情绪（默认可并行）→ 与文本链路相同的图推理。"""
     t_pipeline = time.perf_counter()
     pre_asr: List[Dict[str, Any]] = []
     t_upload = time.perf_counter()
     audio_bytes = await file.read()
+    resolved_session_id = effective_user_id(session_id, request)
     pre_asr.extend(timing_chunk('asr.upload_read', t_upload))
     ok_asr, raw_text, err_detail, emotion_preset, asr_emo_chunks = run_asr_and_emotion_for_audio(
         audio_bytes,
         CHAT_AUDIO_ASR_EMOTION_PARALLEL,
         filename=file.filename,
         content_type=file.content_type,
-        session_id=resolve_session_id(session_id),
+        session_id=resolved_session_id,
         is_final=True,
         vad_verify=True,
     )
@@ -670,30 +799,31 @@ async def chat_audio(file: UploadFile = File(...), session_id: str = Form('defau
     else:
         text = '未检测到有效语音，请重试' if err_detail == 'vad_no_speech' else (f"ASR接口异常：{err_detail}" if err_detail else 'ASR接口异常：unknown')
 
-    out = chat_graph.run(resolve_session_id(session_id), text, emotion_preset=emotion_preset)
+    out = chat_graph.run(resolved_session_id, text, emotion_preset=emotion_preset)
     pipeline_wall_ms = (time.perf_counter() - t_pipeline) * 1000
     merged = pre_asr + list(out.get('node_timings') or [])
     out['node_timings'] = merged
     timing_md = build_timing_markdown(merged, pipeline_wall_ms)
-    write_node_timing_trace('audio', resolve_session_id(session_id), out.get('user_text', ''), pipeline_wall_ms, timing_md)
+    write_node_timing_trace('audio', resolved_session_id, out.get('user_text', ''), pipeline_wall_ms, timing_md)
     out['pipeline_wall_ms'] = round(pipeline_wall_ms, 2)
     return out
 
 
 @router.post('/api/chat/audio/stream')
-async def chat_audio_stream(file: UploadFile = File(...), session_id: str = Form('default')):
+async def chat_audio_stream(request: Request, file: UploadFile = File(...), session_id: str = Form('default')):
     """上传音频 → ASR 与 SenseVoice（默认可并行）→ NDJSON 流；首行可为 transcript。"""
     t_pipeline = time.perf_counter()
     pre_asr: List[Dict[str, Any]] = []
     t_upload = time.perf_counter()
     audio_bytes = await file.read()
+    resolved_session_id = effective_user_id(session_id, request)
     pre_asr.extend(timing_chunk('asr.upload_read', t_upload))
     ok_asr, raw_text, err_detail, emotion_preset, asr_emo_chunks = run_asr_and_emotion_for_audio(
         audio_bytes,
         CHAT_AUDIO_ASR_EMOTION_PARALLEL,
         filename=file.filename,
         content_type=file.content_type,
-        session_id=resolve_session_id(session_id),
+        session_id=resolved_session_id,
         is_final=True,
         vad_verify=True,
     )
@@ -708,7 +838,7 @@ async def chat_audio_stream(file: UploadFile = File(...), session_id: str = Form
     else:
         text = '未检测到有效语音，请重试' if err_detail == 'vad_no_speech' else (f"ASR接口异常：{err_detail}" if err_detail else 'ASR接口异常：unknown')
 
-    sid = resolve_session_id(session_id)
+    sid = resolved_session_id
 
     def gen() -> Iterator[str]:
         yield json.dumps(frontend_state_event('transcribing', phase='asr.final', session_id=sid, message='ASR final 文本已生成'), ensure_ascii=False) + '\n'
@@ -730,6 +860,7 @@ async def chat_audio_stream(file: UploadFile = File(...), session_id: str = Form
 
 @router.post('/api/chat/audio/chunk')
 async def chat_audio_chunk(
+    request: Request,
     file: UploadFile = File(...),
     session_id: str = Form('default'),
     chunk_id: int = Form(0),
@@ -741,7 +872,7 @@ async def chat_audio_chunk(
     返回 NDJSON，支持实时transcript更新。目标单次ASR <800ms。
     """
     t_start = time.perf_counter()
-    sid = resolve_session_id(session_id)
+    sid = effective_user_id(session_id, request)
     pre_asr: List[Dict[str, Any]] = []
     logger.info('audio_chunk session=%s chunk=%s final=%s', sid, chunk_id, is_final)
 
@@ -841,7 +972,7 @@ async def chat_audio_chunk(
 
 LEGACY_MAIN_ROUTE_EXPORTS = (
     'index', 'health', 'frontend_contract', 'api_memory_health',
-    'api_memory_list', 'api_reminders_list', 'api_reminders_poll',
+    'api_memory_users', 'api_memory_list', 'api_reminders_list', 'api_reminders_poll',
     'api_memory_search', 'api_memory_clear', 'api_memory_cleanup',
     'api_memory_delete', 'api_memory_write_test', 'ops_search_log',
     'ops_memory_retrieval_log', 'ops_status', '_node_payload_to_state',

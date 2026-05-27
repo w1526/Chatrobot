@@ -449,7 +449,7 @@
             <div class="row">
               <div class="field">
                 <label for="userIdInput">user_id</label>
-                <input id="userIdInput" type="text" autocomplete="off" placeholder="wangca" />
+                <select id="userIdInput"></select>
               </div>
               <div class="field">
                 <label for="limitInput">条数</label>
@@ -541,6 +541,7 @@
   <script>
     const STORAGE_SESSION_KEY = 'chatrobot_session_id';
     const STORAGE_USER_KEY = 'chatrobot_memory_user_id';
+    const AUTH_TOKEN_KEY = 'chatrobot_auth_token';
     const userIdInput = document.getElementById('userIdInput');
     const limitInput = document.getElementById('limitInput');
     const loadListBtn = document.getElementById('loadListBtn');
@@ -564,7 +565,47 @@
     const searchList = document.getElementById('searchList');
 
     const defaultUserId = localStorage.getItem(STORAGE_USER_KEY) || localStorage.getItem(STORAGE_SESSION_KEY) || 'wangca';
-    userIdInput.value = defaultUserId;
+
+    function setUserOptions(users, selectedUserId, currentUserId) {
+      const selected = String(selectedUserId || currentUserId || defaultUserId || '').trim();
+      const seen = new Set();
+      userIdInput.innerHTML = '';
+      for (const user of users || []) {
+        const id = String(user.id || '').trim();
+        if (!id || seen.has(id)) continue;
+        seen.add(id);
+        const option = document.createElement('option');
+        option.value = id;
+        const name = String(user.display_name || user.username || id);
+        const username = String(user.username || id);
+        option.textContent = `${name} · ${username} · ${id}`;
+        if (id === selected) option.selected = true;
+        userIdInput.appendChild(option);
+      }
+      if (selected && !seen.has(selected)) {
+        const option = document.createElement('option');
+        option.value = selected;
+        option.textContent = `${selected} · 手动/历史 user_id`;
+        option.selected = true;
+        userIdInput.appendChild(option);
+      }
+      if (!userIdInput.value && userIdInput.options.length) userIdInput.selectedIndex = 0;
+    }
+
+    async function loadUsers() {
+      try {
+        const resp = await fetch('/api/memory/users', { headers: authHeaders() });
+        const data = await resp.json();
+        if (!resp.ok || data.ok === false) throw new Error(data.detail || data.error || `HTTP ${resp.status}`);
+        setUserOptions(data.users || [], localStorage.getItem(STORAGE_USER_KEY), data.current_user_id);
+        saveUserId();
+        return data;
+      } catch (err) {
+        setUserOptions([{ id: defaultUserId, username: defaultUserId, display_name: defaultUserId }], defaultUserId, defaultUserId);
+        listMeta.textContent = `用户列表加载失败，已使用本地默认 user_id：${String(err && err.message ? err.message : err)}`;
+        return { ok: false, error: String(err && err.message ? err.message : err), users: [] };
+      }
+    }
 
     function saveUserId() {
       const v = userIdInput.value.trim();
@@ -573,6 +614,13 @@
 
     function esc(text) {
       return String(text == null ? '' : text);
+    }
+
+    function authHeaders(extra) {
+      const token = localStorage.getItem(AUTH_TOKEN_KEY);
+      const headers = Object.assign({}, extra || {});
+      if (token) headers.Authorization = `Bearer ${token}`;
+      return headers;
     }
 
     function fmtTime(ts) {
@@ -741,7 +789,7 @@
     async function postJson(url, body) {
       const resp = await fetch(url, {
         method: 'POST',
-        headers: { 'Content-Type': 'application/json' },
+        headers: authHeaders({ 'Content-Type': 'application/json' }),
         body: JSON.stringify(body || {}),
       });
       const data = await resp.json();
@@ -752,19 +800,19 @@
     async function loadHealth() {
       healthRaw.textContent = '正在加载…';
       try {
-        const resp = await fetch('/api/memory/health');
+        const resp = await fetch('/api/memory/health', { headers: authHeaders() });
         const data = await resp.json();
         healthRaw.textContent = JSON.stringify(data, null, 2);
         renderSummary(data);
         renderHealthChips(data);
         if (data.single_user_mode) {
           const primaryUserId = data.primary_user_id || 'wangca';
-          userIdInput.value = primaryUserId;
-          userIdInput.readOnly = true;
+          setUserOptions([{ id: primaryUserId, username: primaryUserId, display_name: primaryUserId }], primaryUserId, primaryUserId);
+          userIdInput.disabled = true;
           userIdInput.title = '当前是单用户模式，user_id 已固定为后端主用户。';
           listMeta.textContent = `当前为单用户模式，user_id 固定为 ${primaryUserId}。`;
         } else {
-          userIdInput.readOnly = false;
+          userIdInput.disabled = false;
           userIdInput.title = '';
         }
       } catch (err) {
@@ -793,7 +841,7 @@
       listMeta.textContent = '正在加载…';
       listRaw.textContent = '正在加载…';
       try {
-        const resp = await fetch(`/api/memory/list?user_id=${encodeURIComponent(userId)}&limit=${encodeURIComponent(limit)}`);
+        const resp = await fetch(`/api/memory/list?user_id=${encodeURIComponent(userId)}&limit=${encodeURIComponent(limit)}`, { headers: authHeaders() });
         const data = await resp.json();
         listRaw.textContent = JSON.stringify(data, null, 2);
         const items = data.items || [];
@@ -873,6 +921,7 @@
     }
 
     async function refreshAll() {
+      await loadUsers();
       await loadHealth();
       await loadList();
     }

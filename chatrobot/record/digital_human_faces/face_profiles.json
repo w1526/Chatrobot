@@ -43,9 +43,21 @@
       "uploaded_at": "2026-05-16T13:33:11.359484+08:00",
       "enabled": true,
       "image_url": "/api/digital-human/face/file/wangca_1778909591_b1a830e273"
+    },
+    "user_d1ae86ed96434a5bbe4051ebefb1a6df_1779795716_e7240c8928": {
+      "face_id": "user_d1ae86ed96434a5bbe4051ebefb1a6df_1779795716_e7240c8928",
+      "session_id": "user_d1ae86ed96434a5bbe4051ebefb1a6df",
+      "reference_image_path": "/app/digital_human_faces/user_d1ae86ed96434a5bbe4051ebefb1a6df_1779795716_e7240c8928.jpg",
+      "filename": "1.jpg",
+      "content_type": "image/jpeg",
+      "size_bytes": 533401,
+      "uploaded_at": "2026-05-26T19:41:56.586520+08:00",
+      "enabled": true,
+      "image_url": "/api/digital-human/face/file/user_d1ae86ed96434a5bbe4051ebefb1a6df_1779795716_e7240c8928"
     }
   },
   "sessions": {
-    "wangca": "wangca_1778909591_b1a830e273"
+    "wangca": "wangca_1778909591_b1a830e273",
+    "user_d1ae86ed96434a5bbe4051ebefb1a6df": "user_d1ae86ed96434a5bbe4051ebefb1a6df_1779795716_e7240c8928"
   }
 }

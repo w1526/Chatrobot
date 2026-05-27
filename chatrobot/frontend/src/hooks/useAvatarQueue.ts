@@ -1,4 +1,4 @@
-import { useCallback, useRef, useState, type RefObject } from 'react';
+import { useCallback, useMemo, useRef, useState, type RefObject } from 'react';
 import type { AvatarSegment, DigitalHumanState, StreamEvent } from '../types';
 import { buildWsUrl } from '../config';
 import { digitalHumanEngineLabel, isFlashHeadMode, publicUrl } from '../services/format';
@@ -205,13 +205,21 @@ export function useAvatarQueue(videoRef: RefObject<HTMLVideoElement | null>) {
   }, [enqueueSegment, resetQueue, startStream]);
 
   const setFace = useCallback((url: string) => {
-    setState((prev) => ({
-      ...prev,
-      faceUrl: url,
-      status: url ? '头像已启用' : '默认形象',
-      detail: url ? '真人参考照片已启用；FlashHead 将使用该头像初始化 session。' : '已切回默认数字人形象。',
-    }));
+    const nextStatus = url ? '头像已启用' : '默认形象';
+    const nextDetail = url ? '真人参考照片已启用；FlashHead 将使用该头像初始化 session。' : '已切回默认数字人形象。';
+    setState((prev) => {
+      if (prev.faceUrl === url && prev.status === nextStatus && prev.detail === nextDetail) return prev;
+      return {
+        ...prev,
+        faceUrl: url,
+        status: nextStatus,
+        detail: nextDetail,
+      };
+    });
   }, []);
 
-  return { state, resetQueue, handleDigitalHumanEvent, setFace };
+  return useMemo(
+    () => ({ state, resetQueue, handleDigitalHumanEvent, setFace }),
+    [handleDigitalHumanEvent, resetQueue, setFace, state],
+  );
 }

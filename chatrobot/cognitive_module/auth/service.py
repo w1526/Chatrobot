@@ -1,0 +1,134 @@
+"""Application-facing authentication service."""
+from __future__ import annotations
+
+import os
+import time
+from datetime import datetime, timezone
+from pathlib import Path
+from typing import Any
+from uuid import uuid4
+
+from .passwords import hash_password, validate_password, verify_password
+from .store import AuthStore, UserAlreadyExists, normalize_username
+from .tokens import create_token, parse_token, token_hash
+
+
+DEFAULT_AUTH_DB_PATH = Path(__file__).resolve().parents[2] / "runtime" / "auth.db"
+
+
+def bool_env(name: str, default: str = "0") -> bool:
+    return os.getenv(name, default).strip().lower() in {"1", "true", "yes", "on"}
+
+
+class AuthError(ValueError):
+    def __init__(self, code: str, status_code: int = 400) -> None:
+        super().__init__(code)
+        self.code = code
+        self.status_code = status_code
+
+
+class AuthService:
+    def __init__(self) -> None:
+        self.enabled = bool_env("AUTH_ENABLED", "0")
+        self.allow_anonymous = bool_env("AUTH_ALLOW_ANONYMOUS", "1")
+        self.token_secret = os.getenv("AUTH_TOKEN_SECRET", "chatrobot-dev-secret-change-me")
+        self.expire_minutes = max(5, int(os.getenv("AUTH_TOKEN_EXPIRE_MINUTES", "10080")))
+        db_path = os.getenv("AUTH_DB_PATH", "").strip() or str(DEFAULT_AUTH_DB_PATH)
+        self.store = AuthStore(db_path)
+
+    def public_config(self) -> dict[str, Any]:
+        return {
+            "ok": True,
+            "auth_enabled": self.enabled,
+            "allow_anonymous": self.allow_anonymous,
+            "password_min_length": 6,
+        }
+
+    def register(self, username: str, password: str, display_name: str = "") -> dict[str, Any]:
+        try:
+            normalized = normalize_username(username)
+            validate_password(password)
+            user = self.store.create_user(
+                username=normalized,
+                password_hash=hash_password(password),
+                display_name=display_name or normalized,
+            )
+        except UserAlreadyExists as exc:
+            raise AuthError(str(exc), status_code=409) from exc
+        except ValueError as exc:
+            raise AuthError(str(exc), status_code=400) from exc
+        return self._issue_auth_result(user)
+
+    def login(self, username: str, password: str) -> dict[str, Any]:
+        try:
+            normalized = normalize_username(username)
+        except ValueError as exc:
+            raise AuthError(str(exc), status_code=400) from exc
+        user = self.store.get_user_by_username(normalized)
+        if not user or not verify_password(password, str(user.get("password_hash") or "")):
+            raise AuthError("invalid_credentials", status_code=401)
+        if str(user.get("status") or "") != "active":
+            raise AuthError("user_disabled", status_code=403)
+        self.store.mark_login(str(user["id"]))
+        return self._issue_auth_result(user)
+
+    def logout(self, token: str) -> dict[str, Any]:
+        if not token:
+            return {"ok": True}
+        self.store.revoke_session(token_hash(token))
+        return {"ok": True}
+
+    def user_from_token(self, token: str) -> dict[str, Any] | None:
+        if not token:
+            return None
+        try:
+            payload = parse_token(token, self.token_secret)
+        except ValueError:
+            return None
+        session = self.store.get_active_session(token_hash(token))
+        if not session or str(session.get("user_id")) != str(payload.get("sub")):
+            return None
+        expires_at = parse_iso_timestamp(str(session.get("expires_at") or ""))
+        if expires_at and expires_at < time.time():
+            return None
+        user = self.store.get_user(str(payload.get("sub") or ""))
+        if not user or str(user.get("status") or "") != "active":
+            return None
+        return sanitize_user(user)
+
+    def list_users(self, limit: int = 500) -> list[dict[str, Any]]:
+        return [sanitize_user(user) for user in self.store.list_users(limit=limit)]
+
+    def _issue_auth_result(self, user: dict[str, Any]) -> dict[str, Any]:
+        now = int(time.time())
+        exp = now + self.expire_minutes * 60
+        payload = {"sub": str(user["id"]), "iat": now, "exp": exp, "jti": uuid4().hex}
+        token = create_token(payload, self.token_secret)
+        self.store.create_session(str(user["id"]), token_hash(token), datetime.fromtimestamp(exp, timezone.utc).isoformat().replace("+00:00", "Z"))
+        return {
+            "ok": True,
+            "token_type": "bearer",
+            "access_token": token,
+            "expires_at": exp,
+            "user": sanitize_user(user),
+        }
+
+
+def sanitize_user(user: dict[str, Any]) -> dict[str, Any]:
+    return {
+        "id": str(user.get("id") or ""),
+        "username": str(user.get("username") or ""),
+        "display_name": str(user.get("display_name") or user.get("username") or ""),
+        "status": str(user.get("status") or ""),
+        "created_at": str(user.get("created_at") or ""),
+        "updated_at": str(user.get("updated_at") or ""),
+        "last_login_at": str(user.get("last_login_at") or ""),
+    }
+
+
+def parse_iso_timestamp(value: str) -> float | None:
+    try:
+        cleaned = value.replace("Z", "+00:00")
+        return datetime.fromisoformat(cleaned).timestamp()
+    except Exception:
+        return None

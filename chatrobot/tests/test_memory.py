@@ -261,6 +261,46 @@ def test_memory_extractor_rules():
     assert extractor.extract("你知道我喜欢什么吗", "") == []
     assert extractor.extract("我喜欢什么？", "") == []
     assert extractor.extract("根据我记住的信息，你喜欢听音乐", "") == []
+    family_routine = extractor.extract("请你记住，我每天早上8点都要送我妹妹上学，每天下午五点都要接她放学，我妹妹现在上小学", "")
+    assert any(item["memory_type"] == "routine" and "送妹妹上学" in item["content"] for item in family_routine)
+    assert any(item["memory_type"] == "routine" and "接妹妹放学" in item["content"] for item in family_routine)
+
+
+def test_memory_extractor_uses_llm_candidates_then_rules_filter_and_dedupe():
+    def fake_llm(prompt):
+        assert "Mem0 风格" in prompt
+        return (
+            '{"memories":['
+            '{"content":"用户每周三上午去社区医院复查","memory_type":"routine","importance":0.83,"confidence":0.9,"reason":"stable_routine"},'
+            '{"content":"用户喜欢篮球","memory_type":"preference","importance":0.8,"confidence":0.9,"reason":"hallucinated"},'
+            '{"content":"用户喜欢听川剧和篮球","memory_type":"preference","importance":0.8,"confidence":0.9,"reason":"partially_hallucinated"},'
+            '{"content":"用户想知道明天天气","memory_type":"other","importance":0.4,"confidence":0.95,"reason":"request"}'
+            ']}',
+            "fake",
+        )
+
+    extractor = MemoryExtractor(llm_call=fake_llm, enable_llm=True)
+    items = extractor.extract("我每周三上午去社区医院复查，也喜欢听川剧", "好的")
+    contents = {item["content"] for item in items}
+    assert "用户每周三上午去社区医院复查" in contents
+    assert "用户喜欢听川剧" in contents
+    assert "用户喜欢篮球" not in contents
+    assert "用户喜欢听川剧和篮球" not in contents
+    assert "用户想知道明天天气" not in contents
+    llm_item = next(item for item in items if item["content"] == "用户每周三上午去社区医院复查")
+    assert llm_item["metadata"]["source"] == "llm_extractor"
+
+
+def test_memory_extractor_llm_duplicate_does_not_double_write_rule_memory():
+    def fake_llm(prompt):
+        return (
+            '{"memories":[{"content":"用户喜欢听川剧","memory_type":"preference","importance":0.82,"confidence":0.9}]}',
+            "fake",
+        )
+
+    extractor = MemoryExtractor(llm_call=fake_llm, enable_llm=True)
+    items = extractor.extract("我喜欢听川剧", "")
+    assert [item["content"] for item in items].count("用户喜欢听川剧") == 1
 
 
 def test_mem0_memory_service_write_search_and_clear(monkeypatch):
@@ -311,6 +351,13 @@ def test_fallback_memory_service_health_and_list():
     assert items
     assert items[0]["content"] == "用户喜欢听川剧"
     assert svc.clear_memories("wangca")["deleted"] >= 1
+
+
+def test_memory_update_with_time_does_not_trigger_reminder_tool(patched_chat_graph):
+    text = "请你记住，我每天早上8点都要送我妹妹上学，每天下午五点都要接她放学，我妹妹现在上小学"
+    state = {"intent": "memory_update", "memory_candidate": True, "user_text": text}
+    assert chat_graph._should_use_external_tool(text, state) is False
+    assert chat_graph._build_tool_hint(text, state) == ""
 
 
 @pytest.mark.parametrize(
