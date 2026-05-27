@@ -16,6 +16,7 @@ DEFAULT_SECRET_VALUES = {
     "change-me-before-production",
     "chatrobot-dev-secret-change-me",
 }
+PRODUCTION_ENV_VALUES = {"prod", "production", "release"}
 
 
 def parse_env(path: Path) -> dict[str, str]:
@@ -40,6 +41,15 @@ def is_true(value: str | None, default: bool = False) -> bool:
     return str(value).strip().lower() in {"1", "true", "yes", "on", "开"}
 
 
+def is_production(env: dict[str, str]) -> bool:
+    if is_true(env.get("CHATROBOT_PRODUCTION"), False):
+        return True
+    return any(
+        str(env.get(name, "")).strip().lower() in PRODUCTION_ENV_VALUES
+        for name in ("CHATROBOT_ENV", "APP_ENV", "ENVIRONMENT", "NODE_ENV")
+    )
+
+
 def add(items: list[tuple[str, str]], level: str, message: str) -> None:
     items.append((level, message))
 
@@ -51,13 +61,25 @@ def validate(env: dict[str, str]) -> list[tuple[str, str]]:
         add(items, "ERROR", ".env not found or empty. Copy .env.example to .env first.")
         return items
 
-    auth_enabled = is_true(env.get("AUTH_ENABLED"), False)
-    allow_anonymous = is_true(env.get("AUTH_ALLOW_ANONYMOUS"), True)
-    single_user = is_true(env.get("SINGLE_USER_MODE"), True)
+    auth_enabled = is_true(env.get("AUTH_ENABLED"), True)
+    allow_anonymous = is_true(env.get("AUTH_ALLOW_ANONYMOUS"), False)
+    single_user = is_true(env.get("SINGLE_USER_MODE"), False)
+    production = is_production(env)
+    secret = env.get("AUTH_TOKEN_SECRET", "")
+
+    if production:
+        add(items, "OK", "Production mode detected; enforcing strict auth startup checks.")
+        if not auth_enabled:
+            add(items, "ERROR", "Production mode forbids AUTH_ENABLED=0.")
+        if allow_anonymous:
+            add(items, "ERROR", "Production mode forbids AUTH_ALLOW_ANONYMOUS=1.")
+        if single_user:
+            add(items, "ERROR", "Production mode forbids SINGLE_USER_MODE=true.")
+        if secret in DEFAULT_SECRET_VALUES:
+            add(items, "ERROR", "Production mode forbids empty or development AUTH_TOKEN_SECRET values.")
 
     if auth_enabled:
         add(items, "OK", "AUTH_ENABLED=1, registration/login is enabled.")
-        secret = env.get("AUTH_TOKEN_SECRET", "")
         if secret in DEFAULT_SECRET_VALUES or len(secret) < 32:
             add(items, "ERROR", "AUTH_TOKEN_SECRET is missing, default, or shorter than 32 characters.")
         if single_user:

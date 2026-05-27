@@ -14,10 +14,46 @@ from .tokens import create_token, parse_token, token_hash
 
 
 DEFAULT_AUTH_DB_PATH = Path(__file__).resolve().parents[2] / "runtime" / "auth.db"
+UNSAFE_TOKEN_SECRETS = {
+    "chatrobot-dev-secret-change-me",
+    "change-me-before-production",
+}
+PRODUCTION_ENV_VALUES = {"prod", "production", "release"}
 
 
 def bool_env(name: str, default: str = "0") -> bool:
     return os.getenv(name, default).strip().lower() in {"1", "true", "yes", "on"}
+
+
+def production_mode() -> bool:
+    if bool_env("CHATROBOT_PRODUCTION", "0"):
+        return True
+    for name in ("CHATROBOT_ENV", "APP_ENV", "ENVIRONMENT", "NODE_ENV"):
+        if os.getenv(name, "").strip().lower() in PRODUCTION_ENV_VALUES:
+            return True
+    return False
+
+
+def assert_safe_startup_config() -> None:
+    if not production_mode():
+        return
+    auth_enabled = bool_env("AUTH_ENABLED", "1")
+    allow_anonymous = bool_env("AUTH_ALLOW_ANONYMOUS", "0")
+    single_user = bool_env("SINGLE_USER_MODE", "0")
+    token_secret = os.getenv("AUTH_TOKEN_SECRET", "").strip()
+    violations: list[str] = []
+    if not auth_enabled:
+        violations.append("AUTH_ENABLED=0")
+    if allow_anonymous:
+        violations.append("AUTH_ALLOW_ANONYMOUS=1")
+    if single_user:
+        violations.append("SINGLE_USER_MODE=true")
+    if not token_secret:
+        violations.append("AUTH_TOKEN_SECRET is empty")
+    elif token_secret in UNSAFE_TOKEN_SECRETS:
+        violations.append("AUTH_TOKEN_SECRET uses a development default")
+    if violations:
+        raise RuntimeError("Unsafe production auth configuration: " + "; ".join(violations))
 
 
 class AuthError(ValueError):
@@ -29,9 +65,14 @@ class AuthError(ValueError):
 
 class AuthService:
     def __init__(self) -> None:
-        self.enabled = bool_env("AUTH_ENABLED", "0")
-        self.allow_anonymous = bool_env("AUTH_ALLOW_ANONYMOUS", "1")
-        self.token_secret = os.getenv("AUTH_TOKEN_SECRET", "chatrobot-dev-secret-change-me")
+        assert_safe_startup_config()
+        self.enabled = bool_env("AUTH_ENABLED", "1")
+        self.allow_anonymous = bool_env("AUTH_ALLOW_ANONYMOUS", "0")
+        self.token_secret = os.getenv("AUTH_TOKEN_SECRET", "").strip()
+        if self.enabled and not self.token_secret:
+            raise RuntimeError("AUTH_TOKEN_SECRET is required when AUTH_ENABLED=1")
+        if self.enabled and self.token_secret in UNSAFE_TOKEN_SECRETS:
+            raise RuntimeError("AUTH_TOKEN_SECRET must be provided by environment and cannot use a development default")
         self.expire_minutes = max(5, int(os.getenv("AUTH_TOKEN_EXPIRE_MINUTES", "10080")))
         db_path = os.getenv("AUTH_DB_PATH", "").strip() or str(DEFAULT_AUTH_DB_PATH)
         self.store = AuthStore(db_path)

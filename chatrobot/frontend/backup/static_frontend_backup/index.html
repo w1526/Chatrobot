@@ -1523,7 +1523,7 @@
     const SESSION_KEY = 'chatrobot_session_id';
     let sessionId = localStorage.getItem(SESSION_KEY);
     if (!sessionId) {
-      sessionId = 'wangca';
+      sessionId = 'web-' + (crypto.randomUUID ? crypto.randomUUID() : String(Date.now()));
       localStorage.setItem(SESSION_KEY, sessionId);
     }
     let digitalHumanSegmentQueue = [];
@@ -2255,7 +2255,7 @@
 
     function renderSessionMeta(singleUserMode, primaryUserId) {
       if (singleUserMode) {
-        const sid = primaryUserId || 'wangca';
+        const sid = primaryUserId || '';
         sessionMeta.textContent = '当前用户 · ' + sid;
         return sid;
       }
@@ -2270,9 +2270,9 @@
         const data = await resp.json();
         setBackendStatus(resp.ok, resp.ok ? '后端已连接' : '后端未连接');
         if (data && data.single_user_mode) {
-          sessionId = data.primary_user_id || 'wangca';
-          localStorage.setItem(SESSION_KEY, sessionId);
-          renderSessionMeta(true, sessionId);
+          sessionId = data.primary_user_id || sessionId;
+          if (data.primary_user_id) localStorage.setItem(SESSION_KEY, sessionId);
+          renderSessionMeta(true, data.primary_user_id || '');
           refreshVoiceStatus();
           refreshDigitalHumanFaceStatus();
           return;

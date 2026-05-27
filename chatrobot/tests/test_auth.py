@@ -31,6 +31,80 @@ def _install_temp_auth(monkeypatch, tmp_path):
     return TestClient(main.app)
 
 
+def test_auth_defaults_require_login_and_env_secret(monkeypatch, tmp_path):
+    from cognitive_module.auth import AuthService
+
+    monkeypatch.delenv("AUTH_ENABLED", raising=False)
+    monkeypatch.delenv("AUTH_ALLOW_ANONYMOUS", raising=False)
+    monkeypatch.setenv("AUTH_DB_PATH", str(tmp_path / "auth.db"))
+    monkeypatch.setenv("AUTH_TOKEN_SECRET", "unit-test-secret")
+
+    service = AuthService()
+
+    assert service.enabled is True
+    assert service.allow_anonymous is False
+
+
+def test_auth_rejects_missing_or_development_secret(monkeypatch, tmp_path):
+    from cognitive_module.auth import AuthService
+
+    monkeypatch.setenv("AUTH_ENABLED", "1")
+    monkeypatch.setenv("AUTH_DB_PATH", str(tmp_path / "auth.db"))
+    monkeypatch.delenv("AUTH_TOKEN_SECRET", raising=False)
+
+    try:
+        AuthService()
+        assert False, "missing AUTH_TOKEN_SECRET should fail"
+    except RuntimeError as exc:
+        assert "AUTH_TOKEN_SECRET is required" in str(exc)
+
+    for unsafe_secret in ("chatrobot-dev-secret-change-me", "change-me-before-production"):
+        monkeypatch.setenv("AUTH_TOKEN_SECRET", unsafe_secret)
+        try:
+            AuthService()
+            assert False, "development AUTH_TOKEN_SECRET should fail"
+        except RuntimeError as exc:
+            assert "cannot use a development default" in str(exc)
+
+
+def test_production_startup_rejects_unsafe_auth_config(monkeypatch, tmp_path):
+    from cognitive_module.auth import AuthService
+
+    monkeypatch.setenv("CHATROBOT_ENV", "production")
+    monkeypatch.setenv("AUTH_DB_PATH", str(tmp_path / "auth.db"))
+    monkeypatch.setenv("AUTH_ENABLED", "0")
+    monkeypatch.setenv("AUTH_ALLOW_ANONYMOUS", "1")
+    monkeypatch.setenv("SINGLE_USER_MODE", "true")
+    monkeypatch.setenv("AUTH_TOKEN_SECRET", "chatrobot-dev-secret-change-me")
+
+    try:
+        AuthService()
+        assert False, "unsafe production auth config should fail startup"
+    except RuntimeError as exc:
+        message = str(exc)
+        assert "Unsafe production auth configuration" in message
+        assert "AUTH_ENABLED=0" in message
+        assert "AUTH_ALLOW_ANONYMOUS=1" in message
+        assert "SINGLE_USER_MODE=true" in message
+        assert "development default" in message
+
+
+def test_production_startup_accepts_strict_auth_config(monkeypatch, tmp_path):
+    from cognitive_module.auth import AuthService
+
+    monkeypatch.setenv("CHATROBOT_ENV", "production")
+    monkeypatch.setenv("AUTH_DB_PATH", str(tmp_path / "auth.db"))
+    monkeypatch.setenv("AUTH_ENABLED", "1")
+    monkeypatch.setenv("AUTH_ALLOW_ANONYMOUS", "0")
+    monkeypatch.setenv("SINGLE_USER_MODE", "false")
+    monkeypatch.setenv("AUTH_TOKEN_SECRET", "prod-secret-with-enough-entropy-for-tests-123456")
+
+    service = AuthService()
+
+    assert service.enabled is True
+    assert service.allow_anonymous is False
+
+
 def test_register_login_me_and_minimum_password(monkeypatch, tmp_path):
     client = _install_temp_auth(monkeypatch, tmp_path)
 
@@ -66,6 +140,10 @@ def test_auth_required_and_business_routes_use_authenticated_user(monkeypatch, t
 
     unauthorized = client.get("/api/reminders/list?session_id=spoofed")
     assert unauthorized.status_code == 401
+    unauthorized_chat = client.post("/api/chat/text", json={"session_id": "spoofed", "text": "你好"})
+    assert unauthorized_chat.status_code == 401
+    unauthorized_diagnose = client.post("/api/graph/diagnose", json={"session_id": "spoofed", "text": "你好"})
+    assert unauthorized_diagnose.status_code == 401
 
     first = client.post("/api/auth/register", json={"username": "first", "password": "123456"}).json()
     second = client.post("/api/auth/register", json={"username": "second", "password": "123456"}).json()
@@ -105,3 +183,35 @@ def test_memory_viewer_can_list_and_select_registered_users(monkeypatch, tmp_pat
     )
     assert selected.status_code == 200
     assert selected.json()["user_id"] == second["user"]["id"]
+
+
+def test_memory_viewer_can_select_registered_user_reminders(monkeypatch, tmp_path):
+    client = _install_temp_auth(monkeypatch, tmp_path)
+
+    first = client.post("/api/auth/register", json={"username": "first", "password": "123456"}).json()
+    second = client.post("/api/auth/register", json={"username": "second", "password": "123456"}).json()
+
+    import cognitive_module.api.routes as routes
+
+    seen_user_ids = []
+
+    def fake_list_reminders(user_id):
+        seen_user_ids.append(user_id)
+        return {"ok": True, "user_id": user_id, "session_id": user_id, "items": [], "count": 0}
+
+    monkeypatch.setattr(routes.chat_graph, "list_reminders", fake_list_reminders)
+
+    own = client.get(
+        "/api/reminders/list?session_id=spoofed",
+        headers={"Authorization": f"Bearer {first['access_token']}"},
+    )
+    selected = client.get(
+        f"/api/reminders/list?user_id={second['user']['id']}",
+        headers={"Authorization": f"Bearer {first['access_token']}"},
+    )
+
+    assert own.status_code == 200
+    assert selected.status_code == 200
+    assert own.json()["user_id"] == first["user"]["id"]
+    assert selected.json()["user_id"] == second["user"]["id"]
+    assert seen_user_ids == [first["user"]["id"], second["user"]["id"]]

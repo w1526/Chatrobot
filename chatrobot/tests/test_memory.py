@@ -364,6 +364,7 @@ def test_memory_update_with_time_does_not_trigger_reminder_tool(patched_chat_gra
     ("text", "pending_state", "expected"),
     [
         ("你好", None, {"intent": "greeting", "utterance_type": "greeting"}),
+        ("你好，今天天气如何", None, {"intent": "weather_query", "utterance_type": "request", "slots": {"date": "today"}, "missing_slots": ["city"]}),
         ("今天天气怎么样", None, {"intent": "weather_query", "slots": {"date": "today"}, "missing_slots": ["city"]}),
         (
             "上海",
@@ -382,7 +383,9 @@ def test_memory_update_with_time_does_not_trigger_reminder_tool(patched_chat_gra
         ("我住在上海", None, {"intent": "self_disclosure", "utterance_type": "statement", "should_execute_action": False, "should_write_memory": True, "intent_strength": "soft"}),
         ("我比较喜欢舒缓的音乐", None, {"intent": "preference_share", "utterance_type": "statement", "should_execute_action": False, "should_write_memory": True, "intent_strength": "soft"}),
         ("给我放一首舒缓的音乐", None, {"intent": "content_request", "utterance_type": "request", "slots": {"content_type": "music", "mood": "舒缓"}, "should_write_memory": False}),
+        ("你好，给我放一首舒缓的音乐", None, {"intent": "content_request", "utterance_type": "request", "slots": {"content_type": "music", "mood": "舒缓"}, "should_write_memory": False}),
         ("提醒哈我吃药", None, {"intent": "reminder_create", "slots": {"reminder_content": "吃药"}, "missing_slots": ["time"]}),
+        ("您好，提醒我吃药", None, {"intent": "reminder_create", "utterance_type": "request", "slots": {"reminder_content": "吃药"}, "missing_slots": ["time"]}),
         ("我脑壳有点昏", None, {"intent": "health_state_share", "utterance_type": "statement", "slots": {"symptom": "头晕"}, "should_execute_action": False, "intent_strength": "soft"}),
         ("我头晕怎么办", None, {"intent": "health_consult", "utterance_type": "request", "slots": {"symptom": "头晕"}, "should_execute_action": True}),
         ("你知道我喜欢什么吗", None, {"intent": "memory_query", "slots": {"query_type": "preference"}, "should_execute_action": False}),
@@ -479,6 +482,25 @@ def test_model_missing_required_slots_routes_to_clarification():
     assert result.missing_slots == ["city"]
     assert result.route == "clarification"
     assert result.requires_clarification is True
+
+
+def test_model_greeting_misclassification_is_rescued_for_compound_request():
+    result = validate_intent_payload(
+        "你好，今天天气如何",
+        {
+            "intent": "greeting",
+            "confidence": 0.88,
+            "utterance_type": "greeting",
+            "slots": {},
+        },
+        source="dashscope",
+    )
+    assert result.intent == "weather_query"
+    assert result.utterance_type == "request"
+    assert result.slots == {"date": "today"}
+    assert result.missing_slots == ["city"]
+    assert result.requires_clarification is True
+    assert result.schema_validation["greeting_prefix_rescue"] is True
 
 
 def test_incremental_asr_final_replaces_contained_partial():
@@ -634,6 +656,24 @@ def test_content_request_with_mood_executes_without_reasking(patched_chat_graph)
     assert data["should_execute_action"] is True
     assert data["requires_clarification"] is False
     assert data["route"][0:4] == ["dialect_normalizer", "intent_slot", "memory_retriever", "tool_router"]
+
+
+def test_decision_center_preserves_missing_slots_for_clarification(patched_chat_graph):
+    weather_state = chat_graph._init_run_state("compound-weather", "你好，今天天气如何", {})
+    weather_state = chat_graph._intent_slot_node(weather_state)
+    assert weather_state["intent"] == "weather_query"
+    assert weather_state["missing_slots"] == ["city"]
+    weather_state = chat_graph._llm_decision_center_node(weather_state)
+    assert weather_state["decision_result"]["next_action"] == "clarify"
+    assert weather_state["missing_slots"] == ["city"]
+
+    reminder_state = chat_graph._init_run_state("missing-reminder-time", "提醒我吃药", {})
+    reminder_state = chat_graph._intent_slot_node(reminder_state)
+    assert reminder_state["intent"] == "reminder_create"
+    assert "time" in reminder_state["missing_slots"]
+    reminder_state = chat_graph._llm_decision_center_node(reminder_state)
+    assert reminder_state["decision_result"]["next_action"] == "clarify"
+    assert "time" in reminder_state["missing_slots"]
 
 
 def test_music_preference_can_be_recalled_from_memory(patched_chat_graph):

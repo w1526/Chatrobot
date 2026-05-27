@@ -12,11 +12,16 @@ export function getAuthToken(): string {
 
 export function setAuthSession(token: string, userId: string): void {
   window.localStorage.setItem(config.authTokenKey, token);
-  void userId;
+  if (userId) {
+    window.localStorage.setItem(config.sessionKey, userId);
+    window.localStorage.setItem(config.memoryUserKey, userId);
+  }
 }
 
 export function clearAuthSession(): void {
   window.localStorage.removeItem(config.authTokenKey);
+  window.localStorage.removeItem(config.sessionKey);
+  window.localStorage.removeItem(config.memoryUserKey);
 }
 
 function authHeaders(extra?: Record<string, string>): HeadersInit {
@@ -172,7 +177,14 @@ export async function getAuthConfig(): Promise<AuthConfig> {
 export async function getCurrentUser(): Promise<AuthUser | null> {
   const resp = await fetch(apiUrl('/api/auth/me'), { headers: authHeaders() });
   const data = await resp.json().catch(() => ({}));
-  return data?.user || null;
+  const user = data?.user || null;
+  if (user?.id) {
+    window.localStorage.setItem(config.sessionKey, String(user.id));
+    window.localStorage.setItem(config.memoryUserKey, String(user.id));
+  } else {
+    clearAuthSession();
+  }
+  return user;
 }
 
 export async function registerUser(username: string, password: string, displayName: string): Promise<AuthResult> {

@@ -66,6 +66,8 @@ class ChatGraph:
             if os.getenv('REMINDER_BACKGROUND_TIMER_ENABLED', '1').strip().lower() not in {'0', 'false', 'no', 'off'}:
                 self._reminder_scheduler.start()
         self._session_memory: Dict[str, List[str]] = {}
+        self._memory_cleanup_running: set[str] = set()
+        self._memory_cleanup_lock = threading.Lock()
         self._pending_clarifications: Dict[str, Dict[str, Any]] = {}
         self._session_turns: Dict[str, int] = {}
         self._default_city = os.getenv('DEFAULT_CITY', '上海')
@@ -505,6 +507,76 @@ class ChatGraph:
             except Exception as e:
                 logger.exception('mem0 write failed session=%s: %s', session_id, e)
 
+    @staticmethod
+    def _memory_cleanup_disabled_result() -> Dict[str, Any]:
+        return {
+            'ok': True,
+            'enabled': False,
+            'mode': 'disabled',
+            'status': 'disabled',
+            'scanned': 0,
+            'candidate_count': 0,
+            'deleted': 0,
+            'deleted_items': [],
+            'errors': [],
+        }
+
+    def _cleanup_memory_maybe_async(self, session_id: str) -> Dict[str, Any]:
+        """Start memory cleanup in the background so TTS first audio is not delayed."""
+        if not MEMORY_CLEANUP_ENABLED:
+            return self._memory_cleanup_disabled_result()
+
+        resolved_user_id = str(session_id or 'default')
+        with self._memory_cleanup_lock:
+            if resolved_user_id in self._memory_cleanup_running:
+                return {
+                    'ok': True,
+                    'enabled': True,
+                    'mode': 'auto_delete_async',
+                    'status': 'already_running',
+                    'scanned': 0,
+                    'candidate_count': 0,
+                    'deleted': 0,
+                    'deleted_items': [],
+                    'errors': [],
+                }
+            self._memory_cleanup_running.add(resolved_user_id)
+
+        def _run() -> None:
+            try:
+                result = self.cleanup_long_term_memories(resolved_user_id, dry_run=False)
+                logger.info(
+                    'memory cleanup async done user_id=%s ok=%s scanned=%s candidates=%s deleted=%s errors=%s',
+                    resolved_user_id,
+                    bool((result or {}).get('ok', True)),
+                    (result or {}).get('scanned', 0),
+                    (result or {}).get('candidate_count', 0),
+                    (result or {}).get('deleted', 0),
+                    len((result or {}).get('errors', []) or []),
+                )
+            except Exception as exc:
+                logger.exception('memory cleanup async failed user_id=%s err=%s', resolved_user_id, exc)
+            finally:
+                with self._memory_cleanup_lock:
+                    self._memory_cleanup_running.discard(resolved_user_id)
+
+        threading.Thread(
+            target=_run,
+            name=f'memory-cleanup-{resolved_user_id}',
+            daemon=True,
+        ).start()
+        return {
+            'ok': True,
+            'enabled': True,
+            'mode': 'auto_delete_async',
+            'status': 'queued',
+            'scanned': 0,
+            'candidate_count': 0,
+            'deleted': 0,
+            'deleted_items': [],
+            'errors': [],
+        }
+
     def _node_timed(self, name: str, fn, state: ChatState) -> ChatState:
         """包装图节点：记录该节点 wall time（毫秒），经 operator.add 合并。"""
         t0 = time.perf_counter()
@@ -789,14 +861,6 @@ class ChatGraph:
         elif not state.get('risk_level') or state.get('risk_level') == 'low':
             state['risk_level'] = 'normal'
         is_complete = not bool(state.get('missing_slots') or state.get('need_clarification'))
-        reminder_requested = bool(
-            looks_like_reminder_tool_request is not None
-            and looks_like_reminder_tool_request(text)
-        )
-        if reminder_requested or canonicalize_intent(state.get('intent', 'chat')) == 'reminder_create':
-            is_complete = True
-            state['missing_slots'] = []
-            state['need_clarification'] = False
         retrieved_state = state.get('memory_retrieved')
         memory_already_injected = bool(
             state.get('memory_results')
@@ -1619,18 +1683,9 @@ class ChatGraph:
         if 'memory_cleanup' not in list(state.get('route') or []):
             state['route'] = list(state.get('route') or []) + ['memory_cleanup']
         if not MEMORY_CLEANUP_ENABLED:
-            state['memory_cleanup'] = {
-                'ok': True,
-                'enabled': False,
-                'mode': 'disabled',
-                'scanned': 0,
-                'candidate_count': 0,
-                'deleted': 0,
-                'deleted_items': [],
-                'errors': [],
-            }
+            state['memory_cleanup'] = self._memory_cleanup_disabled_result()
             return state
-        state['memory_cleanup'] = self.cleanup_long_term_memories(session_id, dry_run=False)
+        state['memory_cleanup'] = self._cleanup_memory_maybe_async(session_id)
         return state
 
     def _mcp_content_node(self, state: ChatState) -> ChatState:

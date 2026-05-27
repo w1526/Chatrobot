@@ -30,8 +30,17 @@ export function useAvatarQueue(videoRef: RefObject<HTMLVideoElement | null>) {
     mapRef.current = new Map();
     playingRef.current = false;
     expectedRef.current = 0;
+    if (socketRef.current) {
+      socketRef.current.onopen = null;
+      socketRef.current.onmessage = null;
+      socketRef.current.onclose = null;
+      socketRef.current.close();
+      socketRef.current = null;
+    }
     if (!keepVideo && videoRef.current) {
       videoRef.current.pause();
+      videoRef.current.onended = null;
+      videoRef.current.onerror = null;
       videoRef.current.removeAttribute('src');
       videoRef.current.load();
     }

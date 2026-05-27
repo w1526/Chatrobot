@@ -13,12 +13,12 @@ import { InsightPanels } from '../components/InsightPanels';
 
 interface Props {
   videoRef: RefObject<HTMLVideoElement | null>;
-  currentUser?: { username: string; display_name?: string } | null;
+  currentUser?: { id: string; username: string; display_name?: string } | null;
   onLogout?: () => void;
 }
 
 export function ChatPage({ videoRef, currentUser, onLogout }: Props) {
-  const robot = useChatRobot(videoRef);
+  const robot = useChatRobot(videoRef, currentUser?.id);
   const [logOpen, setLogOpen] = useState(false);
 
   return (
@@ -46,7 +46,7 @@ export function ChatPage({ videoRef, currentUser, onLogout }: Props) {
           <a className="icon-button" href="/memory.html" target="_blank" rel="noreferrer" title="打开记忆库">
             <Database size={16} />
           </a>
-          <button className="icon-button" type="button" onClick={robot.interrupt} disabled={!robot.busy} title="中断当前回复">
+          <button className="icon-button" type="button" onClick={robot.interrupt} disabled={!robot.canInterrupt} title="中断当前回复">
             <Square size={16} />
           </button>
           {onLogout ? (

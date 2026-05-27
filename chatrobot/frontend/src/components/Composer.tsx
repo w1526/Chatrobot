@@ -30,7 +30,6 @@ export function Composer({ busy, onSend, onAudio }: Props) {
           }
         }}
         placeholder="输入问题，按 Enter 发送"
-        disabled={busy}
       />
       <div className="composer-actions">
         <input
@@ -50,7 +49,7 @@ export function Composer({ busy, onSend, onAudio }: Props) {
         <button className="icon-button" type="button" title="语音录制入口在左侧面板">
           <Mic size={18} />
         </button>
-        <button className="send-button" type="button" disabled={busy || !text.trim()} onClick={submit}>
+        <button className="send-button" type="button" disabled={!text.trim()} onClick={submit}>
           <Send size={18} /> 发送
         </button>
       </div>

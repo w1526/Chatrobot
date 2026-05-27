@@ -395,7 +395,7 @@ WEATHER_PREFETCH_CITIES = [
     for it in os.getenv('WEATHER_PREFETCH_CITIES', os.getenv('DEFAULT_CITY', '上海')).split(',')
     if it.strip()
 ]
-MEM0_WRITE_ASYNC = os.getenv('MEM0_WRITE_ASYNC', '').strip().lower() in ('1', 'true', 'yes', 'on')
+MEM0_WRITE_ASYNC = os.getenv('MEM0_WRITE_ASYNC', '1').strip().lower() in ('1', 'true', 'yes', 'on')
 MEMORY_CLEANUP_ENABLED = os.getenv('MEMORY_CLEANUP_ENABLED', '1').strip().lower() in ('1', 'true', 'yes', 'on')
 MEMORY_CLEANUP_DELETE_CONFLICTS = os.getenv('MEMORY_CLEANUP_DELETE_CONFLICTS', '0').strip().lower() in ('1', 'true', 'yes', 'on')
 DIGITAL_HUMAN_CLIENT_ENABLED = os.getenv('DIGITAL_HUMAN_CLIENT_ENABLED', '0').strip().lower() in ('1', 'true', 'yes', 'on')
@@ -525,8 +525,8 @@ def _rewrite_redis_url_for_docker_to_host(url: str) -> str:
 
 
 TZ_NAME = os.getenv('TZ', 'Asia/Shanghai')
-SINGLE_USER_MODE = os.getenv('SINGLE_USER_MODE', 'true').strip().lower() in ('1', 'true', 'yes', 'on')
-PRIMARY_USER_ID = os.getenv('PRIMARY_USER_ID', 'wangca').strip() or 'wangca'
+SINGLE_USER_MODE = os.getenv('SINGLE_USER_MODE', 'false').strip().lower() in ('1', 'true', 'yes', 'on')
+PRIMARY_USER_ID = os.getenv('PRIMARY_USER_ID', '').strip()
 
 # ASR流式VAD支持：session级累积transcript状态（用于前端VAD分片上传）
 audio_sessions: Dict[str, Dict[str, Any]] = {}
@@ -799,6 +799,8 @@ def format_clock_context() -> str:
 def resolve_session_id(raw_session_id: Optional[str]) -> str:
     """单用户模式下固定用户ID；多用户模式下回退请求中的 session_id。"""
     if SINGLE_USER_MODE:
+        if not PRIMARY_USER_ID:
+            raise RuntimeError('PRIMARY_USER_ID is required when SINGLE_USER_MODE=true')
         return PRIMARY_USER_ID
     sid = (raw_session_id or '').strip()
     return sid or 'default'
@@ -810,6 +812,8 @@ def requested_or_primary_user_id(raw_user_id: Optional[str]) -> str:
     if sid:
         return sid
     if SINGLE_USER_MODE:
+        if not PRIMARY_USER_ID:
+            raise RuntimeError('PRIMARY_USER_ID is required when SINGLE_USER_MODE=true')
         return PRIMARY_USER_ID
     return ''
 

@@ -56,8 +56,18 @@ function supportedMimeType(): string {
   return choices.find((type) => MediaRecorder.isTypeSupported(type)) || '';
 }
 
-export function useChatRobot(videoRef: RefObject<HTMLVideoElement | null>) {
-  const [sessionId] = useState(getSessionId);
+function isAbortError(error: unknown): boolean {
+  if (!(error instanceof Error)) return false;
+  const message = error.message.toLowerCase();
+  return (
+    error.name === 'AbortError' ||
+    message.includes('aborted') ||
+    message.includes('abort')
+  );
+}
+
+export function useChatRobot(videoRef: RefObject<HTMLVideoElement | null>, userId?: string) {
+  const [sessionId, setSessionId] = useState(() => getSessionId(userId));
   const [messages, setMessages] = useState<ChatMessage[]>([]);
   const [statuses, setStatuses] = useState<Record<string, StatusCardState>>(defaultStatuses);
   const [debugLog, setDebugLog] = useState<StreamEvent[]>([]);
@@ -69,6 +79,7 @@ export function useChatRobot(videoRef: RefObject<HTMLVideoElement | null>) {
   const [memoryHealth, setMemoryHealth] = useState<unknown>(null);
   const [reminders, setReminders] = useState<ReminderItem[]>([]);
   const abortRef = useRef<AbortController | null>(null);
+  const currentTurnRef = useRef(0);
   const botMessageIdRef = useRef('');
   const micStreamRef = useRef<MediaStream | null>(null);
   const mediaRecorderRef = useRef<MediaRecorder | null>(null);
@@ -115,6 +126,17 @@ export function useChatRobot(videoRef: RefObject<HTMLVideoElement | null>) {
     setPartialTranscript('');
     setStatus('avatar', 'waiting', 'FlashHead 待命', 'FlashHead 会话式分段数字人待命。');
   }, [setStatus]);
+
+  const beginTurn = useCallback(async () => {
+    currentTurnRef.current += 1;
+    abortRef.current?.abort();
+    abortRef.current = null;
+    botMessageIdRef.current = '';
+    streamedPcmSegmentIdsRef.current.clear();
+    await tts.reset();
+    avatar.resetQueue(false);
+    return currentTurnRef.current;
+  }, [avatar, tts]);
 
   const refreshReminders = useCallback(async () => {
     const data = await getReminders(sessionId).catch(() => ({ items: [] }));
@@ -209,7 +231,8 @@ export function useChatRobot(videoRef: RefObject<HTMLVideoElement | null>) {
 
   const sendText = useCallback(async (text: string) => {
     const clean = text.trim();
-    if (!clean || busy) return;
+    if (!clean) return;
+    const turnId = await beginTurn();
     resetPanels();
     setStatus('asr', 'success', '文本输入', '本轮为文本输入，ASR 跳过');
     setStatus('intent', 'processing', '处理中', '正在执行意图识别与槽位提取');
@@ -217,46 +240,58 @@ export function useChatRobot(videoRef: RefObject<HTMLVideoElement | null>) {
     botMessageIdRef.current = appendMessage('assistant', '', { streaming: true });
     setBusy(true);
     setRuntimeState('thinking');
-    abortRef.current = new AbortController();
-    streamedPcmSegmentIdsRef.current.clear();
-    await tts.reset();
-    avatar.resetQueue(false);
+    const controller = new AbortController();
+    abortRef.current = controller;
     try {
-      const resp = await sendTextStream(sessionId, clean, abortRef.current.signal);
+      const resp = await sendTextStream(sessionId, clean, controller.signal);
       if (!resp.ok) throw new Error(`HTTP ${resp.status}`);
-      await consumeNdjsonStream(resp, handleEvent);
+      await consumeNdjsonStream(resp, async (event) => {
+        if (currentTurnRef.current !== turnId) return;
+        await handleEvent(event);
+      });
     } catch (error) {
-      appendMessage('assistant', `请求异常：${error instanceof Error ? error.message : String(error)}`, { error: true });
-      setRuntimeState('error');
+      if (currentTurnRef.current === turnId && !isAbortError(error)) {
+        appendMessage('assistant', `请求异常：${error instanceof Error ? error.message : String(error)}`, { error: true });
+        setRuntimeState('error');
+      }
     } finally {
-      abortRef.current = null;
-      setBusy(false);
-      if (runtimeState !== 'interrupted') setRuntimeState('idle');
+      if (currentTurnRef.current === turnId) {
+        abortRef.current = null;
+        setBusy(false);
+        setRuntimeState('idle');
+      }
     }
-  }, [appendMessage, avatar, busy, handleEvent, resetPanels, runtimeState, sessionId, setStatus, tts]);
+  }, [appendMessage, beginTurn, handleEvent, resetPanels, sessionId, setStatus]);
 
   const sendAudioBlob = useCallback(async (blob: Blob) => {
+    const turnId = await beginTurn();
     resetPanels();
     setStatus('asr', 'processing', '识别中', '正在上传音频并等待 ASR 转录');
     botMessageIdRef.current = appendMessage('assistant', '', { streaming: true });
     setBusy(true);
-    abortRef.current = new AbortController();
-    streamedPcmSegmentIdsRef.current.clear();
-    await tts.reset();
-    avatar.resetQueue(false);
+    setRuntimeState('thinking');
+    const controller = new AbortController();
+    abortRef.current = controller;
     try {
-      const resp = await sendAudioStream(sessionId, blob, abortRef.current.signal);
+      const resp = await sendAudioStream(sessionId, blob, controller.signal);
       if (!resp.ok) throw new Error(`HTTP ${resp.status}`);
-      await consumeNdjsonStream(resp, handleEvent);
+      await consumeNdjsonStream(resp, async (event) => {
+        if (currentTurnRef.current !== turnId) return;
+        await handleEvent(event);
+      });
     } catch (error) {
-      appendMessage('assistant', `语音请求异常：${error instanceof Error ? error.message : String(error)}`, { error: true });
-      setRuntimeState('error');
+      if (currentTurnRef.current === turnId && !isAbortError(error)) {
+        appendMessage('assistant', `语音请求异常：${error instanceof Error ? error.message : String(error)}`, { error: true });
+        setRuntimeState('error');
+      }
     } finally {
-      abortRef.current = null;
-      setBusy(false);
-      setRuntimeState('idle');
+      if (currentTurnRef.current === turnId) {
+        abortRef.current = null;
+        setBusy(false);
+        setRuntimeState('idle');
+      }
     }
-  }, [appendMessage, avatar, handleEvent, resetPanels, sessionId, setStatus, tts]);
+  }, [appendMessage, beginTurn, handleEvent, resetPanels, sessionId, setStatus]);
 
   const currentRms = useCallback(() => {
     const analyser = analyserRef.current;
@@ -274,26 +309,40 @@ export function useChatRobot(videoRef: RefObject<HTMLVideoElement | null>) {
   }, []);
 
   const uploadVadChunk = useCallback(async (blob: Blob, chunkId: number, isFinal: boolean) => {
+    let turnId: number | null = null;
+    let controller: AbortController | null = null;
     if (isFinal) {
-      abortRef.current = new AbortController();
+      turnId = await beginTurn();
+      controller = new AbortController();
+      abortRef.current = controller;
+      setBusy(true);
+      setRuntimeState('thinking');
       setStatus('asr', 'processing', '识别中', '正在处理最终语音片段');
       botMessageIdRef.current = appendMessage('assistant', '', { streaming: true });
-      streamedPcmSegmentIdsRef.current.clear();
-      await tts.reset();
-      avatar.resetQueue(false);
     }
-    const resp = await sendAudioChunk(sessionId, blob, chunkId, isFinal, true, isFinal ? abortRef.current?.signal : undefined);
-    if (!resp.ok) throw new Error(`HTTP ${resp.status}`);
-    if (isFinal) {
-      await consumeNdjsonStream(resp, handleEvent);
-    } else {
-      const data = await resp.json().catch(() => ({}));
-      if (data.user_text) {
-        setPartialTranscript(String(data.user_text));
-        setStatus('asr', 'processing', '部分识别', data.user_text);
+    try {
+      const resp = await sendAudioChunk(sessionId, blob, chunkId, isFinal, true, isFinal ? controller?.signal : undefined);
+      if (!resp.ok) throw new Error(`HTTP ${resp.status}`);
+      if (isFinal) {
+        await consumeNdjsonStream(resp, async (event) => {
+          if (turnId !== null && currentTurnRef.current !== turnId) return;
+          await handleEvent(event);
+        });
+      } else {
+        const data = await resp.json().catch(() => ({}));
+        if (data.user_text) {
+          setPartialTranscript(String(data.user_text));
+          setStatus('asr', 'processing', '部分识别', data.user_text);
+        }
+      }
+    } finally {
+      if (isFinal && turnId !== null && currentTurnRef.current === turnId) {
+        abortRef.current = null;
+        setBusy(false);
+        setRuntimeState('idle');
       }
     }
-  }, [appendMessage, avatar, handleEvent, sessionId, setStatus, tts]);
+  }, [appendMessage, beginTurn, handleEvent, sessionId, setStatus]);
 
   const stopSpeechSegment = useCallback(() => {
     const recorder = mediaRecorderRef.current;
@@ -322,7 +371,7 @@ export function useChatRobot(videoRef: RefObject<HTMLVideoElement | null>) {
       chunkIdRef.current += 1;
       mediaRecorderRef.current = null;
       if (blob && blob.size >= 800 && duration >= 500) void uploadVadChunk(blob, id, true).catch((error) => {
-        setStatus('asr', 'error', '失败', error instanceof Error ? error.message : String(error));
+        if (!isAbortError(error)) setStatus('asr', 'error', '失败', error instanceof Error ? error.message : String(error));
       });
       segmentChunksRef.current = [];
     };
@@ -428,10 +477,24 @@ export function useChatRobot(videoRef: RefObject<HTMLVideoElement | null>) {
   }, []);
 
   const interrupt = useCallback(() => {
+    currentTurnRef.current += 1;
     abortRef.current?.abort();
+    abortRef.current = null;
+    botMessageIdRef.current = '';
+    streamedPcmSegmentIdsRef.current.clear();
+    void tts.reset();
+    avatar.resetQueue(false);
+    setStatus('tts', 'waiting', '已中断', '已停止当前语音合成和播放队列');
+    setStatus('playback', 'waiting', '已停止', '音频播放队列已清空');
+    setStatus('avatar', 'waiting', '已停止', '数字人播放队列已清空');
     setRuntimeState('interrupted');
     setBusy(false);
-  }, []);
+  }, [avatar, setStatus, tts]);
+
+  useEffect(() => {
+    const nextSessionId = getSessionId(userId);
+    setSessionId((prev) => (prev === nextSessionId ? prev : nextSessionId));
+  }, [userId]);
 
   useEffect(() => {
     void refreshFace();
@@ -456,6 +519,7 @@ export function useChatRobot(videoRef: RefObject<HTMLVideoElement | null>) {
   }, [appendMessage, refreshReminders, sessionId, setStatus]);
 
   const statusList = useMemo(() => Object.values(statuses), [statuses]);
+  const canInterrupt = busy || tts.status === 'playing' || avatar.state.playing || avatar.state.queueSize > 0;
 
   return {
     sessionId,
@@ -465,6 +529,7 @@ export function useChatRobot(videoRef: RefObject<HTMLVideoElement | null>) {
     debugLog,
     runtimeState,
     busy,
+    canInterrupt,
     recording,
     partialTranscript,
     voiceStatus,

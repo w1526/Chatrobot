@@ -43,9 +43,7 @@ def effective_user_id(raw_user_id: str = '', request: Request | None = None, *, 
     user = _current_user(request)
     if user:
         return str(user.get('id') or '')
-    if require_auth or (getattr(auth_service, 'enabled', False) and not getattr(auth_service, 'allow_anonymous', True)):
-        raise HTTPException(status_code=401, detail='authentication_required')
-    return resolve_session_id(raw_user_id or 'default')
+    raise HTTPException(status_code=401, detail='authentication_required')
 
 
 def effective_memory_user_id(raw_user_id: str = '', request: Request | None = None) -> str:
@@ -61,9 +59,7 @@ def effective_memory_user_id(raw_user_id: str = '', request: Request | None = No
     user = _current_user(request)
     if user:
         return requested or str(user.get('id') or '')
-    if getattr(auth_service, 'enabled', False) and not getattr(auth_service, 'allow_anonymous', True):
-        raise HTTPException(status_code=401, detail='authentication_required')
-    return resolve_session_id(requested or 'default')
+    raise HTTPException(status_code=401, detail='authentication_required')
 
 
 def _auth_response(result: dict) -> dict:
@@ -115,7 +111,7 @@ def auth_me(request: Request) -> dict:
 def api_memory_users(request: Request, limit: int = 500) -> dict:
     current_user = _current_user(request)
     if SINGLE_USER_MODE:
-        primary_user_id = str(PRIMARY_USER_ID or 'wangca')
+        primary_user_id = str(PRIMARY_USER_ID or '')
         return {
             'ok': True,
             'single_user_mode': True,
@@ -249,7 +245,10 @@ def api_memory_list(request: Request, user_id: str = '', limit: int = 50) -> dic
 
 @router.get('/api/reminders/list')
 def api_reminders_list(request: Request, session_id: str = '', user_id: str = '') -> dict:
-    requested_user_id = effective_user_id(requested_or_primary_user_id(user_id or session_id), request)
+    if str(user_id or '').strip():
+        requested_user_id = effective_memory_user_id(requested_or_primary_user_id(user_id), request)
+    else:
+        requested_user_id = effective_user_id(requested_or_primary_user_id(session_id), request)
     if not requested_user_id:
         return {'ok': False, 'error': 'session_id or user_id is required'}
     resolved_user_id = requested_user_id
@@ -450,10 +449,10 @@ def graph_nodes() -> dict:
 
 
 @router.post('/api/graph/diagnose')
-def graph_diagnose(payload: dict) -> dict:
+def graph_diagnose(request: Request, payload: dict) -> dict:
     """运行一次文本链路并返回流程图节点耗时，方便定位卡在哪个节点。"""
     units = _coerce_units(payload)
-    session_id = resolve_session_id(payload.get('session_id', 'default'))
+    session_id = effective_user_id(payload.get('session_id', 'default'), request)
     text = str(payload.get('text') or payload.get('user_text') or '你好').strip() or '你好'
     pending_before = chat_graph._pending_clarifications.get(session_id)
     out = chat_graph.run(session_id, text, units=units)
@@ -504,8 +503,10 @@ def clear_session(request: Request, payload: dict) -> dict:
 
 
 @router.post('/api/nodes/{node_name}')
-def run_graph_node(node_name: str, payload: dict) -> dict:
+def run_graph_node(request: Request, node_name: str, payload: dict) -> dict:
     """单节点调试接口。传入 text/session_id/units/state，返回该节点更新后的 ChatState。"""
+    payload = dict(payload or {})
+    payload['session_id'] = effective_user_id(payload.get('session_id', 'default'), request)
     aliases = {
         'normalizer': 'dialect_normalizer',
         'intent': 'intent_slot',

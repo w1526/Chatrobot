@@ -5,7 +5,6 @@ import { getAuthConfig, getCurrentUser, logoutUser, type AuthUser } from './serv
 
 export default function App() {
   const videoRef = useRef<HTMLVideoElement | null>(null);
-  const [authEnabled, setAuthEnabled] = useState(false);
   const [booting, setBooting] = useState(true);
   const [user, setUser] = useState<AuthUser | null>(null);
 
@@ -13,14 +12,11 @@ export default function App() {
     let alive = true;
     async function boot() {
       try {
-        const config = await getAuthConfig();
+        await getAuthConfig();
         if (!alive) return;
-        setAuthEnabled(Boolean(config.auth_enabled));
-        if (config.auth_enabled) {
-          setUser(await getCurrentUser());
-        }
+        setUser(await getCurrentUser());
       } catch {
-        if (alive) setAuthEnabled(false);
+        if (alive) setUser(null);
       } finally {
         if (alive) setBooting(false);
       }
@@ -37,6 +33,6 @@ export default function App() {
   }
 
   if (booting) return <main className="auth-shell"><section className="auth-panel">加载中</section></main>;
-  if (authEnabled && !user) return <AuthPage onAuthenticated={setUser} />;
-  return <ChatPage videoRef={videoRef} currentUser={user} onLogout={authEnabled ? handleLogout : undefined} />;
+  if (!user) return <AuthPage onAuthenticated={setUser} />;
+  return <ChatPage videoRef={videoRef} currentUser={user} onLogout={handleLogout} />;
 }

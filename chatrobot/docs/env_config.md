@@ -34,13 +34,23 @@ CHATROBOT_SKIP_ENV_CHECK=1 ./start_chatrobot.sh
 
 ### `AUTH_TOKEN_SECRET`
 
-账号登录 token 的签名密钥。生产环境必须改成随机长字符串，不要使用 `change-me-before-production`。
+账号登录 token 的签名密钥。必须通过 `.env` 或部署环境变量显式提供随机长字符串，不允许使用开发默认值或空值。
+
+当 `AUTH_ENABLED=1` 时，后端启动阶段会直接拒绝空密钥和已知开发占位值，例如：
+
+```env
+AUTH_TOKEN_SECRET=chatrobot-dev-secret-change-me
+AUTH_TOKEN_SECRET=change-me-before-production
+```
+
+生产环境请使用密码管理器生成的高熵随机字符串，并避免提交到 Git。
 
 ## 账号配置
 
 推荐上线配置：
 
 ```env
+CHATROBOT_ENV=production
 AUTH_ENABLED=1
 AUTH_ALLOW_ANONYMOUS=0
 SINGLE_USER_MODE=false
@@ -48,20 +58,28 @@ SINGLE_USER_MODE=false
 
 含义：
 
+- `CHATROBOT_ENV=production`：开启生产启动安全检查。也可用 `CHATROBOT_PRODUCTION=1`。
 - `AUTH_ENABLED=1`：启用注册、登录、退出。
 - `AUTH_ALLOW_ANONYMOUS=0`：未登录用户不能继续使用业务接口。
 - `SINGLE_USER_MODE=false`：按真实 `user.id` 隔离记忆、提醒、头像、音色数据。
 
-本地旧链路调试可用：
+生产模式下如果出现以下任一配置，后端会直接启动失败：
+
+- `AUTH_ENABLED=0`
+- `AUTH_ALLOW_ANONYMOUS=1`
+- `SINGLE_USER_MODE=true`
+- `AUTH_TOKEN_SECRET` 为空或使用开发占位值
+
+如果确实需要调试旧的单用户链路，必须显式指定独立的调试用户 ID，不要使用生产数据：
 
 ```env
 AUTH_ENABLED=0
 AUTH_ALLOW_ANONYMOUS=1
 SINGLE_USER_MODE=true
-PRIMARY_USER_ID=wangca
+PRIMARY_USER_ID=local-debug-user
 ```
 
-注意：`AUTH_ENABLED=1` 同时 `SINGLE_USER_MODE=true` 时，用户虽然能登录，但业务数据仍会落到同一个 `PRIMARY_USER_ID`，不适合多用户上线。
+注意：这只适合本地临时调试。`AUTH_ENABLED=1` 同时 `SINGLE_USER_MODE=true` 时，用户虽然能登录，但业务数据仍会落到同一个 `PRIMARY_USER_ID`，不适合多用户上线。
 
 ## 常用运行模式
 

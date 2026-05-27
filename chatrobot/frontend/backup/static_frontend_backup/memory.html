@@ -449,7 +449,7 @@
             <div class="row">
               <div class="field">
                 <label for="userIdInput">user_id</label>
-                <input id="userIdInput" type="text" autocomplete="off" placeholder="wangca" />
+                <input id="userIdInput" type="text" autocomplete="off" placeholder="登录后的 user_id" />
               </div>
               <div class="field">
                 <label for="limitInput">条数</label>
@@ -563,8 +563,7 @@
     const memoryList = document.getElementById('memoryList');
     const searchList = document.getElementById('searchList');
 
-    const defaultUserId = localStorage.getItem(STORAGE_USER_KEY) || localStorage.getItem(STORAGE_SESSION_KEY) || 'wangca';
-    userIdInput.value = defaultUserId;
+    userIdInput.value = localStorage.getItem(STORAGE_USER_KEY) || localStorage.getItem(STORAGE_SESSION_KEY) || '';
 
     function saveUserId() {
       const v = userIdInput.value.trim();
@@ -758,11 +757,11 @@
         renderSummary(data);
         renderHealthChips(data);
         if (data.single_user_mode) {
-          const primaryUserId = data.primary_user_id || 'wangca';
+          const primaryUserId = data.primary_user_id || '';
           userIdInput.value = primaryUserId;
           userIdInput.readOnly = true;
           userIdInput.title = '当前是单用户模式，user_id 已固定为后端主用户。';
-          listMeta.textContent = `当前为单用户模式，user_id 固定为 ${primaryUserId}。`;
+          listMeta.textContent = primaryUserId ? `当前为单用户模式，user_id 固定为 ${primaryUserId}。` : '当前为单用户模式，但后端未配置主用户。';
         } else {
           userIdInput.readOnly = false;
           userIdInput.title = '';

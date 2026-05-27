@@ -31,8 +31,8 @@ DIGITAL_HUMAN_FACE_DIR = Path(os.getenv('DIGITAL_HUMAN_FACE_DIR', '/app/digital_
 MAX_DIGITAL_HUMAN_FACE_SIZE_MB = max(1, int(os.getenv('MAX_DIGITAL_HUMAN_FACE_SIZE_MB', '8')))
 DIGITAL_HUMAN_FACE_EXTS = {'.jpg', '.jpeg', '.png', '.webp'}
 TZ_NAME = os.getenv('TZ', 'Asia/Shanghai')
-SINGLE_USER_MODE = os.getenv('SINGLE_USER_MODE', 'true').strip().lower() in ('1', 'true', 'yes', 'on')
-PRIMARY_USER_ID = os.getenv('PRIMARY_USER_ID', 'wangca').strip() or 'wangca'
+SINGLE_USER_MODE = os.getenv('SINGLE_USER_MODE', 'false').strip().lower() in ('1', 'true', 'yes', 'on')
+PRIMARY_USER_ID = os.getenv('PRIMARY_USER_ID', '').strip()
 
 
 def _app_timezone() -> ZoneInfo:
@@ -44,6 +44,8 @@ def _app_timezone() -> ZoneInfo:
 
 def resolve_session_id(raw_session_id: Optional[str]) -> str:
     if SINGLE_USER_MODE:
+        if not PRIMARY_USER_ID:
+            raise RuntimeError('PRIMARY_USER_ID is required when SINGLE_USER_MODE=true')
         return PRIMARY_USER_ID
     sid = (raw_session_id or '').strip()
     return sid or 'default'
@@ -314,4 +316,3 @@ def get_active_digital_human_face(session_id: str) -> Optional[Dict[str, Any]]:
     if status.get('custom_face_enabled'):
         return dict(status.get('profile') or {})
     return None
-

@@ -3,20 +3,23 @@ export const config = {
   wsBaseUrl: import.meta.env.VITE_WS_BASE_URL || '',
   sessionKey: 'chatrobot_session_id',
   authTokenKey: 'chatrobot_auth_token',
+  memoryUserKey: 'chatrobot_memory_user_id',
 };
 
-export function getSessionId(): string {
+export function getSessionId(userId?: string): string {
+  const authenticatedUserId = String(userId || '').trim();
+  if (authenticatedUserId) {
+    window.localStorage.setItem(config.sessionKey, authenticatedUserId);
+    window.localStorage.setItem(config.memoryUserKey, authenticatedUserId);
+    return authenticatedUserId;
+  }
   const saved = window.localStorage.getItem(config.sessionKey);
-  if (
-    saved
-    && !/^web-[a-z0-9]+$/i.test(saved)
-    && !/^user_[0-9a-f]+$/i.test(saved)
-    && !/^[0-9a-f]{32}$/i.test(saved)
-  ) {
+  if (saved) {
     return saved;
   }
-  window.localStorage.setItem(config.sessionKey, 'wangca');
-  return 'wangca';
+  const generated = `web-${globalThis.crypto?.randomUUID?.() || `${Date.now().toString(36)}-${Math.random().toString(36).slice(2, 10)}`}`;
+  window.localStorage.setItem(config.sessionKey, generated);
+  return generated;
 }
 
 export function buildWsUrl(path: string): string {
