@@ -812,3 +812,42 @@ Compile with `TORCH_USE_CUDA_DSA` to enable device-side assertions.
 2026-05-27 13:06:43,404 [INFO] Running digital human command cwd=/app/digital_human_outputs cmd=ffmpeg -hide_banner -loglevel error -f concat -safe 0 -i /app/digital_human_outputs/flashhead_sessions/user_d1ae86ed96434a5bbe4051ebefb1a6df_turn0000_868f4d49/final.concat.txt -c copy /app/digital_human_outputs/flashhead_sessions/user_d1ae86ed96434a5bbe4051ebefb1a6df_turn0000_868f4d49/final.mp4 -y
 2026-05-27 13:49:11,397 [INFO] Running digital human command cwd=/app/digital_human_outputs cmd=ffmpeg -hide_banner -loglevel error -f concat -safe 0 -i /app/digital_human_outputs/flashhead_sessions/user_d1ae86ed96434a5bbe4051ebefb1a6df_turn0000_c77c01ae/final.concat.txt -c copy /app/digital_human_outputs/flashhead_sessions/user_d1ae86ed96434a5bbe4051ebefb1a6df_turn0000_c77c01ae/final.mp4 -y
 2026-05-27 13:52:16,842 [INFO] Running digital human command cwd=/app/digital_human_outputs cmd=ffmpeg -hide_banner -loglevel error -f concat -safe 0 -i /app/digital_human_outputs/flashhead_sessions/user_2d109c882e41434fa92b6c6d7f45a234_turn0000_fc605eb1/final.concat.txt -c copy /app/digital_human_outputs/flashhead_sessions/user_2d109c882e41434fa92b6c6d7f45a234_turn0000_fc605eb1/final.mp4 -y
+2026-05-28 05:58:37,821 [INFO] Running digital human command cwd=/app/digital_human_outputs cmd=ffmpeg -hide_banner -loglevel error -f concat -safe 0 -i /app/digital_human_outputs/flashhead_sessions/user_d1ae86ed96434a5bbe4051ebefb1a6df_turn0000_9a59d906/final.concat.txt -c copy /app/digital_human_outputs/flashhead_sessions/user_d1ae86ed96434a5bbe4051ebefb1a6df_turn0000_9a59d906/final.mp4 -y
+2026-05-28 06:21:40,428 [INFO] Running digital human command cwd=/app/digital_human_outputs cmd=ffmpeg -hide_banner -loglevel error -f concat -safe 0 -i /app/digital_human_outputs/flashhead_sessions/user_d1ae86ed96434a5bbe4051ebefb1a6df_turn0000_bcc2c58f/final.concat.txt -c copy /app/digital_human_outputs/flashhead_sessions/user_d1ae86ed96434a5bbe4051ebefb1a6df_turn0000_bcc2c58f/final.mp4 -y
+2026-05-28 12:49:45,476 [INFO] digital_human generate mode=flashhead_2d user=user_d1ae86ed96434a5bbe4051ebefb1a6df text=上海2026-05-28 20:00左右天气未知，气温约24.9℃，湿度82%，降雨概率不高。今天气温约21.9-27.4℃，全天最高降雨概率约95%。
+2026-05-28 12:49:49,356 [ERROR] SoulX-FlashHead in-process inference failed: CUDA error: out of memory
+CUDA kernel errors might be asynchronously reported at some other API call, so the stacktrace below might be incorrect.
+For debugging consider passing CUDA_LAUNCH_BLOCKING=1
+Compile with `TORCH_USE_CUDA_DSA` to enable device-side assertions.
+Traceback (most recent call last):
+  File "/app/vision_server.py", line 1903, in _clone_2d_sync
+    result = _run_flashhead_inprocess(audio_path, image_path, output_path, model_type)
+  File "/app/vision_server.py", line 1586, in _run_flashhead_inprocess
+    pipeline_record = _get_flashhead_pipeline(model_type, image_path)
+  File "/app/vision_server.py", line 359, in _get_flashhead_pipeline
+    pipeline = api['get_pipeline'](
+  File "/models/digital_human/SoulX-FlashHead-code/flash_head/inference.py", line 19, in get_pipeline
+    pipeline = FlashHeadPipeline(
+  File "/models/digital_human/SoulX-FlashHead-code/flash_head/src/pipeline/flash_head_pipeline.py", line 89, in __init__
+    self.vae = LtxVAE(
+  File "/models/digital_human/SoulX-FlashHead-code/flash_head/ltx_video/ltx_vae.py", line 13, in __init__
+    self.model = self.model.eval().requires_grad_(False).to(device).to(dtype)
+  File "/usr/local/lib/python3.10/dist-packages/diffusers/models/modeling_utils.py", line 1528, in to
+    return super().to(*args, **kwargs)
+  File "/usr/local/lib/python3.10/dist-packages/torch/nn/modules/module.py", line 1355, in to
+    return self._apply(convert)
+  File "/usr/local/lib/python3.10/dist-packages/torch/nn/modules/module.py", line 915, in _apply
+    module._apply(fn)
+  File "/usr/local/lib/python3.10/dist-packages/torch/nn/modules/module.py", line 915, in _apply
+    module._apply(fn)
+  File "/usr/local/lib/python3.10/dist-packages/torch/nn/modules/module.py", line 915, in _apply
+    module._apply(fn)
+  File "/usr/local/lib/python3.10/dist-packages/torch/nn/modules/module.py", line 942, in _apply
+    param_applied = fn(param)
+  File "/usr/local/lib/python3.10/dist-packages/torch/nn/modules/module.py", line 1341, in convert
+    return t.to(
+RuntimeError: CUDA error: out of memory
+CUDA kernel errors might be asynchronously reported at some other API call, so the stacktrace below might be incorrect.
+For debugging consider passing CUDA_LAUNCH_BLOCKING=1
+Compile with `TORCH_USE_CUDA_DSA` to enable device-side assertions.
+

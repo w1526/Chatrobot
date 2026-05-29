@@ -162,6 +162,7 @@ app.mount('/outputs', StaticFiles(directory=str(OUTPUT_DIR)), name='digital_huma
 
 _TASK_LOCK = threading.Lock()
 _TASKS: Dict[str, Dict[str, Any]] = {}
+TASKS_SNAPSHOT_PATH = OUTPUT_DIR / 'task_records.json'
 _EXECUTOR = ThreadPoolExecutor(max_workers=DIGITAL_HUMAN_MAX_WORKERS)
 _FLASHHEAD_RUN_LOCK = threading.Lock()
 _FLASHHEAD_API: Dict[str, Any] | None = None
@@ -171,6 +172,31 @@ _FLASHHEAD_SESSIONS: Dict[str, Dict[str, Any]] = {}
 _AVATAR_LOCK = threading.Lock()
 _AVATAR_SESSIONS: Dict[str, Dict[str, Any]] = {}
 _AVATAR_FRAME_QUEUES: Dict[str, "queue.Queue[Dict[str, Any]]"] = {}
+
+
+def _persist_tasks() -> None:
+    try:
+        TASKS_SNAPSHOT_PATH.parent.mkdir(parents=True, exist_ok=True)
+        TASKS_SNAPSHOT_PATH.write_text(json.dumps(_TASKS, ensure_ascii=False, indent=2), encoding='utf-8')
+    except Exception as exc:
+        logger.warning('persist task records failed: %s', exc)
+
+
+def _load_tasks() -> None:
+    if not TASKS_SNAPSHOT_PATH.exists():
+        return
+    try:
+        data = json.loads(TASKS_SNAPSHOT_PATH.read_text(encoding='utf-8'))
+        if isinstance(data, dict):
+            _TASKS.clear()
+            for key, value in data.items():
+                if isinstance(value, dict):
+                    _TASKS[str(key)] = value
+    except Exception as exc:
+        logger.warning('load task records failed: %s', exc)
+
+
+_load_tasks()
 
 
 def _has_file(path: Path, *names: str) -> bool:
@@ -594,6 +620,7 @@ def _count_active_tasks() -> int:
 def _put_task(task_id: str, item: Dict[str, Any]) -> None:
     with _TASK_LOCK:
         _TASKS[task_id] = dict(item)
+        _persist_tasks()
 
 
 def _patch_task(task_id: str, **updates: Any) -> None:
@@ -601,6 +628,7 @@ def _patch_task(task_id: str, **updates: Any) -> None:
         item = dict(_TASKS.get(task_id) or {})
         item.update(updates)
         _TASKS[task_id] = item
+        _persist_tasks()
 
 
 def _queue_response(mode: str, task_id: str, req: VisionRequest) -> VisionResponse:
@@ -2321,6 +2349,8 @@ async def get_vision_task(task_id: str) -> Dict[str, Any]:
             'message': '数字人任务不存在或已清理。',
         }
     result = dict(task.get('result') or {})
+    result.pop('output_path', None)
+    result.pop('video_chunk_path', None)
     status = str(task.get('status') or 'unknown')
     return {
         'ok': status == 'success',

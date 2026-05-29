@@ -140,6 +140,57 @@ class AuthService:
     def list_users(self, limit: int = 500) -> list[dict[str, Any]]:
         return [sanitize_user(user) for user in self.store.list_users(limit=limit)]
 
+    def list_accessible_users(self, user_id: str, resource_scope: str, limit: int = 500) -> list[dict[str, Any]]:
+        owner_ids = self.store.accessible_owner_ids(user_id, resource_scope)
+        if not owner_ids:
+            return []
+        users = self.store.list_users_by_ids(owner_ids)
+        sanitized = [sanitize_user(user) for user in users]
+        sanitized.sort(key=lambda item: (item.get("id") != str(user_id), item.get("display_name") or item.get("username") or item.get("id")))
+        return sanitized[: max(1, min(int(limit or 500), 1000))]
+
+    def grant_access(
+        self,
+        owner_user_id: str,
+        grantee_user_id: str,
+        resource_scope: str,
+        permission: str = "read",
+        *,
+        note: str = "",
+        expires_at: str = "",
+    ) -> dict[str, Any]:
+        owner = self.store.get_user(owner_user_id)
+        grantee = self.store.get_user(grantee_user_id)
+        if not owner:
+            raise AuthError("owner_user_not_found", status_code=404)
+        if not grantee:
+            raise AuthError("grantee_user_not_found", status_code=404)
+        try:
+            return self.store.upsert_access_grant(
+                owner_user_id=owner_user_id,
+                grantee_user_id=grantee_user_id,
+                resource_scope=resource_scope,
+                permission=permission,
+                note=note,
+                expires_at=expires_at or None,
+            )
+        except ValueError as exc:
+            raise AuthError(str(exc), status_code=400) from exc
+
+    def has_resource_access(self, owner_user_id: str, viewer_user_id: str, resource_scope: str, permission: str = "read") -> bool:
+        return self.store.has_access_grant(owner_user_id, viewer_user_id, resource_scope, permission)
+
+    def assert_resource_access(self, owner_user_id: str, viewer_user_id: str, resource_scope: str, permission: str = "read") -> None:
+        if self.has_resource_access(owner_user_id, viewer_user_id, resource_scope, permission):
+            return
+        raise AuthError("resource_access_denied", status_code=403)
+
+    def list_grants_for_owner(self, owner_user_id: str, limit: int = 500) -> list[dict[str, Any]]:
+        return self.store.list_access_grants_for_owner(owner_user_id, limit=limit)
+
+    def list_grants_for_grantee(self, grantee_user_id: str, limit: int = 500) -> list[dict[str, Any]]:
+        return self.store.list_access_grants_for_grantee(grantee_user_id, limit=limit)
+
     def _issue_auth_result(self, user: dict[str, Any]) -> dict[str, Any]:
         now = int(time.time())
         exp = now + self.expire_minutes * 60

@@ -2003,6 +2003,25 @@ class ChatGraph:
                 'escalation': {'reserved': True},
             },
         ).to_dict()
+        resource = register_inline_resource(
+            owner_user_id=str(state.get('session_id') or ''),
+            session_id=str(state.get('session_id') or ''),
+            resource_type='high_risk_notification_record',
+            payload=result,
+            metadata={'intent': state.get('intent', ''), 'risk_level': state.get('risk_level', 'low')},
+        )
+        task = create_task_record(
+            user_id=str(state.get('session_id') or ''),
+            session_id=str(state.get('session_id') or ''),
+            task_type='notification',
+            status='success' if bool(result.get('ok')) else 'failed',
+            error_message=str(result.get('error') or ''),
+            output_resource_id=str(resource.get('resource_id') or ''),
+            metadata={'notification_result': result},
+        )
+        result['task_id'] = str(task.get('task_id') or '')
+        result['output_resource_id'] = str(resource.get('resource_id') or '')
+        result['output_url'] = resource_access_url(str(resource.get('resource_id') or ''))
         state['notification_result'] = result
         state['high_risk_notification'] = result
         return result
@@ -2653,6 +2672,7 @@ class ChatGraph:
             'tts_audio_url': state.get('tts_audio_url', ''),
             'tts_audio_urls': state.get('tts_audio_urls', []),
             'tts_text': state.get('tts_text', ''),
+            'tts_task_id': state.get('tts_task_id', ''),
             'tts_mode': state.get('tts_mode', 'preset'),
             'tts_segments': state.get('tts_segments', []),
             'tts_stream_metrics': state.get('tts_stream_metrics', {}),
@@ -2829,6 +2849,259 @@ class ChatGraph:
                 )
                 yield dh_evt
 
+    def _timed_merge(self, state: ChatState, name: str, fn) -> ChatState:
+        return merge_chat_state_timings(state, self._node_timed(name, fn, state))
+
+    def _run_final_react_until_response(self, state: ChatState) -> ChatState:
+        """Run final ReACT up to the response generation boundary.
+
+        The compiled graph is synchronous, so streaming endpoints use this small
+        driver to preserve the graph's routing while letting the response LLM
+        stream into TTS sentence-by-sentence.
+        """
+        state = self._timed_merge(state, 'asr', self._asr_node)
+        state = self._timed_merge(state, 'dialect_normalizer', self._dialect_normalizer_node)
+        state = self._timed_merge(state, 'emotion', self._emotion_node)
+        state = self._timed_merge(state, 'units', self._units_node)
+
+        max_rounds = max(4, int(REACT_MAX_MEMORY_ROUNDS or 0) + int(REACT_MAX_TOOL_ROUNDS or 0) + 6)
+        for _ in range(max_rounds):
+            state = self._timed_merge(state, 'llm_decision_center', self._llm_decision_center_node)
+            if self._route_after_decision_center(state) == 'high_risk':
+                state = self._timed_merge(state, 'high_risk_judge', self._high_risk_judge_node)
+                if self._route_high_risk(state) == 'high_risk':
+                    state = self._timed_merge(state, 'high_risk_intervention', self._high_risk_node)
+                return state
+
+            state = self._timed_merge(state, 'completeness_judge', self._completeness_judge_node)
+            if self._route_after_completeness(state) == 'clarify':
+                return self._timed_merge(state, 'clarification', self._clarify_node)
+
+            state = self._timed_merge(state, 'memory_need_judge', self._memory_need_judge_node)
+            if self._route_after_memory_need(state) == 'retrieve_memory':
+                state = self._timed_merge(state, 'memory_retriever', self._memory_retriever_node)
+                state = self._timed_merge(state, 'memory_result_injection', self._memory_result_injection_node)
+                continue
+
+            state = self._timed_merge(state, 'external_tool_need_judge', self._external_tool_need_judge_node)
+            if self._route_after_tool_need(state) == 'use_tool':
+                state = self._timed_merge(state, 'tool_router', self._tool_router_node)
+                state = self._timed_merge(state, 'tool_type_judge', self._tool_type_judge_node)
+                tool_route = self._route_after_tool_type(state)
+                if tool_route == 'action_executor':
+                    state = self._timed_merge(state, 'action', self._action_node)
+                    state = self._timed_merge(state, 'mcp_content', self._mcp_content_node)
+                    state = self._timed_merge(state, 'tool_result_injection', self._tool_result_injection_node)
+                    continue
+                if tool_route == 'mcp_content':
+                    state = self._timed_merge(state, 'mcp_content', self._mcp_content_node)
+                    state = self._timed_merge(state, 'tool_result_injection', self._tool_result_injection_node)
+                    continue
+                if tool_route == 'tavily_search':
+                    state = self._timed_merge(state, 'tavily_search', self._tavily_search_node)
+                    state = self._timed_merge(state, 'tool_result_injection', self._tool_result_injection_node)
+                    continue
+
+            state = self._timed_merge(state, 'high_risk_judge', self._high_risk_judge_node)
+            if self._route_high_risk(state) == 'high_risk':
+                state = self._timed_merge(state, 'high_risk_intervention', self._high_risk_node)
+            return state
+
+        state.setdefault('errors', []).append({'step': 'final_react_stream_route', 'error': 'max_route_rounds_exceeded'})
+        state['response_draft'] = '我这边处理时间有点长，先不乱说。你可以再问我一次，我会继续帮你。'
+        return state
+
+    def _prepare_non_llm_response_draft(self, state: ChatState) -> None:
+        if state.get('response_draft'):
+            return
+        tool_results = state.get('tool_results') if isinstance(state.get('tool_results'), dict) else {}
+        reminder_hint = ''
+        if tool_results.get('action_type') == 'mcp_reminder':
+            reminder_hint = str(tool_results.get('message_hint') or tool_results.get('result') or '').strip()
+        if reminder_hint:
+            state['response_draft'] = reminder_hint
+        if state.get('high_risk_intervention') or state.get('risk_level') == 'high':
+            state['response_draft'] = (
+                state.get('response')
+                or '先不要慌，马上停下手里的事，坐下或躺下慢慢呼吸。请立刻联系家属或护理中心，情况紧急就拨打120。'
+            )
+        elif tool_results.get('fact_answer'):
+            state['response_draft'] = str(tool_results.get('fact_answer') or '').strip()
+        elif tool_results.get('ok') is False:
+            state['response_draft'] = '我这边暂时没拿到可靠的最新信息，先不乱说。你可以稍后再问我一次，或者把问题说得更具体一点。'
+        elif tool_results.get('tool_type') == 'tavily_search' and (tool_results.get('answerability') or {}).get('can_answer') is False:
+            missing = '、'.join(str(x) for x in ((tool_results.get('answerability') or {}).get('missing_facts') or []))
+            state['response_draft'] = f'我查到了一些相关资料，但还缺少{missing or "关键事实"}的可靠证据，所以不能确定最终答案。'
+        elif tool_results.get('tool_type') == 'mcp_content':
+            answer = str(tool_results.get('answer') or ((tool_results.get('data') or {}) if isinstance(tool_results.get('data'), dict) else {}).get('answer') or '').strip()
+            if answer:
+                state['response_draft'] = answer
+        elif state.get('memory_results') and (state.get('memory_results') or {}).get('ok') is False:
+            state['response_draft'] = '我这边暂时没法读取之前的记忆，所以不能乱猜你以前说过什么。你可以再告诉我一次，我会继续陪你聊。'
+        elif state.get('memory_results') and not (state.get('memory_results') or {}).get('items') and self._should_retrieve_memory(state.get('normalized_text') or state.get('user_text') or ''):
+            state['response_draft'] = '我认真找了一下，目前还没有找到你之前说过的相关记忆。你可以再告诉我一次，我会尽量记住。'
+
+    def _finalize_stream_response_state(self, state: ChatState, answer: str, llm_meta: str = '') -> ChatState:
+        reminder_precheck = state.get('reminder_precheck') if isinstance(state.get('reminder_precheck'), dict) else {}
+        tool_results = state.get('tool_results') if isinstance(state.get('tool_results'), dict) else {}
+        if (
+            reminder_precheck.get('should_speak')
+            and reminder_precheck.get('message_hint')
+            and tool_results.get('action_type') != 'mcp_reminder'
+        ):
+            prefix = str(reminder_precheck.get('message_hint') or '').strip()
+            if prefix and answer and not answer.startswith(prefix):
+                answer = f"{prefix} {answer}"
+            elif prefix and not answer:
+                answer = prefix
+        answer = _ensure_assistant_output_style(answer or '已收到您的请求。', state, str(state.get('user_text') or ''))
+        state['response_draft'] = answer
+        state['response'] = answer
+        state['final_response'] = answer
+        if llm_meta:
+            state['decision_result'] = {
+                **dict(state.get('decision_result') or {}),
+                'llm_meta': llm_meta,
+                'response_draft': answer,
+            }
+        self._append_react_trace(state, 'response_generator', status='ok', streaming=True)
+        return state
+
+    def _stream_response_and_tts(
+        self,
+        state: ChatState,
+        tts_streamer: TTSAudioEventStreamer,
+        t_wall: float,
+        *,
+        digital_human_streamer: Optional[DigitalHumanSegmentEventStreamer] = None,
+    ) -> Iterator[Dict[str, Any]]:
+        self._prepare_non_llm_response_draft(state)
+        if state.get('response') and not state.get('response_draft'):
+            state['response_draft'] = state.get('response')
+
+        if state.get('response_draft'):
+            answer = _ensure_assistant_output_style(str(state.get('response_draft') or ''), state, str(state.get('user_text') or ''))
+            state = self._finalize_stream_response_state(state, answer)
+            if answer:
+                yield {'type': 'token', 'text': answer}
+            tts_streamer.push_final_text(answer)
+            for evt in self._iter_tts_events_with_first_audio(
+                state,
+                tts_streamer.iter_until_done(),
+                t_wall,
+                tts_streamer=tts_streamer,
+                digital_human_streamer=digital_human_streamer,
+            ):
+                yield evt
+            return state
+
+        clock = format_clock_context()
+        prompt = self._build_prompt(
+            state,
+            clock,
+            state.get('search_context', '') or state.get('mcp_context', ''),
+            state.get('user_text', ''),
+            state.get('normalized_text') or state.get('user_text', ''),
+        )
+        if (state.get('tool_results') or {}).get('ok') is False:
+            prompt += '\n外部工具失败或没有可靠结果，请诚实说明暂时无法获取最新信息，不要编造。'
+
+        t_llm = time.perf_counter()
+        llm_first_token_ms: Optional[float] = None
+        llm_delta_count = 0
+        pieces: List[str] = []
+        llm_meta = 'ok stream'
+        try:
+            llm_queue: "queue.Queue[tuple[str, Any]]" = queue.Queue()
+
+            def _produce_llm_stream() -> None:
+                try:
+                    for token_piece in iter_llm_stream_token_text(prompt):
+                        llm_queue.put(('token', token_piece))
+                    llm_queue.put(('done', None))
+                except Exception as exc:
+                    llm_queue.put(('error', exc))
+
+            llm_thread = threading.Thread(
+                target=_produce_llm_stream,
+                name=f'response-llm-stream-{state.get("session_id", "default")}',
+                daemon=True,
+            )
+            llm_thread.start()
+            llm_done = False
+            while not llm_done:
+                for evt in self._iter_tts_events_with_first_audio(
+                    state,
+                    tts_streamer.drain_events(),
+                    t_wall,
+                    tts_streamer=tts_streamer,
+                    digital_human_streamer=digital_human_streamer,
+                ):
+                    yield evt
+                try:
+                    kind, value = llm_queue.get(timeout=0.05)
+                except queue.Empty:
+                    continue
+                if kind == 'done':
+                    llm_done = True
+                    continue
+                if kind == 'error':
+                    raise value
+                piece = _to_simplified_chinese(str(value or ''))
+                if not piece:
+                    continue
+                if llm_first_token_ms is None:
+                    llm_first_token_ms = round((time.perf_counter() - t_llm) * 1000, 2)
+                llm_delta_count += 1
+                pieces.append(piece)
+                yield {'type': 'token', 'text': piece}
+                tts_streamer.push_delta(piece)
+                for evt in self._iter_tts_events_with_first_audio(
+                    state,
+                    tts_streamer.drain_events(),
+                    t_wall,
+                    tts_streamer=tts_streamer,
+                    digital_human_streamer=digital_human_streamer,
+                ):
+                    yield evt
+            llm_thread.join(timeout=0.1)
+            answer = ''.join(pieces).strip() or '我在认真听，请再说一次。'
+        except Exception as exc:
+            logger.warning('response llm stream failed session=%s err=%s', state.get('session_id'), exc)
+            llm_meta = f'stream_fail {exc}'
+            state.setdefault('errors', []).append({'step': 'response_generator.stream', 'error': str(exc)})
+            answer = ''.join(pieces).strip() or '我在听，你慢慢说。'
+            if not pieces:
+                tts_streamer.push_final_text(answer)
+
+        llm_total_ms = round((time.perf_counter() - t_llm) * 1000, 2)
+        if llm_first_token_ms is not None:
+            state['node_timings'] = list(state.get('node_timings') or []) + [
+                {'node': 'respond.llm_first_token', 'elapsed_ms': llm_first_token_ms}
+            ]
+        state['node_timings'] = list(state.get('node_timings') or []) + timing_chunk_elapsed('response_generator.llm', llm_total_ms)
+        state['stream_metrics'] = {
+            **dict(state.get('stream_metrics') or {}),
+            'llm_request_start_ms': 0.0,
+            'llm_first_token_ms': llm_first_token_ms,
+            'llm_text_done_ms': llm_total_ms,
+            'llm_total_ms': llm_total_ms,
+            'llm_output_chars': len(answer),
+            'llm_delta_count': llm_delta_count,
+        }
+        state = self._finalize_stream_response_state(state, answer, llm_meta)
+        tts_streamer.mark_original_text(answer)
+        tts_streamer.finish_text()
+        for evt in self._iter_tts_events_with_first_audio(
+            state,
+            tts_streamer.iter_until_done(),
+            t_wall,
+            tts_streamer=tts_streamer,
+            digital_human_streamer=digital_human_streamer,
+        ):
+            yield evt
+        return state
+
     def _maybe_create_digital_human_segment_streamer(self, state: ChatState) -> Optional[DigitalHumanSegmentEventStreamer]:
         if not (
             DIGITAL_HUMAN_CLIENT_ENABLED
@@ -2929,25 +3202,40 @@ class ChatGraph:
         if digital_human_segment_streamer is not None and digital_human_segment_streamer.enabled:
             yield self._segment_stream_start_event(s, digital_human_segment_streamer)
 
-        # final ReACT runtime path for streaming endpoints: use the same compiled
-        # graph as /api/chat/text instead of the legacy hand-written fixed chain.
-        s = self._app.invoke(s)
-        response_text = _ensure_assistant_output_style(str(s.get('response') or ''), s, user_text)
-        s['response'] = response_text
-        s['final_response'] = response_text
-        if response_text:
-            yield {'type': 'token', 'text': response_text}
         tts_streamer = TTSAudioEventStreamer(session_id, s.get('emotion', 'neutral'), voice_profile, self._tts_policy_for_state(s))
-        tts_streamer.push_final_text(response_text)
-        for evt in self._iter_tts_events_with_first_audio(
+        tts_streamer.push_quick_ack(choose_quick_ack_text(s))
+        s = self._run_final_react_until_response(s)
+        tts_streamer.emotion = str(s.get('emotion') or tts_streamer.emotion or 'neutral')
+        tts_streamer.speak_policy = self._tts_policy_for_state(s)
+        tts_streamer.speak_max_chars = int(tts_streamer.speak_policy.get('max_chars') or TTS_SPEAK_MAX_CHARS)
+        s = yield from self._stream_response_and_tts(
             s,
-            tts_streamer.iter_until_done(),
+            tts_streamer,
             t_wall,
-            tts_streamer=tts_streamer,
             digital_human_streamer=digital_human_segment_streamer,
-        ):
-            yield evt
+        )
         _attach_tts_state(s, tts_streamer)
+        tts_metrics = dict(s.get('tts_stream_metrics') or {})
+        first_audio_output_ms = self._first_audio_output_ms(s)
+        s['stream_metrics'] = {
+            **dict(s.get('stream_metrics') or {}),
+            **tts_metrics,
+        }
+        if first_audio_output_ms is not None:
+            s['stream_metrics']['first_audio_output_ms'] = first_audio_output_ms
+            s['stream_metrics']['user_perceived_first_audio_ms'] = first_audio_output_ms
+        extra_timing = []
+        if tts_metrics.get('first_sentence_emit_ms') is not None:
+            extra_timing.append({'node': 'text_queue.first_sentence_emit', 'elapsed_ms': float(tts_metrics['first_sentence_emit_ms'])})
+        if tts_metrics.get('text_queue_done_ms') is not None:
+            extra_timing.append({'node': 'text_queue.done', 'elapsed_ms': float(tts_metrics['text_queue_done_ms'])})
+        if tts_metrics.get('tts_first_audio_ms') is not None:
+            extra_timing.append({'node': 'tts.first_audio', 'elapsed_ms': float(tts_metrics['tts_first_audio_ms'])})
+        extra_timing.append({'node': 'tts_synthesize', 'elapsed_ms': float(tts_metrics.get('tts_total_ms') or 0.0)})
+        extra_timing.append({'node': 'audio_push', 'elapsed_ms': float(tts_metrics.get('audio_push_done_ms') or 0.0)})
+        s['node_timings'] = list(s.get('node_timings') or []) + extra_timing
+        s = merge_chat_state_timings(s, self._node_timed('memory_writer', self._memory_writer_node, s))
+        s = merge_chat_state_timings(s, self._node_timed('memory_cleanup', self._memory_cleanup_node, s))
         if digital_human_segment_streamer is not None and digital_human_segment_streamer.enabled:
             s['digital_human'] = digital_human_segment_streamer.snapshot()
             s['digital_human_video_url'] = ''
@@ -3301,6 +3589,7 @@ class ChatGraph:
             'tts_audio_url': result.get('tts_audio_url', ''),
             'tts_audio_urls': result.get('tts_audio_urls', []),
             'tts_text': result.get('tts_text', ''),
+            'tts_task_id': result.get('tts_task_id', ''),
             'tts_mode': result.get('tts_mode', 'preset'),
             'tts_segments': result.get('tts_segments', []),
             'tts_stream_metrics': result.get('tts_stream_metrics', {}),

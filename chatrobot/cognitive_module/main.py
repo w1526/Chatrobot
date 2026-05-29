@@ -822,6 +822,10 @@ try:
     from cognitive_module.services import profile_store as _profile_store
 except Exception:
     from services import profile_store as _profile_store
+try:
+    from cognitive_module.services.engineering_store import get_engineering_store
+except Exception:
+    from services.engineering_store import get_engineering_store
 
 VOICE_PROFILES_PATH = _profile_store.VOICE_PROFILES_PATH
 VOICE_PROFILES = _profile_store.VOICE_PROFILES
@@ -831,6 +835,7 @@ DIGITAL_HUMAN_FACE_PROFILES_PATH = _profile_store.DIGITAL_HUMAN_FACE_PROFILES_PA
 DIGITAL_HUMAN_FACE_PROFILES = _profile_store.DIGITAL_HUMAN_FACE_PROFILES
 SESSION_DIGITAL_HUMAN_FACE_IDS = _profile_store.SESSION_DIGITAL_HUMAN_FACE_IDS
 DIGITAL_HUMAN_FACE_LOCK = _profile_store.DIGITAL_HUMAN_FACE_LOCK
+ENGINEERING_STORE = get_engineering_store()
 
 
 def _sync_profile_store_compat() -> None:
@@ -914,6 +919,171 @@ def get_digital_human_face_status(*args: Any, **kwargs: Any) -> Dict[str, Any]:
 def get_active_digital_human_face(*args: Any, **kwargs: Any) -> Optional[Dict[str, Any]]:
     _sync_profile_store_compat()
     return _profile_store.get_active_digital_human_face(*args, **kwargs)
+
+
+def resource_access_url(resource_id: str) -> str:
+    rid = str(resource_id or "").strip()
+    return f"/api/resources/{rid}" if rid else ""
+
+
+def task_status_url(task_id: str) -> str:
+    tid = str(task_id or "").strip()
+    return f"/api/tasks/{tid}" if tid else ""
+
+
+def register_local_resource(
+    owner_user_id: str,
+    session_id: str,
+    resource_type: str,
+    file_path: str,
+    *,
+    content_type: str = "",
+    metadata: Optional[Dict[str, Any]] = None,
+    resource_id: str = "",
+) -> Dict[str, Any]:
+    return ENGINEERING_STORE.create_resource(
+        owner_user_id=owner_user_id,
+        session_id=session_id,
+        resource_type=resource_type,
+        storage_kind="local_file",
+        storage_value=str(file_path or ""),
+        content_type=content_type,
+        metadata=metadata or {},
+        resource_id=resource_id,
+    )
+
+
+def register_remote_resource(
+    owner_user_id: str,
+    session_id: str,
+    resource_type: str,
+    upstream_url: str,
+    *,
+    content_type: str = "",
+    metadata: Optional[Dict[str, Any]] = None,
+    resource_id: str = "",
+) -> Dict[str, Any]:
+    return ENGINEERING_STORE.create_resource(
+        owner_user_id=owner_user_id,
+        session_id=session_id,
+        resource_type=resource_type,
+        storage_kind="remote_url",
+        storage_value=str(upstream_url or ""),
+        content_type=content_type,
+        metadata=metadata or {},
+        resource_id=resource_id,
+    )
+
+
+def register_inline_resource(
+    owner_user_id: str,
+    session_id: str,
+    resource_type: str,
+    payload: Any,
+    *,
+    metadata: Optional[Dict[str, Any]] = None,
+    content_type: str = "application/json; charset=utf-8",
+    resource_id: str = "",
+) -> Dict[str, Any]:
+    return ENGINEERING_STORE.create_resource(
+        owner_user_id=owner_user_id,
+        session_id=session_id,
+        resource_type=resource_type,
+        storage_kind="inline_json",
+        content_type=content_type,
+        payload=payload,
+        metadata=metadata or {},
+        resource_id=resource_id,
+    )
+
+
+def get_resource_record(resource_id: str) -> Optional[Dict[str, Any]]:
+    return ENGINEERING_STORE.get_resource(resource_id)
+
+
+def create_task_record(
+    *,
+    user_id: str,
+    session_id: str,
+    task_type: str,
+    status: str = "queued",
+    error_message: str = "",
+    output_resource_id: str = "",
+    remote_task_id: str = "",
+    remote_poll_url: str = "",
+    metadata: Optional[Dict[str, Any]] = None,
+    task_id: str = "",
+) -> Dict[str, Any]:
+    return ENGINEERING_STORE.create_task(
+        user_id=user_id,
+        session_id=session_id,
+        task_type=task_type,
+        status=status,
+        error_message=error_message,
+        output_resource_id=output_resource_id,
+        remote_task_id=remote_task_id,
+        remote_poll_url=remote_poll_url,
+        metadata=metadata or {},
+        task_id=task_id,
+    )
+
+
+def update_task_record(task_id: str, **updates: Any) -> Optional[Dict[str, Any]]:
+    return ENGINEERING_STORE.update_task(task_id, **updates)
+
+
+def get_task_record(task_id: str) -> Optional[Dict[str, Any]]:
+    return ENGINEERING_STORE.get_task(task_id)
+
+
+def _sanitize_voice_profile_for_api(profile: Optional[Dict[str, Any]]) -> Dict[str, Any]:
+    profile = dict(profile or {})
+    voice_id = str(profile.get("voice_id") or "")
+    return {
+        "voice_id": voice_id,
+        "resource_id": voice_id,
+        "filename": str(profile.get("filename") or ""),
+        "content_type": str(profile.get("content_type") or ""),
+        "size_bytes": int(profile.get("size_bytes") or 0),
+        "duration_sec": profile.get("duration_sec"),
+        "ref_text": str(profile.get("ref_text") or ""),
+        "uploaded_at": str(profile.get("uploaded_at") or ""),
+        "enabled": bool(profile.get("enabled", True)),
+    }
+
+
+def _sanitize_face_profile_for_api(profile: Optional[Dict[str, Any]]) -> Dict[str, Any]:
+    profile = dict(profile or {})
+    face_id = str(profile.get("face_id") or "")
+    image_url = resource_access_url(face_id) if face_id else ""
+    return {
+        "face_id": face_id,
+        "resource_id": face_id,
+        "filename": str(profile.get("filename") or ""),
+        "content_type": str(profile.get("content_type") or ""),
+        "size_bytes": int(profile.get("size_bytes") or 0),
+        "uploaded_at": str(profile.get("uploaded_at") or ""),
+        "enabled": bool(profile.get("enabled", True)),
+        "image_url": image_url,
+    }
+
+
+def _sanitize_task_record_for_api(task: Optional[Dict[str, Any]]) -> Dict[str, Any]:
+    task = dict(task or {})
+    output_resource_id = str(task.get("output_resource_id") or "")
+    return {
+        "task_id": str(task.get("task_id") or ""),
+        "user_id": str(task.get("user_id") or ""),
+        "session_id": str(task.get("session_id") or ""),
+        "task_type": str(task.get("task_type") or ""),
+        "status": str(task.get("status") or ""),
+        "created_at": str(task.get("created_at") or ""),
+        "updated_at": str(task.get("updated_at") or ""),
+        "error_message": str(task.get("error_message") or ""),
+        "output_resource_id": output_resource_id,
+        "output_url": resource_access_url(output_resource_id) if output_resource_id else "",
+        "metadata": task.get("metadata") or {},
+    }
 
 def write_node_timing_trace(
     source: str,
@@ -4918,6 +5088,17 @@ def _audio_events_from_tts_payload(segment_id: int, text: str, payload: Dict[str
     }
 
 
+def _internal_service_url(base_url: str, url: str) -> str:
+    clean = str(url or '').strip()
+    if not clean:
+        return ''
+    if clean.startswith('http://') or clean.startswith('https://'):
+        return clean
+    if clean.startswith('/'):
+        return f'{base_url}{clean}'
+    return f'{base_url}/{clean}'
+
+
 class TTSAudioEventStreamer:
     """Background pseudo-streaming TTS: text segments in, audio NDJSON events out."""
 
@@ -4998,6 +5179,18 @@ class TTSAudioEventStreamer:
             'audio_chunk_count': 0,
             'audio_total_bytes': 0,
         }
+        task = create_task_record(
+            user_id=session_id,
+            session_id=session_id,
+            task_type='tts',
+            status='running',
+            metadata={
+                'emotion': self.emotion,
+                'voice_id': str((self.voice_profile or {}).get('voice_id') or ''),
+                'policy': self.speak_policy.get('name', 'fallback'),
+            },
+        )
+        self.task_id = str(task.get('task_id') or '')
         self._finished = False
         self._thread = threading.Thread(target=self._run, name=f'tts-stream-{session_id}', daemon=True)
         self._thread.start()
@@ -5400,6 +5593,25 @@ def _attach_tts_state(state: Dict[str, Any], streamer: TTSAudioEventStreamer) ->
     state['tts_mode'] = 'voice_clone' if streamer.voice_profile else 'preset'
     state['tts_voice_clone'] = dict(streamer.voice_profile or {})
     state['tts_stream_metrics'] = streamer.snapshot_metrics()
+    state['tts_task_id'] = str(streamer.task_id or '')
+    output_resource_id = ''
+    first_audio_url = str(state.get('tts_audio_url') or '')
+    if first_audio_url:
+        output_resource = register_remote_resource(
+            owner_user_id=streamer.session_id,
+            session_id=streamer.session_id,
+            resource_type='tts_audio_output',
+            upstream_url=_internal_service_url(SPEECH_SERVICE_URL, first_audio_url),
+            content_type='audio/wav',
+            metadata={'task_id': streamer.task_id, 'audio_urls': list(streamer.audio_urls)},
+        )
+        output_resource_id = str(output_resource.get('resource_id') or '')
+    update_task_record(
+        streamer.task_id,
+        status='success',
+        output_resource_id=output_resource_id,
+        metadata=state.get('tts_stream_metrics') or {},
+    )
 
 
 def _public_vision_url(url: str) -> str:
@@ -5842,6 +6054,7 @@ def _generate_digital_human(state: Dict[str, Any]) -> Dict[str, Any]:
             'animation_data': {'talking': bool(audio_urls or audio_url), 'source': 'tts_audio_stream'},
             'video_url': '',
         }
+    local_task_id = ''
     try:
         resp = requests.post(
             f'{VISION_SERVICE_URL}/vision/generate',
@@ -5851,21 +6064,48 @@ def _generate_digital_human(state: Dict[str, Any]) -> Dict[str, Any]:
         data = resp.json() if resp.headers.get('content-type', '').startswith('application/json') else {}
         video_url = _public_vision_url(str(data.get('video_url') or ''))
         stream_url = _public_vision_url(str(data.get('stream_url') or ''))
+        remote_task_id = str(data.get('task_id') or '')
+        status_value = data.get('status') or ('http_error' if resp.status_code >= 400 else 'unknown')
+        output_resource_id = ''
+        if video_url:
+            resource = register_remote_resource(
+                owner_user_id=session_id,
+                session_id=session_id,
+                resource_type='digital_human_video',
+                upstream_url=_internal_service_url(VISION_SERVICE_URL, video_url),
+                content_type='video/mp4',
+                metadata={'remote_task_id': remote_task_id, 'mode': str(data.get('mode') or DIGITAL_HUMAN_MODE)},
+            )
+            output_resource_id = str(resource.get('resource_id') or '')
+            video_url = resource_access_url(output_resource_id)
+        task = create_task_record(
+            user_id=session_id,
+            session_id=session_id,
+            task_type='digital_human',
+            task_id=remote_task_id,
+            status='success' if output_resource_id else str(status_value),
+            error_message='' if resp.status_code < 400 else str(data.get('message') or ''),
+            output_resource_id=output_resource_id,
+            remote_task_id=remote_task_id,
+            remote_poll_url=str(data.get('poll_url') or ''),
+            metadata={'mode': str(data.get('mode') or DIGITAL_HUMAN_MODE), 'queued': bool(data.get('queued')), 'stream_mode': str(data.get('stream_mode') or '')},
+        )
+        local_task_id = str(task.get('task_id') or remote_task_id or '')
         return {
             'ok': resp.status_code < 400 and str(data.get('status') or '') in {'success', 'queued', 'busy', 'disabled', 'unavailable'},
             'status_code': resp.status_code,
-            'status': data.get('status') or ('http_error' if resp.status_code >= 400 else 'unknown'),
+            'status': status_value,
             'mode': data.get('mode') or DIGITAL_HUMAN_MODE,
             'message': data.get('message') or '',
-            'task_id': data.get('task_id') or '',
-            'poll_url': data.get('poll_url') or '',
+            'task_id': local_task_id,
+            'poll_url': task_status_url(local_task_id),
             'queued': bool(data.get('queued')),
             'real_time_fallback': bool(data.get('real_time_fallback')),
             'video_url': video_url,
+            'resource_id': output_resource_id,
             'stream_url': stream_url,
             'stream_mode': data.get('stream_mode') or '',
             'webrtc': data.get('webrtc') or {},
-            'output_path': data.get('output_path') or '',
             'animation_data': data.get('animation_data') or {'talking': bool(audio_urls or audio_url)},
             'available': data.get('available') or {},
             'details': data.get('details') or {},
@@ -5875,11 +6115,21 @@ def _generate_digital_human(state: Dict[str, Any]) -> Dict[str, Any]:
         }
     except Exception as exc:
         logger.warning('digital human generation failed session=%s: %s', state.get('session_id'), exc)
+        task = create_task_record(
+            user_id=session_id,
+            session_id=session_id,
+            task_type='digital_human',
+            status='failed',
+            error_message=str(exc),
+            metadata={'mode': DIGITAL_HUMAN_MODE},
+        )
         return {
             'ok': False,
             'status': 'error',
             'mode': DIGITAL_HUMAN_MODE,
             'message': str(exc),
+            'task_id': str(task.get('task_id') or ''),
+            'poll_url': task_status_url(str(task.get('task_id') or '')),
             'video_url': '',
             'request': payload,
             'face_profile': face_profile or {},

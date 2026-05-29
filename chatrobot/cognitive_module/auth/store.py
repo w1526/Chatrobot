@@ -56,6 +56,22 @@ class AuthStore:
                     revoked_at TEXT,
                     FOREIGN KEY(user_id) REFERENCES users(id) ON DELETE CASCADE
                 );
+
+                CREATE TABLE IF NOT EXISTS access_grants (
+                    id TEXT PRIMARY KEY,
+                    owner_user_id TEXT NOT NULL,
+                    grantee_user_id TEXT NOT NULL,
+                    resource_scope TEXT NOT NULL,
+                    permission TEXT NOT NULL DEFAULT 'read',
+                    status TEXT NOT NULL DEFAULT 'active',
+                    note TEXT NOT NULL DEFAULT '',
+                    expires_at TEXT,
+                    created_at TEXT NOT NULL,
+                    updated_at TEXT NOT NULL,
+                    UNIQUE(owner_user_id, grantee_user_id, resource_scope, permission),
+                    FOREIGN KEY(owner_user_id) REFERENCES users(id) ON DELETE CASCADE,
+                    FOREIGN KEY(grantee_user_id) REFERENCES users(id) ON DELETE CASCADE
+                );
                 """
             )
             conn.commit()
@@ -109,6 +125,18 @@ class AuthStore:
             ).fetchall()
         return [row_to_dict(row) or {} for row in rows]
 
+    def list_users_by_ids(self, user_ids: list[str]) -> list[dict[str, Any]]:
+        clean_ids = [str(item).strip() for item in user_ids if str(item).strip()]
+        if not clean_ids:
+            return []
+        placeholders = ", ".join("?" for _ in clean_ids)
+        with self._lock, self._connect() as conn:
+            rows = conn.execute(
+                f"SELECT * FROM users WHERE id IN ({placeholders}) ORDER BY created_at DESC",
+                clean_ids,
+            ).fetchall()
+        return [row_to_dict(row) or {} for row in rows]
+
     def mark_login(self, user_id: str) -> None:
         now = utc_now_iso()
         with self._lock, self._connect() as conn:
@@ -153,6 +181,167 @@ class AuthStore:
             )
             conn.commit()
         return cur.rowcount > 0
+
+    def upsert_access_grant(
+        self,
+        owner_user_id: str,
+        grantee_user_id: str,
+        resource_scope: str,
+        permission: str = "read",
+        *,
+        status: str = "active",
+        note: str = "",
+        expires_at: str | None = None,
+    ) -> dict[str, Any]:
+        owner_id = str(owner_user_id or "").strip()
+        grantee_id = str(grantee_user_id or "").strip()
+        scope = str(resource_scope or "").strip()
+        permission_value = str(permission or "read").strip() or "read"
+        status_value = str(status or "active").strip() or "active"
+        if not owner_id:
+            raise ValueError("owner_user_id_required")
+        if not grantee_id:
+            raise ValueError("grantee_user_id_required")
+        if not scope:
+            raise ValueError("resource_scope_required")
+        grant_id = f"grant_{uuid4().hex}"
+        now = utc_now_iso()
+        with self._lock, self._connect() as conn:
+            existing = conn.execute(
+                """
+                SELECT id
+                FROM access_grants
+                WHERE owner_user_id = ? AND grantee_user_id = ? AND resource_scope = ? AND permission = ?
+                """,
+                (owner_id, grantee_id, scope, permission_value),
+            ).fetchone()
+            if existing:
+                grant_id = str(existing["id"])
+                conn.execute(
+                    """
+                    UPDATE access_grants
+                    SET status = ?, note = ?, expires_at = ?, updated_at = ?
+                    WHERE id = ?
+                    """,
+                    (status_value, str(note or ""), expires_at, now, grant_id),
+                )
+            else:
+                conn.execute(
+                    """
+                    INSERT INTO access_grants (
+                        id, owner_user_id, grantee_user_id, resource_scope, permission,
+                        status, note, expires_at, created_at, updated_at
+                    ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
+                    """,
+                    (
+                        grant_id,
+                        owner_id,
+                        grantee_id,
+                        scope,
+                        permission_value,
+                        status_value,
+                        str(note or ""),
+                        expires_at,
+                        now,
+                        now,
+                    ),
+                )
+            conn.commit()
+        return self.get_access_grant(grant_id) or {}
+
+    def get_access_grant(self, grant_id: str) -> dict[str, Any] | None:
+        with self._lock, self._connect() as conn:
+            row = conn.execute("SELECT * FROM access_grants WHERE id = ?", (str(grant_id or "").strip(),)).fetchone()
+        return row_to_dict(row)
+
+    def list_access_grants_for_grantee(self, grantee_user_id: str, limit: int = 500) -> list[dict[str, Any]]:
+        grantee_id = str(grantee_user_id or "").strip()
+        clean_limit = max(1, min(int(limit or 500), 1000))
+        with self._lock, self._connect() as conn:
+            rows = conn.execute(
+                """
+                SELECT *
+                FROM access_grants
+                WHERE grantee_user_id = ? AND status = 'active'
+                ORDER BY updated_at DESC, created_at DESC
+                LIMIT ?
+                """,
+                (grantee_id, clean_limit),
+            ).fetchall()
+        return [row_to_dict(row) or {} for row in rows]
+
+    def list_access_grants_for_owner(self, owner_user_id: str, limit: int = 500) -> list[dict[str, Any]]:
+        owner_id = str(owner_user_id or "").strip()
+        clean_limit = max(1, min(int(limit or 500), 1000))
+        with self._lock, self._connect() as conn:
+            rows = conn.execute(
+                """
+                SELECT *
+                FROM access_grants
+                WHERE owner_user_id = ?
+                ORDER BY updated_at DESC, created_at DESC
+                LIMIT ?
+                """,
+                (owner_id, clean_limit),
+            ).fetchall()
+        return [row_to_dict(row) or {} for row in rows]
+
+    def has_access_grant(
+        self,
+        owner_user_id: str,
+        grantee_user_id: str,
+        resource_scope: str,
+        permission: str = "read",
+    ) -> bool:
+        owner_id = str(owner_user_id or "").strip()
+        grantee_id = str(grantee_user_id or "").strip()
+        scope = str(resource_scope or "").strip()
+        permission_value = str(permission or "read").strip() or "read"
+        if not owner_id or not grantee_id or not scope:
+            return False
+        if owner_id == grantee_id:
+            return True
+        with self._lock, self._connect() as conn:
+            row = conn.execute(
+                """
+                SELECT 1
+                FROM access_grants
+                WHERE owner_user_id = ?
+                  AND grantee_user_id = ?
+                  AND permission = ?
+                  AND status = 'active'
+                  AND (resource_scope = ? OR resource_scope = '*')
+                  AND (expires_at IS NULL OR expires_at = '' OR expires_at > ?)
+                LIMIT 1
+                """,
+                (owner_id, grantee_id, permission_value, scope, utc_now_iso()),
+            ).fetchone()
+        return row is not None
+
+    def accessible_owner_ids(self, grantee_user_id: str, resource_scope: str, permission: str = "read") -> list[str]:
+        grantee_id = str(grantee_user_id or "").strip()
+        scope = str(resource_scope or "").strip()
+        permission_value = str(permission or "read").strip() or "read"
+        if not grantee_id:
+            return []
+        with self._lock, self._connect() as conn:
+            rows = conn.execute(
+                """
+                SELECT owner_user_id
+                FROM access_grants
+                WHERE grantee_user_id = ?
+                  AND permission = ?
+                  AND status = 'active'
+                  AND (resource_scope = ? OR resource_scope = '*')
+                  AND (expires_at IS NULL OR expires_at = '' OR expires_at > ?)
+                ORDER BY updated_at DESC, created_at DESC
+                """,
+                (grantee_id, permission_value, scope, utc_now_iso()),
+            ).fetchall()
+        owner_ids = [str(row["owner_user_id"]) for row in rows if str(row["owner_user_id"] or "").strip()]
+        if grantee_id not in owner_ids:
+            owner_ids.append(grantee_id)
+        return owner_ids
 
 
 def normalize_username(username: str) -> str:

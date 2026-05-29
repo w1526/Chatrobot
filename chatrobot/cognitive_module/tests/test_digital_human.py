@@ -166,7 +166,10 @@ class DigitalHumanIntegrationTest(unittest.TestCase):
             main.requests.post = old_post
             main.DIGITAL_HUMAN_CLIENT_ENABLED = old_enabled
         self.assertTrue(out["ok"])
-        self.assertEqual(out["video_url"], "/outputs/demo.mp4")
+        self.assertTrue(str(out["video_url"]).startswith("/api/resources/"))
+        self.assertTrue(str(out["resource_id"]))
+        self.assertTrue(str(out["task_id"]))
+        self.assertTrue(str(out["poll_url"]).startswith("/api/tasks/"))
         self.assertEqual(captured["json"]["audio_urls"], ["/audio/a.wav", "/audio/b.wav"])
         self.assertEqual(captured["json"]["emotion"], "positive")
 

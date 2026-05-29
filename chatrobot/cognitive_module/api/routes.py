@@ -9,7 +9,7 @@ from __future__ import annotations
 from typing import Any
 
 from fastapi import APIRouter, File, Form, HTTPException, Request, UploadFile
-from fastapi.responses import FileResponse, StreamingResponse
+from fastapi.responses import FileResponse, JSONResponse, StreamingResponse
 try:
     from cognitive_module.auth import AuthError
 except Exception:
@@ -36,6 +36,30 @@ def _current_user(request: Request | None) -> dict | None:
     return auth_service.user_from_token(_bearer_token(request))
 
 
+def _require_current_user(request: Request | None) -> dict:
+    user = _current_user(request)
+    if user:
+        return user
+    raise HTTPException(status_code=401, detail='authentication_required')
+
+
+def _authorize_owner_scope(owner_user_id: str, request: Request | None, scope: str, *, permission: str = 'read') -> str:
+    if SINGLE_USER_MODE:
+        return resolve_session_id(owner_user_id or PRIMARY_USER_ID or 'default')
+    owner_id = str(owner_user_id or '').strip()
+    current_user = _require_current_user(request)
+    viewer_id = str(current_user.get('id') or '').strip()
+    if not owner_id:
+        raise HTTPException(status_code=400, detail='owner_user_id_required')
+    if viewer_id == owner_id:
+        return owner_id
+    try:
+        auth_service.assert_resource_access(owner_id, viewer_id, scope, permission)
+    except AuthError as exc:
+        raise HTTPException(status_code=exc.status_code, detail=exc.code)
+    return owner_id
+
+
 def effective_user_id(raw_user_id: str = '', request: Request | None = None, *, require_auth: bool = False) -> str:
     """Resolve the business data owner for chat, memory, reminder, voice and avatar data."""
     if SINGLE_USER_MODE:
@@ -44,6 +68,12 @@ def effective_user_id(raw_user_id: str = '', request: Request | None = None, *, 
     if user:
         return str(user.get('id') or '')
     raise HTTPException(status_code=401, detail='authentication_required')
+
+
+def _effective_user_id_for_legacy_direct_call(raw_user_id: str = '', request: Request | None = None) -> str:
+    if request is None:
+        return resolve_session_id(raw_user_id or 'default')
+    return effective_user_id(raw_user_id, request)
 
 
 def effective_memory_user_id(raw_user_id: str = '', request: Request | None = None) -> str:
@@ -56,10 +86,18 @@ def effective_memory_user_id(raw_user_id: str = '', request: Request | None = No
     if SINGLE_USER_MODE:
         return resolve_session_id(raw_user_id or 'default')
     requested = str(raw_user_id or '').strip()
-    user = _current_user(request)
-    if user:
-        return requested or str(user.get('id') or '')
-    raise HTTPException(status_code=401, detail='authentication_required')
+    user = _require_current_user(request)
+    owner_id = requested or str(user.get('id') or '')
+    return _authorize_owner_scope(owner_id, request, 'memory')
+
+
+def effective_resource_user_id(raw_user_id: str = '', request: Request | None = None, *, scope: str = 'resource') -> str:
+    if SINGLE_USER_MODE:
+        return resolve_session_id(raw_user_id or 'default')
+    requested = str(raw_user_id or '').strip()
+    user = _require_current_user(request)
+    owner_id = requested or str(user.get('id') or '')
+    return _authorize_owner_scope(owner_id, request, scope)
 
 
 def _auth_response(result: dict) -> dict:
@@ -107,6 +145,38 @@ def auth_me(request: Request) -> dict:
     return {'ok': bool(user), 'user': user or None}
 
 
+@router.get('/api/access/grants')
+def list_access_grants(request: Request, direction: str = 'owner', limit: int = 200) -> dict:
+    current_user = _require_current_user(request)
+    current_user_id = str(current_user.get('id') or '')
+    if str(direction or '').strip().lower() == 'grantee':
+        items = auth_service.list_grants_for_grantee(current_user_id, limit=limit)
+    else:
+        items = auth_service.list_grants_for_owner(current_user_id, limit=limit)
+    return {'ok': True, 'direction': direction, 'items': items}
+
+
+@router.post('/api/access/grants')
+def create_access_grant(request: Request, payload: dict) -> dict:
+    current_user = _require_current_user(request)
+    current_user_id = str(current_user.get('id') or '')
+    owner_user_id = str((payload or {}).get('owner_user_id') or current_user_id).strip() or current_user_id
+    if owner_user_id != current_user_id:
+        raise HTTPException(status_code=403, detail='grant_owner_mismatch')
+    try:
+        item = auth_service.grant_access(
+            owner_user_id=owner_user_id,
+            grantee_user_id=str((payload or {}).get('grantee_user_id') or ''),
+            resource_scope=str((payload or {}).get('resource_scope') or ''),
+            permission=str((payload or {}).get('permission') or 'read'),
+            note=str((payload or {}).get('note') or ''),
+            expires_at=str((payload or {}).get('expires_at') or ''),
+        )
+    except AuthError as exc:
+        raise HTTPException(status_code=exc.status_code, detail=exc.code)
+    return {'ok': True, 'grant': item}
+
+
 @router.get('/api/memory/users')
 def api_memory_users(request: Request, limit: int = 500) -> dict:
     current_user = _current_user(request)
@@ -125,11 +195,12 @@ def api_memory_users(request: Request, limit: int = 500) -> dict:
         }
     if getattr(auth_service, 'enabled', False) and not current_user:
         raise HTTPException(status_code=401, detail='authentication_required')
-    users = auth_service.list_users(limit=limit) if 'auth_service' in globals() else []
+    current_user_id = str((current_user or {}).get('id') or '')
+    users = auth_service.list_accessible_users(current_user_id, 'memory', limit=limit) if current_user_id else []
     return {
         'ok': True,
         'single_user_mode': False,
-        'current_user_id': str((current_user or {}).get('id') or ''),
+        'current_user_id': current_user_id,
         'users': users,
     }
 
@@ -206,7 +277,7 @@ def frontend_contract() -> dict:
         ],
         'error_codes': ERROR_CODES,
         'privacy': {
-            'redacted_fields': ['api_key', 'token', 'phone', 'address', 'reference_audio_path', 'reference_image_path'],
+            'redacted_fields': ['api_key', 'token', 'phone', 'address', 'reference_audio_path', 'reference_image_path', 'output_path'],
             'frontend_receives_secrets': False,
             'audio_and_face_files_are_runtime_artifacts': True,
         },
@@ -246,7 +317,7 @@ def api_memory_list(request: Request, user_id: str = '', limit: int = 50) -> dic
 @router.get('/api/reminders/list')
 def api_reminders_list(request: Request, session_id: str = '', user_id: str = '') -> dict:
     if str(user_id or '').strip():
-        requested_user_id = effective_memory_user_id(requested_or_primary_user_id(user_id), request)
+        requested_user_id = effective_resource_user_id(requested_or_primary_user_id(user_id), request, scope='reminder')
     else:
         requested_user_id = effective_user_id(requested_or_primary_user_id(session_id), request)
     if not requested_user_id:
@@ -257,7 +328,10 @@ def api_reminders_list(request: Request, session_id: str = '', user_id: str = ''
 
 @router.get('/api/reminders/poll')
 def api_reminders_poll(request: Request, session_id: str = '', user_id: str = '') -> dict:
-    requested_user_id = effective_user_id(requested_or_primary_user_id(user_id or session_id), request)
+    if str(user_id or '').strip():
+        requested_user_id = effective_resource_user_id(requested_or_primary_user_id(user_id), request, scope='reminder')
+    else:
+        requested_user_id = effective_user_id(requested_or_primary_user_id(session_id), request)
     if not requested_user_id:
         return {'ok': False, 'should_speak': False, 'error': 'session_id or user_id is required'}
     resolved_user_id = requested_user_id
@@ -627,35 +701,61 @@ def api_notifications_test(request: Request, payload: dict) -> dict:
     message = redact_text(payload.get('message') or '上线前通知链路测试', max_chars=200)
     target = str(payload.get('target') or os.getenv('NOTIFICATION_DEFAULT_TARGET', 'family_and_care_center'))
     channel = str(payload.get('channel') or os.getenv('NOTIFICATION_DEFAULT_CHANNEL', 'send_message'))
+    session_owner_id = effective_user_id(payload.get('session_id', 'ops'), request)
     result = send_message(
         channel=channel,
         target=target,
         message=message,
         metadata=redact_payload({
             'source': 'api_notifications_test',
-            'session_id': effective_user_id(payload.get('session_id', 'ops'), request),
+            'session_id': session_owner_id,
             'risk_level': payload.get('risk_level', 'test'),
             'contact': payload.get('contact', ''),
         }),
     ).to_dict()
+    resource = register_inline_resource(
+        owner_user_id=session_owner_id,
+        session_id=session_owner_id,
+        resource_type='high_risk_notification_record',
+        payload=result,
+        metadata={'source': 'api_notifications_test', 'channel': channel, 'target': target},
+    )
+    task = create_task_record(
+        user_id=session_owner_id,
+        session_id=session_owner_id,
+        task_type='notification',
+        status='success' if bool(result.get('ok')) else 'failed',
+        error_message=str(result.get('error') or ''),
+        output_resource_id=str(resource.get('resource_id') or ''),
+        metadata={'notification_result': result},
+    )
     return {
         'ok': bool(result.get('ok')),
         'frontend_state': 'idle' if result.get('ok') else 'alerting',
-        'result': result,
+        'task_id': str(task.get('task_id') or ''),
+        'result': {
+            **result,
+            'task_id': str(task.get('task_id') or ''),
+            'output_resource_id': str(resource.get('resource_id') or ''),
+            'output_url': resource_access_url(str(resource.get('resource_id') or '')),
+        },
     }
 
 
 @router.post('/api/tts/voice/upload')
 async def upload_tts_voice_reference(
-    request: Request,
+    request: Request = None,
     file: UploadFile = File(...),
     session_id: str = Form('default'),
     ref_text: str = Form(''),
 ) -> dict:
     """保存当前会话的 TTS 音色克隆参考音频。"""
+    if hasattr(request, 'read') and not hasattr(file, 'read'):
+        file = request
+        request = None
     try:
         audio_bytes = await file.read()
-        resolved_session_id = effective_user_id(session_id, request)
+        resolved_session_id = _effective_user_id_for_legacy_direct_call(session_id, request)
         profile = save_voice_profile(
             resolved_session_id,
             audio_bytes,
@@ -663,6 +763,16 @@ async def upload_tts_voice_reference(
             file.content_type or '',
             ref_text=ref_text,
         )
+        if profile.get('reference_audio_path'):
+            register_local_resource(
+                resolved_session_id,
+                resolved_session_id,
+                'voice_reference_audio',
+                str(profile.get('reference_audio_path') or ''),
+                content_type=str(profile.get('content_type') or ''),
+                metadata={'voice_id': str(profile.get('voice_id') or ''), 'filename': str(profile.get('filename') or '')},
+                resource_id=str(profile.get('voice_id') or ''),
+            )
         logger.info(
             'voice clone upload ok session=%s voice_id=%s file=%s bytes=%s duration=%s',
             profile.get('session_id'),
@@ -671,26 +781,45 @@ async def upload_tts_voice_reference(
             profile.get('size_bytes'),
             profile.get('duration_sec'),
         )
-        return {'ok': True, **profile}
+        return {'ok': True, **_sanitize_voice_profile_for_api(profile), 'voice_clone_enabled': True}
     except ValueError as exc:
-        logger.warning('voice clone upload rejected session=%s file=%s err=%s', session_id, file.filename, exc)
+        logger.warning('voice clone upload rejected session=%s file=%s err=%s', session_id, getattr(file, 'filename', ''), exc)
         raise HTTPException(status_code=400, detail=str(exc))
     except Exception as exc:
-        logger.exception('voice clone upload failed session=%s file=%s: %s', session_id, file.filename, exc)
+        logger.exception('voice clone upload failed session=%s file=%s: %s', session_id, getattr(file, 'filename', ''), exc)
         raise HTTPException(status_code=500, detail=str(exc))
 
 
 @router.post('/api/tts/voice/reset')
-def reset_tts_voice(request: Request, payload: dict | None = None) -> dict:
+def reset_tts_voice(request: Request = None, payload: dict | None = None) -> dict:
     """当前会话切回默认音色，不删除历史参考音频。"""
+    if isinstance(request, dict) and payload is None:
+        payload = request
+        request = None
     payload = payload or {}
-    return reset_voice_profile(effective_user_id(str(payload.get('session_id') or 'default'), request))
+    result = reset_voice_profile(_effective_user_id_for_legacy_direct_call(str(payload.get('session_id') or 'default'), request))
+    return {
+        'ok': bool(result.get('ok', True)),
+        'session_id': str(result.get('session_id') or ''),
+        'voice_clone_enabled': False,
+        'previous_voice_id': str(result.get('previous_voice_id') or ''),
+    }
 
 
 @router.get('/api/tts/voice/status')
-def tts_voice_status(request: Request, session_id: str = 'default') -> dict:
+def tts_voice_status(request: Request = None, session_id: str = 'default') -> dict:
     """查询当前会话是否启用了音色克隆。"""
-    return get_voice_status(effective_user_id(session_id, request))
+    status = get_voice_status(_effective_user_id_for_legacy_direct_call(session_id, request))
+    profile = _sanitize_voice_profile_for_api((status or {}).get('profile'))
+    return {
+        'ok': bool((status or {}).get('ok', True)),
+        'session_id': str((status or {}).get('session_id') or ''),
+        'voice_clone_enabled': bool((status or {}).get('voice_clone_enabled')),
+        'voice_id': str((status or {}).get('voice_id') or ''),
+        'resource_id': str((status or {}).get('voice_id') or ''),
+        'profile': profile,
+        'clone_available': bool((status or {}).get('clone_available')),
+    }
 
 
 @router.post('/api/digital-human/face/upload')
@@ -709,6 +838,16 @@ async def upload_digital_human_face(
             file.filename or 'face.jpg',
             file.content_type or '',
         )
+        if profile.get('reference_image_path'):
+            register_local_resource(
+                resolved_session_id,
+                resolved_session_id,
+                'digital_human_face_image',
+                str(profile.get('reference_image_path') or ''),
+                content_type=str(profile.get('content_type') or ''),
+                metadata={'face_id': str(profile.get('face_id') or ''), 'filename': str(profile.get('filename') or '')},
+                resource_id=str(profile.get('face_id') or ''),
+            )
         logger.info(
             'digital human face upload ok session=%s face_id=%s file=%s bytes=%s',
             profile.get('session_id'),
@@ -716,7 +855,7 @@ async def upload_digital_human_face(
             profile.get('filename'),
             profile.get('size_bytes'),
         )
-        return {'ok': True, **profile}
+        return {'ok': True, **_sanitize_face_profile_for_api(profile), 'custom_face_enabled': True}
     except ValueError as exc:
         logger.warning('digital human face upload rejected session=%s file=%s err=%s', session_id, file.filename, exc)
         raise HTTPException(status_code=400, detail=str(exc))
@@ -729,24 +868,166 @@ async def upload_digital_human_face(
 def reset_digital_human_face(request: Request, payload: dict | None = None) -> dict:
     """当前会话切回默认 FlashHead 参考图，不删除历史照片。"""
     payload = payload or {}
-    return reset_digital_human_face_profile(effective_user_id(str(payload.get('session_id') or 'default'), request))
+    result = reset_digital_human_face_profile(effective_user_id(str(payload.get('session_id') or 'default'), request))
+    return {
+        'ok': bool(result.get('ok', True)),
+        'session_id': str(result.get('session_id') or ''),
+        'custom_face_enabled': False,
+        'previous_face_id': str(result.get('previous_face_id') or ''),
+    }
 
 
 @router.get('/api/digital-human/face/status')
 def digital_human_face_status(request: Request, session_id: str = 'default') -> dict:
     """查询当前会话是否启用了真人参考照片。"""
-    return get_digital_human_face_status(effective_user_id(session_id, request))
+    status = get_digital_human_face_status(effective_user_id(session_id, request))
+    profile = _sanitize_face_profile_for_api((status or {}).get('profile'))
+    return {
+        'ok': bool((status or {}).get('ok', True)),
+        'session_id': str((status or {}).get('session_id') or ''),
+        'custom_face_enabled': bool((status or {}).get('custom_face_enabled')),
+        'face_id': str((status or {}).get('face_id') or ''),
+        'resource_id': str((status or {}).get('face_id') or ''),
+        'profile': profile,
+    }
 
 
 @router.get('/api/digital-human/face/file/{face_id}')
-def digital_human_face_file(face_id: str) -> FileResponse:
+def digital_human_face_file(request: Request, face_id: str) -> FileResponse:
     """返回当前保存的真人参考照片预览。"""
     with DIGITAL_HUMAN_FACE_LOCK:
         profile = dict(DIGITAL_HUMAN_FACE_PROFILES.get(face_id, {}))
+    owner_user_id = str(profile.get('session_id') or '')
+    _authorize_owner_scope(owner_user_id, request, 'face')
     path = Path(str(profile.get('reference_image_path') or ''))
     if not profile or not path.exists():
         raise HTTPException(status_code=404, detail='face_image_not_found')
     return FileResponse(path, media_type=str(profile.get('content_type') or 'image/jpeg'))
+
+
+def _task_scope(task_type: str) -> str:
+    value = str(task_type or '').strip().lower()
+    if value == 'digital_human':
+        return 'digital_human_output'
+    if value == 'tts':
+        return 'voice'
+    if value == 'notification':
+        return 'high_risk_notification'
+    return 'task'
+
+
+def _normalize_upstream_url(url: str) -> str:
+    clean = str(url or '').strip()
+    if not clean:
+        return ''
+    if clean.startswith('http://') or clean.startswith('https://'):
+        return clean
+    if clean.startswith('/'):
+        return f'{VISION_SERVICE_URL}{clean}'
+    return f'{VISION_SERVICE_URL}/{clean}'
+
+
+def _refresh_task_from_remote(task: dict) -> dict:
+    task = dict(task or {})
+    remote_poll_url = str(task.get('remote_poll_url') or '')
+    if not remote_poll_url:
+        return task
+    try:
+        resp = requests.get(_normalize_upstream_url(remote_poll_url), timeout=30)
+        data = resp.json() if resp.headers.get('content-type', '').startswith('application/json') else {}
+    except Exception as exc:
+        updated = update_task_record(str(task.get('task_id') or ''), status='failed', error_message=str(exc))
+        return dict(updated or task)
+    video_url = str(data.get('video_url') or '')
+    output_resource_id = str(task.get('output_resource_id') or '')
+    if video_url and not output_resource_id:
+        resource = register_remote_resource(
+            owner_user_id=str(task.get('user_id') or ''),
+            session_id=str(task.get('session_id') or task.get('user_id') or ''),
+            resource_type='digital_human_video',
+            upstream_url=_normalize_upstream_url(video_url),
+            content_type='video/mp4',
+            metadata={'remote_task_id': str(data.get('task_id') or task.get('remote_task_id') or ''), 'source': 'vision_service'},
+        )
+        output_resource_id = str(resource.get('resource_id') or '')
+    updated = update_task_record(
+        str(task.get('task_id') or ''),
+        status='success' if str(data.get('status') or '') == 'success' and output_resource_id else str(data.get('status') or task.get('status') or ''),
+        error_message='' if str(data.get('status') or '') == 'success' else str(data.get('message') or task.get('error_message') or ''),
+        output_resource_id=output_resource_id,
+        metadata={'remote_result': data},
+    )
+    return dict(updated or task)
+
+
+@router.get('/api/tasks/{task_id}')
+def api_task_status(request: Request, task_id: str) -> dict:
+    task = get_task_record(task_id)
+    if not task:
+        raise HTTPException(status_code=404, detail='task_not_found')
+    _authorize_owner_scope(str(task.get('user_id') or ''), request, _task_scope(str(task.get('task_type') or 'task')))
+    status_value = str(task.get('status') or '')
+    if status_value in {'queued', 'running', 'streaming'} and str(task.get('remote_poll_url') or ''):
+        task = _refresh_task_from_remote(task)
+    payload = _sanitize_task_record_for_api(task)
+    payload['poll_url'] = task_status_url(task_id)
+    payload['resource_id'] = str((task or {}).get('output_resource_id') or '')
+    payload['video_url'] = payload.get('output_url') or ''
+    return {'ok': payload.get('status') == 'success', **payload}
+
+
+@router.get('/api/resources/{resource_id}')
+def api_resource_access(request: Request, resource_id: str):
+    resource = get_resource_record(resource_id)
+    if not resource:
+        with DIGITAL_HUMAN_FACE_LOCK:
+            face_profile = dict(DIGITAL_HUMAN_FACE_PROFILES.get(resource_id, {}))
+        if face_profile:
+            owner_user_id = str(face_profile.get('session_id') or '')
+            _authorize_owner_scope(owner_user_id, request, 'face')
+            path = Path(str(face_profile.get('reference_image_path') or ''))
+            if not path.exists():
+                raise HTTPException(status_code=404, detail='resource_not_found')
+            return FileResponse(path, media_type=str(face_profile.get('content_type') or 'image/jpeg'))
+        with VOICE_PROFILE_LOCK:
+            voice_profile = dict(VOICE_PROFILES.get(resource_id, {}))
+        if voice_profile:
+            owner_user_id = str(voice_profile.get('session_id') or '')
+            _authorize_owner_scope(owner_user_id, request, 'voice')
+            path = Path(str(voice_profile.get('reference_audio_path') or ''))
+            if not path.exists():
+                raise HTTPException(status_code=404, detail='resource_not_found')
+            return FileResponse(path, media_type=str(voice_profile.get('content_type') or 'application/octet-stream'))
+        raise HTTPException(status_code=404, detail='resource_not_found')
+    resource_type = str(resource.get('resource_type') or '')
+    scope = {
+        'voice_reference_audio': 'voice',
+        'tts_audio_output': 'voice',
+        'digital_human_face_image': 'face',
+        'digital_human_video': 'digital_human_output',
+        'high_risk_notification_record': 'high_risk_notification',
+    }.get(resource_type, 'resource')
+    _authorize_owner_scope(str(resource.get('owner_user_id') or ''), request, scope)
+    storage_kind = str(resource.get('storage_kind') or '')
+    if storage_kind == 'local_file':
+        path = Path(str(resource.get('storage_value') or ''))
+        if not path.exists():
+            raise HTTPException(status_code=404, detail='resource_not_found')
+        return FileResponse(path, media_type=str(resource.get('content_type') or 'application/octet-stream'))
+    if storage_kind == 'inline_json':
+        return JSONResponse(resource.get('payload') or {}, media_type=str(resource.get('content_type') or 'application/json'))
+    if storage_kind == 'remote_url':
+        upstream = str(resource.get('storage_value') or '')
+        if not upstream:
+            raise HTTPException(status_code=404, detail='resource_not_found')
+        upstream_resp = requests.get(upstream, stream=True, timeout=120)
+        if upstream_resp.status_code >= 400:
+            raise HTTPException(status_code=502, detail='resource_proxy_failed')
+        return StreamingResponse(
+            upstream_resp.iter_content(chunk_size=8192),
+            media_type=str(resource.get('content_type') or upstream_resp.headers.get('content-type') or 'application/octet-stream'),
+        )
+    raise HTTPException(status_code=500, detail='unsupported_resource_storage')
 
 
 @router.post('/api/chat/text')

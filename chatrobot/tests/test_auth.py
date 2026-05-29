@@ -171,6 +171,13 @@ def test_memory_viewer_can_list_and_select_registered_users(monkeypatch, tmp_pat
     second = client.post("/api/auth/register", json={"username": "second", "password": "123456"}).json()
     token = first["access_token"]
 
+    grant = client.post(
+        "/api/access/grants",
+        json={"grantee_user_id": first["user"]["id"], "resource_scope": "memory"},
+        headers={"Authorization": f"Bearer {second['access_token']}"},
+    )
+    assert grant.status_code == 200
+
     users = client.get("/api/memory/users", headers={"Authorization": f"Bearer {token}"})
     assert users.status_code == 200
     user_ids = {item["id"] for item in users.json()["users"]}
@@ -190,6 +197,12 @@ def test_memory_viewer_can_select_registered_user_reminders(monkeypatch, tmp_pat
 
     first = client.post("/api/auth/register", json={"username": "first", "password": "123456"}).json()
     second = client.post("/api/auth/register", json={"username": "second", "password": "123456"}).json()
+    grant = client.post(
+        "/api/access/grants",
+        json={"grantee_user_id": first["user"]["id"], "resource_scope": "reminder"},
+        headers={"Authorization": f"Bearer {second['access_token']}"},
+    )
+    assert grant.status_code == 200
 
     import cognitive_module.api.routes as routes
 
