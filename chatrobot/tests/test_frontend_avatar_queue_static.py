@@ -1,0 +1,42 @@
+from pathlib import Path
+
+
+ROOT = Path(__file__).resolve().parents[1]
+AVATAR_QUEUE = ROOT / "frontend" / "src" / "hooks" / "useAvatarQueue.ts"
+FRONTEND_NGINX = ROOT / "frontend" / "nginx.conf"
+
+
+def test_avatar_queue_latches_browser_playback_permission_request():
+    source = AVATAR_QUEUE.read_text(encoding="utf-8")
+
+    assert "awaitingPlaybackPermissionRef" in source
+    assert "if (!videoRef.current || playingRef.current || awaitingPlaybackPermissionRef.current) return;" in source
+    assert "awaitingPlaybackPermissionRef.current = true;" in source
+    assert "awaitingPlaybackPermissionRef.current = false;" in source
+
+
+def test_avatar_video_sets_policy_friendly_muted_attributes_before_play():
+    source = AVATAR_QUEUE.read_text(encoding="utf-8")
+
+    assert "video.defaultMuted = true;" in source
+    assert "video.setAttribute('muted', '');" in source
+    assert "video.setAttribute('playsinline', '');" in source
+    assert "video.preload = 'auto';" in source
+
+
+def test_avatar_queue_does_not_report_all_play_failures_as_permission_waits():
+    source = AVATAR_QUEUE.read_text(encoding="utf-8")
+
+    assert "const playError = error instanceof Error ? error : new Error(String(error || 'video_play_failed'));" in source
+    assert "if (playError.name === 'NotAllowedError')" in source
+    assert "status: '播放失败'" in source
+    assert "视频片段播放失败" in source
+
+
+def test_frontend_nginx_proxies_digital_human_outputs_to_vision_service():
+    source = FRONTEND_NGINX.read_text(encoding="utf-8")
+
+    assert "location /outputs/" in source
+    assert "proxy_pass http://vision_service:8003/outputs/;" in source
+    assert "location /vision/" in source
+    assert "proxy_pass http://vision_service:8003/vision/;" in source

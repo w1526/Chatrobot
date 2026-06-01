@@ -29,7 +29,7 @@ export const AvatarPanel = forwardRef<HTMLVideoElement, Props>(function AvatarPa
             <span className="mouth" />
           </div>
         ) : null}
-        <video ref={ref} className="avatar-video" muted playsInline controls />
+        <video ref={ref} className="avatar-video" muted playsInline autoPlay controls />
       </div>
       <div className="avatar-metrics">
         <div><Activity size={15} /> {state.status}</div>

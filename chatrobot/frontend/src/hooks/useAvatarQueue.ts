@@ -22,6 +22,8 @@ export function useAvatarQueue(videoRef: RefObject<HTMLVideoElement | null>) {
   const queueRef = useRef<AvatarSegment[]>([]);
   const mapRef = useRef(new Map<number, AvatarSegment>());
   const playingRef = useRef(false);
+  const currentSegmentRef = useRef<AvatarSegment | null>(null);
+  const awaitingPlaybackPermissionRef = useRef(false);
   const expectedRef = useRef(0);
   const socketRef = useRef<WebSocket | null>(null);
 
@@ -29,6 +31,8 @@ export function useAvatarQueue(videoRef: RefObject<HTMLVideoElement | null>) {
     queueRef.current = [];
     mapRef.current = new Map();
     playingRef.current = false;
+    currentSegmentRef.current = null;
+    awaitingPlaybackPermissionRef.current = false;
     expectedRef.current = 0;
     if (socketRef.current) {
       socketRef.current.onopen = null;
@@ -39,6 +43,7 @@ export function useAvatarQueue(videoRef: RefObject<HTMLVideoElement | null>) {
     }
     if (!keepVideo && videoRef.current) {
       videoRef.current.pause();
+      videoRef.current.onplay = null;
       videoRef.current.onended = null;
       videoRef.current.onerror = null;
       videoRef.current.removeAttribute('src');
@@ -64,9 +69,9 @@ export function useAvatarQueue(videoRef: RefObject<HTMLVideoElement | null>) {
   }, []);
 
   const playNext = useCallback(async () => {
-    if (!videoRef.current || playingRef.current) return;
+    if (!videoRef.current || playingRef.current || awaitingPlaybackPermissionRef.current) return;
     flush();
-    const next = queueRef.current.shift();
+    const next = currentSegmentRef.current || queueRef.current.shift();
     if (!next) {
       setState((prev) => ({
         ...prev,
@@ -76,17 +81,38 @@ export function useAvatarQueue(videoRef: RefObject<HTMLVideoElement | null>) {
       }));
       return;
     }
+    currentSegmentRef.current = next;
     playingRef.current = true;
+    const video = videoRef.current;
     const url = publicUrl(next.video_url);
-    videoRef.current.src = url;
-    videoRef.current.muted = true;
-    videoRef.current.currentTime = 0;
-    videoRef.current.onended = () => {
+    video.autoplay = true;
+    video.muted = true;
+    video.defaultMuted = true;
+    video.playsInline = true;
+    video.setAttribute('muted', '');
+    video.setAttribute('playsinline', '');
+    video.preload = 'auto';
+    video.controls = true;
+    if (video.getAttribute('src') !== url) {
+      video.src = url;
+      video.currentTime = 0;
+      video.load();
+    }
+    video.onplay = () => {
+      awaitingPlaybackPermissionRef.current = false;
+      playingRef.current = true;
+      setState((prev) => ({ ...prev, playing: true, status: '播放中' }));
+    };
+    video.onended = () => {
+      currentSegmentRef.current = null;
       playingRef.current = false;
+      awaitingPlaybackPermissionRef.current = false;
       void playNext();
     };
-    videoRef.current.onerror = () => {
+    video.onerror = () => {
+      currentSegmentRef.current = null;
       playingRef.current = false;
+      awaitingPlaybackPermissionRef.current = false;
       void playNext();
     };
     setState((prev) => ({
@@ -100,8 +126,30 @@ export function useAvatarQueue(videoRef: RefObject<HTMLVideoElement | null>) {
       status: '播放中',
       detail: `${digitalHumanEngineLabel(next.mode)}正在播放第 ${next.segment_index + 1} 段`,
     }));
-    await videoRef.current.play().catch(() => {
-      setState((prev) => ({ ...prev, detail: `视频片段第 ${next.segment_index + 1} 段正在等待浏览器播放许可。` }));
+    await video.play().catch((error) => {
+      const playError = error instanceof Error ? error : new Error(String(error || 'video_play_failed'));
+      playingRef.current = false;
+      if (playError.name === 'NotAllowedError') {
+        awaitingPlaybackPermissionRef.current = true;
+        setState((prev) => ({
+          ...prev,
+          playing: false,
+          status: '等待播放',
+          queueSize: queueRef.current.length + mapRef.current.size,
+          detail: `视频片段第 ${next.segment_index + 1} 段已就绪，正在等待浏览器播放许可。`,
+        }));
+        return;
+      }
+      currentSegmentRef.current = null;
+      awaitingPlaybackPermissionRef.current = false;
+      setState((prev) => ({
+        ...prev,
+        playing: false,
+        status: '播放失败',
+        queueSize: queueRef.current.length + mapRef.current.size,
+        detail: `视频片段播放失败：${playError.name || 'Error'} ${playError.message || ''}`.trim(),
+      }));
+      void playNext();
     });
   }, [flush, videoRef]);
 
@@ -125,7 +173,7 @@ export function useAvatarQueue(videoRef: RefObject<HTMLVideoElement | null>) {
       detail: `${isFlashHeadMode(event.mode) ? 'FlashHead' : digitalHumanEngineLabel(event.mode)} 视频片段第 ${segmentIndex + 1} 段已就绪。`,
       queueSize: queueRef.current.length + mapRef.current.size,
     }));
-    if (!playingRef.current) void playNext();
+    if (!playingRef.current && !awaitingPlaybackPermissionRef.current) void playNext();
   }, [flush, playNext]);
 
   const startStream = useCallback((event: StreamEvent) => {
@@ -195,10 +243,14 @@ export function useAvatarQueue(videoRef: RefObject<HTMLVideoElement | null>) {
       }));
     }
     if (event.type === 'digital_human_segment_done') {
+      if (!playingRef.current && !awaitingPlaybackPermissionRef.current) void playNext();
+      const doneDetail = `数字人片段完成：成功 ${event.success_segments || 0}，失败 ${event.failed_segments || 0}`;
       setState((prev) => ({
         ...prev,
-        status: '片段完成',
-        detail: `数字人片段完成：成功 ${event.success_segments || 0}，失败 ${event.failed_segments || 0}`,
+        status: awaitingPlaybackPermissionRef.current ? '等待播放' : (playingRef.current || prev.playing ? '播放中' : '片段完成'),
+        detail: awaitingPlaybackPermissionRef.current
+          ? `${doneDetail}，当前视频片段已就绪，等待一次播放许可后继续播放后续片段。`
+          : (playingRef.current || prev.playing ? `${doneDetail}，继续播放剩余片段。` : doneDetail),
       }));
     }
     if (event.type === 'digital_human_done' || (event.digital_human && typeof event.digital_human === 'object')) {
@@ -211,7 +263,7 @@ export function useAvatarQueue(videoRef: RefObject<HTMLVideoElement | null>) {
         enqueueSegment({ ...payload, type: 'digital_human_segment', segment_index: Number(payload.segment_index || 0), video_url: videoUrl });
       }
     }
-  }, [enqueueSegment, resetQueue, startStream]);
+  }, [enqueueSegment, playNext, resetQueue, startStream]);
 
   const setFace = useCallback((url: string) => {
     const nextStatus = url ? '头像已启用' : '默认形象';

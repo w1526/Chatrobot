@@ -266,6 +266,49 @@ class TTSAudioEventStreamerTest(unittest.TestCase):
             main._iter_tts_segment_stream_events = old_stream
             main.TTS_REALTIME_STREAM_ENABLED = old_realtime
 
+    def test_quick_ack_bypasses_realtime_tts_by_default(self):
+        old_stream = main._iter_tts_segment_stream_events
+        old_tts = main._post_tts_segment_pcm
+        old_realtime = main.TTS_REALTIME_STREAM_ENABLED
+        old_quick_realtime = getattr(main, "TTS_QUICK_ACK_REALTIME_ENABLED", False)
+        pcm = b"\x04\x00" * 256
+        realtime_calls = []
+        pcm_calls = []
+
+        def fake_stream(text, emotion, voice_profile):
+            realtime_calls.append(text)
+            yield {"type": "tts_error", "error": "should_not_use_realtime_for_quick_ack"}
+
+        def fake_tts(text, emotion, voice_profile, persona_voice=None, cache_enabled=True):
+            pcm_calls.append((text, cache_enabled))
+            return {
+                "ok": True,
+                "sample_rate": 24000,
+                "channels": 1,
+                "format": "pcm_s16le",
+                "pcm_b64": base64.b64encode(pcm).decode("ascii"),
+                "audio_url": "/audio/quick-ack.wav",
+            }
+
+        try:
+            main._iter_tts_segment_stream_events = fake_stream
+            main._post_tts_segment_pcm = fake_tts
+            main.TTS_REALTIME_STREAM_ENABLED = True
+            main.TTS_QUICK_ACK_REALTIME_ENABLED = False
+            streamer = main.TTSAudioEventStreamer("unit-session", "neutral", None)
+            streamer.push_quick_ack("我在听。")
+            streamer.finish_text()
+            events = list(streamer.iter_until_done())
+            self.assertEqual(realtime_calls, [])
+            self.assertEqual(pcm_calls, [("我在听。", True)])
+            self.assertIn("audio_chunk", [event["type"] for event in events])
+            self.assertEqual(streamer.audio_urls, ["/audio/quick-ack.wav"])
+        finally:
+            main._iter_tts_segment_stream_events = old_stream
+            main._post_tts_segment_pcm = old_tts
+            main.TTS_REALTIME_STREAM_ENABLED = old_realtime
+            main.TTS_QUICK_ACK_REALTIME_ENABLED = old_quick_realtime
+
 
 if __name__ == "__main__":
     unittest.main()

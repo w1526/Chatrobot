@@ -355,6 +355,7 @@ TTS_SPEAK_SUMMARY_ONLY = os.getenv('TTS_SPEAK_SUMMARY_ONLY', '0').strip().lower(
 TTS_SPEAK_MAX_CHARS = max(80, min(1200, int(os.getenv('TTS_SPEAK_MAX_CHARS', '1000'))))
 ENABLE_TTS_QUICK_ACK = TTS_ENABLED and os.getenv('ENABLE_TTS_QUICK_ACK', '1').strip().lower() in ('1', 'true', 'yes', 'on', '开')
 TTS_QUICK_ACK_USE_CACHE = os.getenv('TTS_QUICK_ACK_USE_CACHE', '1').strip().lower() in ('1', 'true', 'yes', 'on')
+TTS_QUICK_ACK_REALTIME_ENABLED = os.getenv('TTS_QUICK_ACK_REALTIME_ENABLED', '0').strip().lower() in ('1', 'true', 'yes', 'on')
 TTS_QUICK_ACK_MAX_CHARS = max(4, min(20, int(os.getenv('TTS_QUICK_ACK_MAX_CHARS', '20'))))
 TTS_QUICK_ACK_EMOTION = (os.getenv('TTS_QUICK_ACK_EMOTION', 'neutral').strip() or 'neutral')
 TTS_PARALLEL_SEGMENTS = max(1, min(8, int(os.getenv('TTS_PARALLEL_SEGMENTS', '3'))))
@@ -5526,6 +5527,7 @@ class TTSAudioEventStreamer:
             'quick_ack_text': '',
             'quick_ack_emotion': TTS_QUICK_ACK_EMOTION,
             'quick_ack_cache_hit': False,
+            'quick_ack_realtime_enabled': TTS_QUICK_ACK_REALTIME_ENABLED,
             'quick_ack_first_audio_ms': None,
             'quick_ack_done_ms': None,
             'voice_profile_cache_enabled': ENABLE_VOICE_PROFILE_CACHE,
@@ -5698,7 +5700,7 @@ class TTSAudioEventStreamer:
                     'segment_id': segment_id,
                     'text': text,
                     'elapsed_from_tts_start_ms': self._elapsed_ms(),
-                    'realtime_stream': True,
+                    'realtime_stream': not (meta.get('quick_ack') and not TTS_QUICK_ACK_REALTIME_ENABLED),
                 })
                 cache_key = _tts_cache_key(text, emotion, self.voice_profile, self.persona_voice)
                 cached = _get_tts_cache(cache_key) if (ENABLE_TTS_CACHE and (TTS_QUICK_ACK_USE_CACHE if meta.get('quick_ack') else True)) else None
@@ -5707,6 +5709,11 @@ class TTSAudioEventStreamer:
                     cached['_elapsed_ms'] = round((time.perf_counter() - t0) * 1000, 2)
                     cached['cache_key_debug'] = _safe_tts_cache_debug(cache_key)
                     self._emit_synthesized_segment(segment_id, text, cached)
+                    continue
+                if meta.get('quick_ack') and not TTS_QUICK_ACK_REALTIME_ENABLED:
+                    payload = self._synthesize_segment_payload(segment_id, text)
+                    payload['cache_key_debug'] = _safe_tts_cache_debug(cache_key)
+                    self._emit_synthesized_segment(segment_id, text, payload)
                     continue
                 saw_audio = False
                 saw_error = ''

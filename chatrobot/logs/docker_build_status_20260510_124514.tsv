@@ -1,6 +1,0 @@
-service	exit_code
-cognitive_service	0
-llm_service	0
-speech_service	0
-vision_service	0
-frontend	0

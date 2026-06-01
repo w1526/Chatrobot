@@ -3,9 +3,9 @@
     "上海": {
       "city": "上海",
       "provider": "open-meteo",
-      "updated_at": "2026-06-01T09:44:40.206921+00:00",
-      "expires_at": "2026-06-01T10:14:40.206921+00:00",
-      "elapsed_ms": 1258.13,
+      "updated_at": "2026-06-01T10:26:51.783234+00:00",
+      "expires_at": "2026-06-01T10:56:51.783234+00:00",
+      "elapsed_ms": 1233.48,
       "coords": {
         "latitude": 31.2304,
         "longitude": 121.4737,
@@ -14,7 +14,7 @@
       "raw": {
         "latitude": 31.247803,
         "longitude": 121.5,
-        "generationtime_ms": 0.25331974029541016,
+        "generationtime_ms": 0.3387928009033203,
         "utc_offset_seconds": 28800,
         "timezone": "Asia/Shanghai",
         "timezone_abbreviation": "GMT+8",
@@ -1169,5 +1169,5 @@
       }
     }
   },
-  "updated_at": "2026-06-01T09:44:40.206921+00:00"
+  "updated_at": "2026-06-01T10:26:51.783234+00:00"
 }
