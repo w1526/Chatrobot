@@ -1,5 +1,5 @@
 import type { ReminderItem, StatusCardState } from '../types';
-import { asDisplay } from '../services/format';
+import { asDisplay, reminderPriorityLabel } from '../services/format';
 
 interface Props {
   statuses: Record<string, StatusCardState>;
@@ -35,7 +35,7 @@ export function InsightPanels({ statuses, memoryHealth, reminders }: Props) {
                   <strong>{item.content || '未命名提醒'}</strong>
                   <span>{reminderTime(item.remind_at)}</span>
                 </div>
-                <em className={`reminder-priority ${item.priority || 'normal'}`}>{item.priority || 'normal'}</em>
+                <em className={`reminder-priority ${item.priority || 'normal'}`}>{reminderPriorityLabel(item.priority || 'normal')}</em>
               </div>
             ))}
           </div>
@@ -54,7 +54,7 @@ export function InsightPanels({ statuses, memoryHealth, reminders }: Props) {
         <pre>{asDisplay(statuses.memory?.detail)}</pre>
       </div>
       <div className="mini-panel">
-        <h3>Memory Health</h3>
+        <h3>记忆库健康状态</h3>
         <pre>{asDisplay(memoryHealth)}</pre>
       </div>
     </section>

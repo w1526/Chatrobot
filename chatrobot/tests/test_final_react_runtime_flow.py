@@ -97,6 +97,17 @@ def test_current_snooker_question_uses_tavily_not_memory(monkeypatch):
     assert "可靠的最新信息" in result["response"] or "暂时没拿到" in result["response"]
 
 
+def test_upcoming_cs2_major_start_time_uses_tavily(monkeypatch):
+    monkeypatch.setattr(main, "TAVILY_API_KEY", "")
+    result = main.chat_graph.run("rt-cs2-major", "马上就要开始的CS2科隆major是什么时候开赛")
+    steps = _steps(result)
+    assert result["memory_used"] is False
+    assert result["tool_used"] is True
+    assert result["tool_type"] == "tavily_search"
+    assert "tool_router" in steps
+    assert "tavily_search" in steps
+
+
 def test_multi_hop_research_handles_four_step_chain(monkeypatch):
     calls = []
 

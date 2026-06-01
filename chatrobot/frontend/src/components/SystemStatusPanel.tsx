@@ -11,7 +11,7 @@ export function SystemStatusPanel({ statuses }: Props) {
       <div className="section-head">
         <div>
           <h2>系统状态</h2>
-          <p>ASR · LLM · Memory · TTS · Avatar · MCP</p>
+          <p>语音识别 · 大模型 · 记忆 · 语音合成 · 数字人 · 联网搜索</p>
         </div>
       </div>
       <div className="status-grid">

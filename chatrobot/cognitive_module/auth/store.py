@@ -1,6 +1,7 @@
 """SQLite-backed account and session storage."""
 from __future__ import annotations
 
+import json
 import sqlite3
 import threading
 from datetime import datetime, timezone
@@ -72,9 +73,154 @@ class AuthStore:
                     FOREIGN KEY(owner_user_id) REFERENCES users(id) ON DELETE CASCADE,
                     FOREIGN KEY(grantee_user_id) REFERENCES users(id) ON DELETE CASCADE
                 );
+
+                CREATE TABLE IF NOT EXISTS personas (
+                    id TEXT PRIMARY KEY,
+                    user_id TEXT NOT NULL,
+                    name TEXT NOT NULL,
+                    relation_type TEXT NOT NULL,
+                    display_name TEXT NOT NULL,
+                    self_call TEXT NOT NULL,
+                    user_call TEXT NOT NULL,
+                    prompt_style TEXT NOT NULL DEFAULT '',
+                    voice_id TEXT NOT NULL DEFAULT '',
+                    voice_name TEXT NOT NULL DEFAULT '',
+                    voice_provider TEXT NOT NULL DEFAULT 'default',
+                    voice_config TEXT NOT NULL DEFAULT '{}',
+                    avatar_id TEXT NOT NULL DEFAULT '',
+                    avatar_name TEXT NOT NULL DEFAULT '',
+                    avatar_provider TEXT NOT NULL DEFAULT 'default',
+                    avatar_config TEXT NOT NULL DEFAULT '{}',
+                    avatar_preview_url TEXT NOT NULL DEFAULT '',
+                    is_default INTEGER NOT NULL DEFAULT 0,
+                    is_active INTEGER NOT NULL DEFAULT 1,
+                    created_at TEXT NOT NULL,
+                    updated_at TEXT NOT NULL,
+                    FOREIGN KEY(user_id) REFERENCES users(id) ON DELETE CASCADE
+                );
+
+                CREATE INDEX IF NOT EXISTS idx_personas_user_id ON personas(user_id);
+                CREATE INDEX IF NOT EXISTS idx_personas_user_default ON personas(user_id, is_default, is_active);
+
+                CREATE TABLE IF NOT EXISTS voice_assets (
+                    id TEXT PRIMARY KEY,
+                    user_id TEXT NOT NULL,
+                    persona_id TEXT NOT NULL,
+                    voice_name TEXT NOT NULL DEFAULT '',
+                    voice_provider TEXT NOT NULL DEFAULT 'default',
+                    source_audio_path TEXT NOT NULL,
+                    source_filename TEXT NOT NULL DEFAULT '',
+                    source_content_type TEXT NOT NULL DEFAULT '',
+                    size_bytes INTEGER NOT NULL DEFAULT 0,
+                    generated_voice_path TEXT NOT NULL DEFAULT '',
+                    voice_config TEXT NOT NULL DEFAULT '{}',
+                    status TEXT NOT NULL DEFAULT 'pending',
+                    error_message TEXT NOT NULL DEFAULT '',
+                    consent_confirmed INTEGER NOT NULL DEFAULT 0,
+                    created_at TEXT NOT NULL,
+                    updated_at TEXT NOT NULL,
+                    FOREIGN KEY(user_id) REFERENCES users(id) ON DELETE CASCADE,
+                    FOREIGN KEY(persona_id) REFERENCES personas(id) ON DELETE CASCADE
+                );
+
+                CREATE INDEX IF NOT EXISTS idx_voice_assets_owner ON voice_assets(user_id, persona_id, status, updated_at);
+
+                CREATE TABLE IF NOT EXISTS avatar_assets (
+                    id TEXT PRIMARY KEY,
+                    user_id TEXT NOT NULL,
+                    persona_id TEXT NOT NULL,
+                    avatar_name TEXT NOT NULL DEFAULT '',
+                    avatar_provider TEXT NOT NULL DEFAULT 'default',
+                    source_image_path TEXT NOT NULL,
+                    source_filename TEXT NOT NULL DEFAULT '',
+                    source_content_type TEXT NOT NULL DEFAULT '',
+                    size_bytes INTEGER NOT NULL DEFAULT 0,
+                    generated_avatar_path TEXT NOT NULL DEFAULT '',
+                    avatar_config TEXT NOT NULL DEFAULT '{}',
+                    avatar_preview_url TEXT NOT NULL DEFAULT '',
+                    status TEXT NOT NULL DEFAULT 'pending',
+                    error_message TEXT NOT NULL DEFAULT '',
+                    consent_confirmed INTEGER NOT NULL DEFAULT 0,
+                    created_at TEXT NOT NULL,
+                    updated_at TEXT NOT NULL,
+                    FOREIGN KEY(user_id) REFERENCES users(id) ON DELETE CASCADE,
+                    FOREIGN KEY(persona_id) REFERENCES personas(id) ON DELETE CASCADE
+                );
+
+                CREATE INDEX IF NOT EXISTS idx_avatar_assets_owner ON avatar_assets(user_id, persona_id, status, updated_at);
                 """
             )
+            self._ensure_persona_schema_locked(conn)
             conn.commit()
+
+    def _ensure_persona_schema_locked(self, conn: sqlite3.Connection) -> None:
+        rows = conn.execute("PRAGMA table_info(personas)").fetchall()
+        column_names = {str(row["name"]) for row in rows}
+        required_columns = {
+            "voice_id": "ALTER TABLE personas ADD COLUMN voice_id TEXT NOT NULL DEFAULT ''",
+            "voice_name": "ALTER TABLE personas ADD COLUMN voice_name TEXT NOT NULL DEFAULT ''",
+            "voice_provider": "ALTER TABLE personas ADD COLUMN voice_provider TEXT NOT NULL DEFAULT 'default'",
+            "voice_config": "ALTER TABLE personas ADD COLUMN voice_config TEXT NOT NULL DEFAULT '{}'",
+            "avatar_id": "ALTER TABLE personas ADD COLUMN avatar_id TEXT NOT NULL DEFAULT ''",
+            "avatar_name": "ALTER TABLE personas ADD COLUMN avatar_name TEXT NOT NULL DEFAULT ''",
+            "avatar_provider": "ALTER TABLE personas ADD COLUMN avatar_provider TEXT NOT NULL DEFAULT 'default'",
+            "avatar_config": "ALTER TABLE personas ADD COLUMN avatar_config TEXT NOT NULL DEFAULT '{}'",
+            "avatar_preview_url": "ALTER TABLE personas ADD COLUMN avatar_preview_url TEXT NOT NULL DEFAULT ''",
+        }
+        for name, ddl in required_columns.items():
+            if name not in column_names:
+                conn.execute(ddl)
+        conn.execute(
+            """
+            CREATE TABLE IF NOT EXISTS voice_assets (
+                id TEXT PRIMARY KEY,
+                user_id TEXT NOT NULL,
+                persona_id TEXT NOT NULL,
+                voice_name TEXT NOT NULL DEFAULT '',
+                voice_provider TEXT NOT NULL DEFAULT 'default',
+                source_audio_path TEXT NOT NULL,
+                source_filename TEXT NOT NULL DEFAULT '',
+                source_content_type TEXT NOT NULL DEFAULT '',
+                size_bytes INTEGER NOT NULL DEFAULT 0,
+                generated_voice_path TEXT NOT NULL DEFAULT '',
+                voice_config TEXT NOT NULL DEFAULT '{}',
+                status TEXT NOT NULL DEFAULT 'pending',
+                error_message TEXT NOT NULL DEFAULT '',
+                consent_confirmed INTEGER NOT NULL DEFAULT 0,
+                created_at TEXT NOT NULL,
+                updated_at TEXT NOT NULL,
+                FOREIGN KEY(user_id) REFERENCES users(id) ON DELETE CASCADE,
+                FOREIGN KEY(persona_id) REFERENCES personas(id) ON DELETE CASCADE
+            )
+            """
+        )
+        conn.execute(
+            """
+            CREATE TABLE IF NOT EXISTS avatar_assets (
+                id TEXT PRIMARY KEY,
+                user_id TEXT NOT NULL,
+                persona_id TEXT NOT NULL,
+                avatar_name TEXT NOT NULL DEFAULT '',
+                avatar_provider TEXT NOT NULL DEFAULT 'default',
+                source_image_path TEXT NOT NULL,
+                source_filename TEXT NOT NULL DEFAULT '',
+                source_content_type TEXT NOT NULL DEFAULT '',
+                size_bytes INTEGER NOT NULL DEFAULT 0,
+                generated_avatar_path TEXT NOT NULL DEFAULT '',
+                avatar_config TEXT NOT NULL DEFAULT '{}',
+                avatar_preview_url TEXT NOT NULL DEFAULT '',
+                status TEXT NOT NULL DEFAULT 'pending',
+                error_message TEXT NOT NULL DEFAULT '',
+                consent_confirmed INTEGER NOT NULL DEFAULT 0,
+                created_at TEXT NOT NULL,
+                updated_at TEXT NOT NULL,
+                FOREIGN KEY(user_id) REFERENCES users(id) ON DELETE CASCADE,
+                FOREIGN KEY(persona_id) REFERENCES personas(id) ON DELETE CASCADE
+            )
+            """
+        )
+        conn.execute("CREATE INDEX IF NOT EXISTS idx_voice_assets_owner ON voice_assets(user_id, persona_id, status, updated_at)")
+        conn.execute("CREATE INDEX IF NOT EXISTS idx_avatar_assets_owner ON avatar_assets(user_id, persona_id, status, updated_at)")
 
     def create_user(self, username: str, password_hash: str, display_name: str = "") -> dict[str, Any]:
         normalized = normalize_username(username)
@@ -342,6 +488,470 @@ class AuthStore:
         if grantee_id not in owner_ids:
             owner_ids.append(grantee_id)
         return owner_ids
+
+    def list_personas(self, user_id: str, *, include_inactive: bool = True, limit: int = 200) -> list[dict[str, Any]]:
+        owner_id = str(user_id or "").strip()
+        clean_limit = max(1, min(int(limit or 200), 1000))
+        if not owner_id:
+            return []
+        sql = """
+            SELECT *
+            FROM personas
+            WHERE user_id = ?
+        """
+        params: list[Any] = [owner_id]
+        if not include_inactive:
+            sql += " AND is_active = 1"
+        sql += """
+            ORDER BY is_default DESC, is_active DESC, updated_at DESC, created_at DESC
+            LIMIT ?
+        """
+        params.append(clean_limit)
+        with self._lock, self._connect() as conn:
+            rows = conn.execute(sql, params).fetchall()
+        return [row_to_dict(row) or {} for row in rows]
+
+    def get_persona(self, user_id: str, persona_id: str) -> dict[str, Any] | None:
+        owner_id = str(user_id or "").strip()
+        pid = str(persona_id or "").strip()
+        if not owner_id or not pid:
+            return None
+        with self._lock, self._connect() as conn:
+            row = conn.execute(
+                "SELECT * FROM personas WHERE user_id = ? AND id = ?",
+                (owner_id, pid),
+            ).fetchone()
+        return row_to_dict(row)
+
+    def create_persona(
+        self,
+        user_id: str,
+        *,
+        name: str,
+        relation_type: str,
+        display_name: str,
+        self_call: str,
+        user_call: str,
+        prompt_style: str,
+        voice_id: str = "",
+        voice_name: str = "",
+        voice_provider: str = "default",
+        voice_config: dict[str, Any] | None = None,
+        avatar_id: str = "",
+        avatar_name: str = "",
+        avatar_provider: str = "default",
+        avatar_config: dict[str, Any] | None = None,
+        avatar_preview_url: str = "",
+        is_default: bool = False,
+        is_active: bool = True,
+    ) -> dict[str, Any]:
+        owner_id = str(user_id or "").strip()
+        if not owner_id:
+            raise ValueError("user_id_required")
+        if not self.get_user(owner_id):
+            raise ValueError("user_not_found")
+        now = utc_now_iso()
+        persona_id = f"persona_{uuid4().hex}"
+        default_value = 1 if is_default and is_active else 0
+        active_value = 1 if is_active else 0
+        with self._lock, self._connect() as conn:
+            active_count = int(
+                conn.execute(
+                    "SELECT COUNT(1) AS count FROM personas WHERE user_id = ? AND is_active = 1",
+                    (owner_id,),
+                ).fetchone()["count"]
+            )
+            if active_count == 0 and active_value == 1:
+                default_value = 1
+            if default_value:
+                conn.execute("UPDATE personas SET is_default = 0, updated_at = ? WHERE user_id = ?", (now, owner_id))
+            conn.execute(
+                """
+                INSERT INTO personas (
+                    id, user_id, name, relation_type, display_name, self_call, user_call,
+                    prompt_style, voice_id, voice_name, voice_provider, voice_config,
+                    avatar_id, avatar_name, avatar_provider, avatar_config, avatar_preview_url,
+                    is_default, is_active, created_at, updated_at
+                ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
+                """,
+                (
+                    persona_id,
+                    owner_id,
+                    name,
+                    relation_type,
+                    display_name,
+                    self_call,
+                    user_call,
+                    prompt_style,
+                    str(voice_id or "").strip(),
+                    str(voice_name or "").strip(),
+                    str(voice_provider or "default").strip() or "default",
+                    json.dumps(voice_config or {}, ensure_ascii=False, sort_keys=True),
+                    str(avatar_id or "").strip(),
+                    str(avatar_name or "").strip(),
+                    str(avatar_provider or "default").strip() or "default",
+                    json.dumps(avatar_config or {}, ensure_ascii=False, sort_keys=True),
+                    str(avatar_preview_url or "").strip(),
+                    default_value,
+                    active_value,
+                    now,
+                    now,
+                ),
+            )
+            self._ensure_active_default_persona_locked(conn, owner_id, now)
+            conn.commit()
+        return self.get_persona(owner_id, persona_id) or {}
+
+    def update_persona(self, user_id: str, persona_id: str, updates: dict[str, Any]) -> dict[str, Any] | None:
+        owner_id = str(user_id or "").strip()
+        pid = str(persona_id or "").strip()
+        if not owner_id:
+            raise ValueError("user_id_required")
+        if not pid:
+            raise ValueError("persona_id_required")
+        allowed = {
+            "name",
+            "relation_type",
+            "display_name",
+            "self_call",
+            "user_call",
+            "prompt_style",
+            "voice_id",
+            "voice_name",
+            "voice_provider",
+            "voice_config",
+            "avatar_id",
+            "avatar_name",
+            "avatar_provider",
+            "avatar_config",
+            "avatar_preview_url",
+            "is_default",
+            "is_active",
+        }
+        patch = {key: value for key, value in (updates or {}).items() if key in allowed}
+        if not patch:
+            return self.get_persona(owner_id, pid)
+        now = utc_now_iso()
+        with self._lock, self._connect() as conn:
+            existing = conn.execute(
+                "SELECT * FROM personas WHERE user_id = ? AND id = ?",
+                (owner_id, pid),
+            ).fetchone()
+            if existing is None:
+                return None
+            current = row_to_dict(existing) or {}
+            active_value = int(bool(patch.get("is_active", current.get("is_active", 1))))
+            default_requested = bool(patch.get("is_default", current.get("is_default", 0)))
+            if active_value == 0:
+                default_requested = False
+            if "voice_config" in patch and not isinstance(patch["voice_config"], str):
+                patch["voice_config"] = json.dumps(patch.get("voice_config") or {}, ensure_ascii=False, sort_keys=True)
+            if "avatar_config" in patch and not isinstance(patch["avatar_config"], str):
+                patch["avatar_config"] = json.dumps(patch.get("avatar_config") or {}, ensure_ascii=False, sort_keys=True)
+            patch["is_active"] = active_value
+            patch["is_default"] = 1 if default_requested else 0
+            if patch["is_default"]:
+                conn.execute("UPDATE personas SET is_default = 0, updated_at = ? WHERE user_id = ?", (now, owner_id))
+            assignments = ", ".join(f"{key} = ?" for key in patch.keys())
+            params = list(patch.values()) + [now, owner_id, pid]
+            conn.execute(
+                f"UPDATE personas SET {assignments}, updated_at = ? WHERE user_id = ? AND id = ?",
+                params,
+            )
+            self._ensure_active_default_persona_locked(conn, owner_id, now)
+            conn.commit()
+        return self.get_persona(owner_id, pid)
+
+    def deactivate_persona(self, user_id: str, persona_id: str) -> dict[str, Any] | None:
+        owner_id = str(user_id or "").strip()
+        pid = str(persona_id or "").strip()
+        if not owner_id:
+            raise ValueError("user_id_required")
+        if not pid:
+            raise ValueError("persona_id_required")
+        now = utc_now_iso()
+        with self._lock, self._connect() as conn:
+            current = conn.execute(
+                "SELECT id FROM personas WHERE user_id = ? AND id = ?",
+                (owner_id, pid),
+            ).fetchone()
+            if current is None:
+                return None
+            conn.execute(
+                """
+                UPDATE personas
+                SET is_active = 0, is_default = 0, updated_at = ?
+                WHERE user_id = ? AND id = ?
+                """,
+                (now, owner_id, pid),
+            )
+            self._ensure_active_default_persona_locked(conn, owner_id, now)
+            conn.commit()
+        return self.get_persona(owner_id, pid)
+
+    def set_default_persona(self, user_id: str, persona_id: str) -> dict[str, Any] | None:
+        owner_id = str(user_id or "").strip()
+        pid = str(persona_id or "").strip()
+        if not owner_id:
+            raise ValueError("user_id_required")
+        if not pid:
+            raise ValueError("persona_id_required")
+        now = utc_now_iso()
+        with self._lock, self._connect() as conn:
+            current = conn.execute(
+                "SELECT id, is_active FROM personas WHERE user_id = ? AND id = ?",
+                (owner_id, pid),
+            ).fetchone()
+            if current is None:
+                return None
+            if int(current["is_active"] or 0) != 1:
+                raise ValueError("persona_inactive")
+            conn.execute("UPDATE personas SET is_default = 0, updated_at = ? WHERE user_id = ?", (now, owner_id))
+            conn.execute(
+                "UPDATE personas SET is_default = 1, updated_at = ? WHERE user_id = ? AND id = ?",
+                (now, owner_id, pid),
+            )
+            conn.commit()
+        return self.get_persona(owner_id, pid)
+
+    def _ensure_active_default_persona_locked(self, conn: sqlite3.Connection, user_id: str, now: str) -> None:
+        owner_id = str(user_id or "").strip()
+        if not owner_id:
+            return
+        active_default = conn.execute(
+            """
+            SELECT id
+            FROM personas
+            WHERE user_id = ? AND is_active = 1 AND is_default = 1
+            ORDER BY updated_at DESC, created_at DESC
+            LIMIT 1
+            """,
+            (owner_id,),
+        ).fetchone()
+        if active_default is not None:
+            return
+        candidate = conn.execute(
+            """
+            SELECT id
+            FROM personas
+            WHERE user_id = ? AND is_active = 1
+            ORDER BY updated_at DESC, created_at DESC
+            LIMIT 1
+            """,
+            (owner_id,),
+        ).fetchone()
+        if candidate is None:
+            return
+        conn.execute(
+            "UPDATE personas SET is_default = 1, updated_at = ? WHERE user_id = ? AND id = ?",
+            (now, owner_id, str(candidate["id"])),
+        )
+
+    def create_voice_asset(
+        self,
+        user_id: str,
+        persona_id: str,
+        *,
+        voice_name: str,
+        voice_provider: str,
+        source_audio_path: str,
+        source_filename: str = "",
+        source_content_type: str = "",
+        size_bytes: int = 0,
+        generated_voice_path: str = "",
+        voice_config: dict[str, Any] | None = None,
+        status: str = "pending",
+        error_message: str = "",
+        consent_confirmed: bool = False,
+    ) -> dict[str, Any]:
+        return self._create_persona_asset(
+            table="voice_assets",
+            asset_id_prefix="voice",
+            user_id=user_id,
+            persona_id=persona_id,
+            payload={
+                "voice_name": voice_name,
+                "voice_provider": voice_provider,
+                "source_audio_path": source_audio_path,
+                "source_filename": source_filename,
+                "source_content_type": source_content_type,
+                "size_bytes": int(size_bytes or 0),
+                "generated_voice_path": generated_voice_path,
+                "voice_config": voice_config or {},
+                "status": status,
+                "error_message": error_message,
+                "consent_confirmed": 1 if consent_confirmed else 0,
+            },
+        )
+
+    def update_voice_asset(self, user_id: str, persona_id: str, voice_id: str, updates: dict[str, Any]) -> dict[str, Any] | None:
+        return self._update_persona_asset("voice_assets", user_id, persona_id, voice_id, updates, config_columns={"voice_config"})
+
+    def get_voice_asset(self, user_id: str, persona_id: str, voice_id: str) -> dict[str, Any] | None:
+        return self._get_persona_asset("voice_assets", user_id, persona_id, voice_id)
+
+    def list_voice_assets(self, user_id: str, persona_id: str, limit: int = 200) -> list[dict[str, Any]]:
+        return self._list_persona_assets("voice_assets", user_id, persona_id, limit=limit)
+
+    def create_avatar_asset(
+        self,
+        user_id: str,
+        persona_id: str,
+        *,
+        avatar_name: str,
+        avatar_provider: str,
+        source_image_path: str,
+        source_filename: str = "",
+        source_content_type: str = "",
+        size_bytes: int = 0,
+        generated_avatar_path: str = "",
+        avatar_config: dict[str, Any] | None = None,
+        avatar_preview_url: str = "",
+        status: str = "pending",
+        error_message: str = "",
+        consent_confirmed: bool = False,
+    ) -> dict[str, Any]:
+        return self._create_persona_asset(
+            table="avatar_assets",
+            asset_id_prefix="avatar",
+            user_id=user_id,
+            persona_id=persona_id,
+            payload={
+                "avatar_name": avatar_name,
+                "avatar_provider": avatar_provider,
+                "source_image_path": source_image_path,
+                "source_filename": source_filename,
+                "source_content_type": source_content_type,
+                "size_bytes": int(size_bytes or 0),
+                "generated_avatar_path": generated_avatar_path,
+                "avatar_config": avatar_config or {},
+                "avatar_preview_url": avatar_preview_url,
+                "status": status,
+                "error_message": error_message,
+                "consent_confirmed": 1 if consent_confirmed else 0,
+            },
+        )
+
+    def update_avatar_asset(self, user_id: str, persona_id: str, avatar_id: str, updates: dict[str, Any]) -> dict[str, Any] | None:
+        return self._update_persona_asset("avatar_assets", user_id, persona_id, avatar_id, updates, config_columns={"avatar_config"})
+
+    def get_avatar_asset(self, user_id: str, persona_id: str, avatar_id: str) -> dict[str, Any] | None:
+        return self._get_persona_asset("avatar_assets", user_id, persona_id, avatar_id)
+
+    def list_avatar_assets(self, user_id: str, persona_id: str, limit: int = 200) -> list[dict[str, Any]]:
+        return self._list_persona_assets("avatar_assets", user_id, persona_id, limit=limit)
+
+    def _create_persona_asset(
+        self,
+        *,
+        table: str,
+        asset_id_prefix: str,
+        user_id: str,
+        persona_id: str,
+        payload: dict[str, Any],
+    ) -> dict[str, Any]:
+        owner_id = str(user_id or "").strip()
+        pid = str(persona_id or "").strip()
+        if not owner_id:
+            raise ValueError("user_id_required")
+        if not pid:
+            raise ValueError("persona_id_required")
+        if not self.get_user(owner_id):
+            raise ValueError("user_not_found")
+        if not self.get_persona(owner_id, pid):
+            raise ValueError("persona_not_found")
+        asset_id = f"{asset_id_prefix}_{uuid4().hex}"
+        now = utc_now_iso()
+        clean_payload = dict(payload or {})
+        config_key = "voice_config" if table == "voice_assets" else "avatar_config"
+        if config_key in clean_payload and not isinstance(clean_payload[config_key], str):
+            clean_payload[config_key] = json.dumps(clean_payload.get(config_key) or {}, ensure_ascii=False, sort_keys=True)
+        clean_payload.setdefault("status", "pending")
+        clean_payload.setdefault("error_message", "")
+        columns = ["id", "user_id", "persona_id", *clean_payload.keys(), "created_at", "updated_at"]
+        values = [asset_id, owner_id, pid, *clean_payload.values(), now, now]
+        placeholders = ", ".join("?" for _ in columns)
+        with self._lock, self._connect() as conn:
+            conn.execute(
+                f"INSERT INTO {table} ({', '.join(columns)}) VALUES ({placeholders})",
+                values,
+            )
+            conn.commit()
+        return self._get_persona_asset(table, owner_id, pid, asset_id) or {}
+
+    def _update_persona_asset(
+        self,
+        table: str,
+        user_id: str,
+        persona_id: str,
+        asset_id: str,
+        updates: dict[str, Any],
+        *,
+        config_columns: set[str] | None = None,
+    ) -> dict[str, Any] | None:
+        owner_id = str(user_id or "").strip()
+        pid = str(persona_id or "").strip()
+        rid = str(asset_id or "").strip()
+        if not owner_id:
+            raise ValueError("user_id_required")
+        if not pid:
+            raise ValueError("persona_id_required")
+        if not rid:
+            raise ValueError("asset_id_required")
+        patch = dict(updates or {})
+        if not patch:
+            return self._get_persona_asset(table, owner_id, pid, rid)
+        for key in config_columns or set():
+            if key in patch and not isinstance(patch[key], str):
+                patch[key] = json.dumps(patch.get(key) or {}, ensure_ascii=False, sort_keys=True)
+        now = utc_now_iso()
+        assignments = ", ".join(f"{key} = ?" for key in patch.keys())
+        params = [*patch.values(), now, owner_id, pid, rid]
+        with self._lock, self._connect() as conn:
+            row = conn.execute(
+                f"SELECT id FROM {table} WHERE user_id = ? AND persona_id = ? AND id = ?",
+                (owner_id, pid, rid),
+            ).fetchone()
+            if row is None:
+                return None
+            conn.execute(
+                f"UPDATE {table} SET {assignments}, updated_at = ? WHERE user_id = ? AND persona_id = ? AND id = ?",
+                params,
+            )
+            conn.commit()
+        return self._get_persona_asset(table, owner_id, pid, rid)
+
+    def _get_persona_asset(self, table: str, user_id: str, persona_id: str, asset_id: str) -> dict[str, Any] | None:
+        owner_id = str(user_id or "").strip()
+        pid = str(persona_id or "").strip()
+        rid = str(asset_id or "").strip()
+        if not owner_id or not pid or not rid:
+            return None
+        with self._lock, self._connect() as conn:
+            row = conn.execute(
+                f"SELECT * FROM {table} WHERE user_id = ? AND persona_id = ? AND id = ?",
+                (owner_id, pid, rid),
+            ).fetchone()
+        return row_to_dict(row)
+
+    def _list_persona_assets(self, table: str, user_id: str, persona_id: str, *, limit: int = 200) -> list[dict[str, Any]]:
+        owner_id = str(user_id or "").strip()
+        pid = str(persona_id or "").strip()
+        clean_limit = max(1, min(int(limit or 200), 1000))
+        if not owner_id or not pid:
+            return []
+        with self._lock, self._connect() as conn:
+            rows = conn.execute(
+                f"""
+                SELECT *
+                FROM {table}
+                WHERE user_id = ? AND persona_id = ?
+                ORDER BY updated_at DESC, created_at DESC
+                LIMIT ?
+                """,
+                (owner_id, pid, clean_limit),
+            ).fetchall()
+        return [row_to_dict(row) or {} for row in rows]
 
 
 def normalize_username(username: str) -> str:

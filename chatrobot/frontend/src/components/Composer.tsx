@@ -29,7 +29,7 @@ export function Composer({ busy, onSend, onAudio }: Props) {
             submit();
           }
         }}
-        placeholder="输入问题，按 Enter 发送"
+        placeholder="输入问题，按回车发送"
       />
       <div className="composer-actions">
         <input

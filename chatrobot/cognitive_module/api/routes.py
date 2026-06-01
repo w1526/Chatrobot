@@ -67,6 +67,8 @@ def effective_user_id(raw_user_id: str = '', request: Request | None = None, *, 
     user = _current_user(request)
     if user:
         return str(user.get('id') or '')
+    if not getattr(auth_service, 'enabled', False) or getattr(auth_service, 'allow_anonymous', False):
+        return resolve_session_id(raw_user_id or 'default')
     raise HTTPException(status_code=401, detail='authentication_required')
 
 
@@ -102,6 +104,59 @@ def effective_resource_user_id(raw_user_id: str = '', request: Request | None = 
 
 def _auth_response(result: dict) -> dict:
     return result
+
+
+def _persona_http_exception(code: str) -> HTTPException:
+    if code == 'consent_required':
+        return HTTPException(
+            status_code=400,
+            detail='必须确认已获得亲属授权后才能上传用于形象或音色克隆的素材。',
+        )
+    status_map = {
+        'persona_not_found': 404,
+        'user_not_found': 404,
+        'persona_inactive': 400,
+        'persona_name_required': 400,
+        'relation_type_required': 400,
+        'prompt_style_too_long': 400,
+        'inactive_persona_cannot_be_default': 400,
+        'user_id_required': 400,
+        'persona_id_required': 400,
+        'voice_id_required': 400,
+        'voice_config_invalid_json': 400,
+        'voice_config_must_be_object': 400,
+        'voice_config_not_serializable': 400,
+        'avatar_id_required': 400,
+        'avatar_config_invalid_json': 400,
+        'avatar_config_must_be_object': 400,
+        'avatar_config_not_serializable': 400,
+        'asset_id_required': 400,
+        'empty_reference_audio': 400,
+        'empty_face_image': 400,
+        'unsupported_face_image_format': 400,
+        'unsupported_face_image_content_type': 400,
+        'source_audio_missing': 400,
+        'source_image_missing': 400,
+    }
+    if code.endswith('_too_long'):
+        return HTTPException(status_code=400, detail=code)
+    return HTTPException(status_code=status_map.get(code, 400), detail=code)
+
+
+def _resolve_chat_persona(session_id: str, request: Request | None, persona_id: str = '') -> dict:
+    resolved_user_id = effective_user_id(session_id, request)
+    try:
+        return persona_service.resolve_chat_persona(
+            resolved_user_id,
+            persona_id=str(persona_id or '').strip(),
+            session_id=resolved_user_id,
+        )
+    except ValueError as exc:
+        raise _persona_http_exception(str(exc))
+
+
+def _consent_confirmed(value: Any) -> bool:
+    return str(value or '').strip().lower() in {'1', 'true', 'yes', 'on'}
 
 
 @router.get('/api/auth/config')
@@ -143,6 +198,248 @@ def auth_logout(request: Request) -> dict:
 def auth_me(request: Request) -> dict:
     user = _current_user(request)
     return {'ok': bool(user), 'user': user or None}
+
+
+@router.get('/api/personas')
+def list_personas(request: Request, include_inactive: bool = True) -> dict:
+    current_user = _require_current_user(request)
+    user_id = str(current_user.get('id') or '')
+    items = persona_service.list_personas(user_id, include_inactive=include_inactive)
+    active_persona = persona_service.resolve_chat_persona(user_id, session_id=user_id)
+    default_persona_id = next((str(item.get('id') or '') for item in items if item.get('is_default')), '')
+    return {
+        'ok': True,
+        'items': items,
+        'count': len(items),
+        'default_persona_id': default_persona_id,
+        'active_persona': active_persona,
+        'fallback_persona': active_persona if active_persona.get('is_builtin') else None,
+    }
+
+
+@router.post('/api/personas')
+def create_persona(request: Request, payload: dict) -> dict:
+    current_user = _require_current_user(request)
+    user_id = str(current_user.get('id') or '')
+    try:
+        persona = persona_service.create_persona(user_id, payload or {})
+    except ValueError as exc:
+        raise _persona_http_exception(str(exc))
+    return {'ok': True, 'persona': persona}
+
+
+@router.get('/api/personas/{persona_id}')
+def get_persona(request: Request, persona_id: str) -> dict:
+    current_user = _require_current_user(request)
+    user_id = str(current_user.get('id') or '')
+    try:
+        persona = persona_service.get_persona(user_id, persona_id)
+    except ValueError as exc:
+        raise _persona_http_exception(str(exc))
+    if not persona:
+        raise HTTPException(status_code=404, detail='persona_not_found')
+    return {'ok': True, 'persona': persona}
+
+
+@router.put('/api/personas/{persona_id}')
+def update_persona(request: Request, persona_id: str, payload: dict) -> dict:
+    current_user = _require_current_user(request)
+    user_id = str(current_user.get('id') or '')
+    try:
+        persona = persona_service.update_persona(user_id, persona_id, payload or {})
+    except ValueError as exc:
+        raise _persona_http_exception(str(exc))
+    if not persona:
+        raise HTTPException(status_code=404, detail='persona_not_found')
+    return {'ok': True, 'persona': persona}
+
+
+@router.delete('/api/personas/{persona_id}')
+def delete_persona(request: Request, persona_id: str) -> dict:
+    current_user = _require_current_user(request)
+    user_id = str(current_user.get('id') or '')
+    try:
+        persona = persona_service.deactivate_persona(user_id, persona_id, session_id=user_id)
+    except ValueError as exc:
+        raise _persona_http_exception(str(exc))
+    if not persona:
+        raise HTTPException(status_code=404, detail='persona_not_found')
+    return {'ok': True, 'persona': persona, 'disabled': True}
+
+
+@router.post('/api/personas/{persona_id}/activate')
+def activate_persona(request: Request, persona_id: str, payload: dict | None = None) -> dict:
+    current_user = _require_current_user(request)
+    user_id = str(current_user.get('id') or '')
+    data = payload or {}
+    try:
+        persona = persona_service.activate_persona(
+            user_id,
+            persona_id,
+            session_id=user_id,
+            session_only=bool(data.get('session_only', False)),
+        )
+    except ValueError as exc:
+        raise _persona_http_exception(str(exc))
+    return {'ok': True, 'persona': persona}
+
+
+@router.put('/api/personas/{persona_id}/voice')
+def bind_persona_voice(request: Request, persona_id: str, payload: dict) -> dict:
+    current_user = _require_current_user(request)
+    user_id = str(current_user.get('id') or '')
+    try:
+        persona = persona_service.bind_persona_voice(user_id, persona_id, payload or {})
+    except ValueError as exc:
+        raise _persona_http_exception(str(exc))
+    if not persona:
+        raise HTTPException(status_code=404, detail='persona_not_found')
+    return {'ok': True, 'persona': persona}
+
+
+@router.delete('/api/personas/{persona_id}/voice')
+def clear_persona_voice(request: Request, persona_id: str) -> dict:
+    current_user = _require_current_user(request)
+    user_id = str(current_user.get('id') or '')
+    try:
+        persona = persona_service.clear_persona_voice(user_id, persona_id)
+    except ValueError as exc:
+        raise _persona_http_exception(str(exc))
+    if not persona:
+        raise HTTPException(status_code=404, detail='persona_not_found')
+    return {'ok': True, 'persona': persona, 'cleared': True}
+
+
+@router.put('/api/personas/{persona_id}/avatar')
+def bind_persona_avatar(request: Request, persona_id: str, payload: dict) -> dict:
+    current_user = _require_current_user(request)
+    user_id = str(current_user.get('id') or '')
+    try:
+        persona = persona_service.bind_persona_avatar(user_id, persona_id, payload or {})
+    except ValueError as exc:
+        raise _persona_http_exception(str(exc))
+    if not persona:
+        raise HTTPException(status_code=404, detail='persona_not_found')
+    return {'ok': True, 'persona': persona}
+
+
+@router.delete('/api/personas/{persona_id}/avatar')
+def clear_persona_avatar(request: Request, persona_id: str) -> dict:
+    current_user = _require_current_user(request)
+    user_id = str(current_user.get('id') or '')
+    try:
+        persona = persona_service.clear_persona_avatar(user_id, persona_id)
+    except ValueError as exc:
+        raise _persona_http_exception(str(exc))
+    if not persona:
+        raise HTTPException(status_code=404, detail='persona_not_found')
+    return {'ok': True, 'persona': persona, 'cleared': True}
+
+
+@router.post('/api/personas/{persona_id}/voice/upload')
+async def upload_persona_voice_asset(
+    request: Request,
+    persona_id: str,
+    file: UploadFile = File(...),
+    voice_name: str = Form(''),
+    voice_provider: str = Form('qwen3_tts'),
+    consent_confirmed: str = Form('false'),
+) -> dict:
+    current_user = _require_current_user(request)
+    user_id = str(current_user.get('id') or '')
+    payload = await file.read()
+    try:
+        asset = persona_asset_service.create_voice_upload(
+            user_id,
+            persona_id,
+            filename=file.filename or 'upload.wav',
+            content_type=file.content_type or '',
+            file_bytes=payload,
+            voice_name=voice_name,
+            voice_provider=voice_provider,
+            consent_confirmed=_consent_confirmed(consent_confirmed),
+        )
+    except ValueError as exc:
+        raise _persona_http_exception(str(exc))
+    return {'ok': True, 'voice_id': asset.get('voice_id'), 'status': asset.get('status'), 'asset': asset}
+
+
+@router.post('/api/personas/{persona_id}/avatar/upload')
+async def upload_persona_avatar_asset(
+    request: Request,
+    persona_id: str,
+    file: UploadFile = File(...),
+    avatar_name: str = Form(''),
+    avatar_provider: str = Form('flashhead'),
+    consent_confirmed: str = Form('false'),
+) -> dict:
+    current_user = _require_current_user(request)
+    user_id = str(current_user.get('id') or '')
+    payload = await file.read()
+    try:
+        asset = persona_asset_service.create_avatar_upload(
+            user_id,
+            persona_id,
+            filename=file.filename or 'upload.jpg',
+            content_type=file.content_type or '',
+            file_bytes=payload,
+            avatar_name=avatar_name,
+            avatar_provider=avatar_provider,
+            consent_confirmed=_consent_confirmed(consent_confirmed),
+        )
+    except ValueError as exc:
+        raise _persona_http_exception(str(exc))
+    return {'ok': True, 'avatar_id': asset.get('avatar_id'), 'status': asset.get('status'), 'asset': asset}
+
+
+@router.get('/api/personas/{persona_id}/voice/{voice_id}/status')
+def get_persona_voice_asset_status(request: Request, persona_id: str, voice_id: str) -> dict:
+    current_user = _require_current_user(request)
+    user_id = str(current_user.get('id') or '')
+    try:
+        asset = persona_asset_service.get_voice_asset_status(user_id, persona_id, voice_id)
+    except ValueError as exc:
+        raise _persona_http_exception(str(exc))
+    if not asset:
+        raise HTTPException(status_code=404, detail='voice_asset_not_found')
+    return {'ok': True, 'asset': asset, 'voice_id': asset.get('voice_id'), 'status': asset.get('status')}
+
+
+@router.get('/api/personas/{persona_id}/avatar/{avatar_id}/status')
+def get_persona_avatar_asset_status(request: Request, persona_id: str, avatar_id: str) -> dict:
+    current_user = _require_current_user(request)
+    user_id = str(current_user.get('id') or '')
+    try:
+        asset = persona_asset_service.get_avatar_asset_status(user_id, persona_id, avatar_id)
+    except ValueError as exc:
+        raise _persona_http_exception(str(exc))
+    if not asset:
+        raise HTTPException(status_code=404, detail='avatar_asset_not_found')
+    return {'ok': True, 'asset': asset, 'avatar_id': asset.get('avatar_id'), 'status': asset.get('status')}
+
+
+@router.get('/api/personas/{persona_id}/assets')
+def list_persona_assets(request: Request, persona_id: str, limit: int = 200) -> dict:
+    current_user = _require_current_user(request)
+    user_id = str(current_user.get('id') or '')
+    try:
+        assets = persona_asset_service.list_assets(user_id, persona_id, limit=limit)
+    except ValueError as exc:
+        raise _persona_http_exception(str(exc))
+    return {'ok': True, **assets}
+
+
+@router.get('/api/personas/{persona_id}/avatar/{avatar_id}/preview')
+def persona_avatar_preview(request: Request, persona_id: str, avatar_id: str) -> FileResponse:
+    current_user = _require_current_user(request)
+    user_id = str(current_user.get('id') or '')
+    try:
+        path = persona_asset_service.avatar_preview_path(user_id, persona_id, avatar_id)
+    except ValueError as exc:
+        raise _persona_http_exception(str(exc))
+    if path is None or not path.exists():
+        raise HTTPException(status_code=404, detail='avatar_preview_not_found')
+    return FileResponse(path)
 
 
 @router.get('/api/access/grants')
@@ -1035,7 +1332,13 @@ def chat_text(request: Request, payload: dict):
     """文本对话：body 含 session_id、text。"""
     units = _coerce_units(payload)
     session_id = effective_user_id(payload.get('session_id', 'default'), request)
-    return chat_graph.run(session_id, payload.get('text', '').strip() or '你好', units=units)
+    persona = _resolve_chat_persona(session_id, request, str((payload or {}).get('persona_id') or ''))
+    return chat_graph.run(
+        session_id,
+        payload.get('text', '').strip() or '你好',
+        units=units,
+        persona=persona,
+    )
 
 
 @router.post('/api/chat/text/stream')
@@ -1044,22 +1347,24 @@ def chat_text_stream(request: Request, payload: dict):
     units = _coerce_units(payload)
     session_id = effective_user_id(payload.get('session_id', 'default'), request)
     text = payload.get('text', '').strip() or '你好'
+    persona = _resolve_chat_persona(session_id, request, str((payload or {}).get('persona_id') or ''))
 
     def gen() -> Iterator[str]:
-        for evt in chat_graph.iter_stream_events(session_id, text, units=units):
+        for evt in chat_graph.iter_stream_events(session_id, text, units=units, persona=persona):
             yield json.dumps(evt, ensure_ascii=False) + '\n'
 
     return StreamingResponse(gen(), media_type='application/x-ndjson; charset=utf-8')
 
 
 @router.post('/api/chat/audio')
-async def chat_audio(request: Request, file: UploadFile = File(...), session_id: str = Form('default')):
+async def chat_audio(request: Request, file: UploadFile = File(...), session_id: str = Form('default'), persona_id: str = Form('')):
     """上传音频 → ASR 与 SenseVoice 情绪（默认可并行）→ 与文本链路相同的图推理。"""
     t_pipeline = time.perf_counter()
     pre_asr: List[Dict[str, Any]] = []
     t_upload = time.perf_counter()
     audio_bytes = await file.read()
     resolved_session_id = effective_user_id(session_id, request)
+    persona = _resolve_chat_persona(resolved_session_id, request, persona_id)
     pre_asr.extend(timing_chunk('asr.upload_read', t_upload))
     ok_asr, raw_text, err_detail, emotion_preset, asr_emo_chunks = run_asr_and_emotion_for_audio(
         audio_bytes,
@@ -1081,7 +1386,7 @@ async def chat_audio(request: Request, file: UploadFile = File(...), session_id:
     else:
         text = '未检测到有效语音，请重试' if err_detail == 'vad_no_speech' else (f"ASR接口异常：{err_detail}" if err_detail else 'ASR接口异常：unknown')
 
-    out = chat_graph.run(resolved_session_id, text, emotion_preset=emotion_preset)
+    out = chat_graph.run(resolved_session_id, text, emotion_preset=emotion_preset, persona=persona)
     pipeline_wall_ms = (time.perf_counter() - t_pipeline) * 1000
     merged = pre_asr + list(out.get('node_timings') or [])
     out['node_timings'] = merged
@@ -1092,13 +1397,14 @@ async def chat_audio(request: Request, file: UploadFile = File(...), session_id:
 
 
 @router.post('/api/chat/audio/stream')
-async def chat_audio_stream(request: Request, file: UploadFile = File(...), session_id: str = Form('default')):
+async def chat_audio_stream(request: Request, file: UploadFile = File(...), session_id: str = Form('default'), persona_id: str = Form('')):
     """上传音频 → ASR 与 SenseVoice（默认可并行）→ NDJSON 流；首行可为 transcript。"""
     t_pipeline = time.perf_counter()
     pre_asr: List[Dict[str, Any]] = []
     t_upload = time.perf_counter()
     audio_bytes = await file.read()
     resolved_session_id = effective_user_id(session_id, request)
+    persona = _resolve_chat_persona(resolved_session_id, request, persona_id)
     pre_asr.extend(timing_chunk('asr.upload_read', t_upload))
     ok_asr, raw_text, err_detail, emotion_preset, asr_emo_chunks = run_asr_and_emotion_for_audio(
         audio_bytes,
@@ -1128,6 +1434,7 @@ async def chat_audio_stream(request: Request, file: UploadFile = File(...), sess
         for evt in chat_graph.iter_stream_events(
             sid,
             text,
+            persona=persona,
             extra_node_timings_prefix=pre_asr,
             trace_source='audio_stream',
             emotion_preset=emotion_preset,
@@ -1146,7 +1453,8 @@ async def chat_audio_chunk(
     file: UploadFile = File(...),
     session_id: str = Form('default'),
     chunk_id: int = Form(0),
-    is_final: bool = Form(False)
+    is_final: bool = Form(False),
+    persona_id: str = Form(''),
 ):
     """VAD流式支持：接收前端VAD分片的音频chunk，进行ASR并累积transcript。
     - chunk_id: 分片序号，用于调试
@@ -1155,6 +1463,7 @@ async def chat_audio_chunk(
     """
     t_start = time.perf_counter()
     sid = effective_user_id(session_id, request)
+    persona = _resolve_chat_persona(sid, request, persona_id)
     pre_asr: List[Dict[str, Any]] = []
     logger.info('audio_chunk session=%s chunk=%s final=%s', sid, chunk_id, is_final)
 
@@ -1232,6 +1541,7 @@ async def chat_audio_chunk(
                 for evt in chat_graph.iter_stream_events(
                     sid,
                     full_text,
+                    persona=persona,
                     extra_node_timings_prefix=pre_asr,
                     trace_source='audio_chunk_final',
                     emotion_preset=emotion_preset,
@@ -1264,6 +1574,12 @@ LEGACY_MAIN_ROUTE_EXPORTS = (
     'upload_digital_human_face', 'reset_digital_human_face',
     'digital_human_face_status', 'digital_human_face_file', 'chat_text',
     'chat_text_stream', 'chat_audio', 'chat_audio_stream', 'chat_audio_chunk',
+    'list_personas', 'create_persona', 'get_persona', 'update_persona',
+    'delete_persona', 'activate_persona', 'bind_persona_voice', 'clear_persona_voice',
+    'bind_persona_avatar', 'clear_persona_avatar',
+    'upload_persona_voice_asset', 'upload_persona_avatar_asset',
+    'get_persona_voice_asset_status', 'get_persona_avatar_asset_status',
+    'list_persona_assets', 'persona_avatar_preview',
 )
 
 

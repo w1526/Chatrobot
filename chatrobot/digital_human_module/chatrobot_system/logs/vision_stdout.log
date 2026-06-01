@@ -851,3 +851,87 @@ CUDA kernel errors might be asynchronously reported at some other API call, so t
 For debugging consider passing CUDA_LAUNCH_BLOCKING=1
 Compile with `TORCH_USE_CUDA_DSA` to enable device-side assertions.
 
+2026-05-31 08:56:15,975 [INFO] digital_human generate mode=flashhead_2d user=user_28314a25ab50450aad7d920ec912dc15 text=要得，我在听，你慢慢说。
+2026-05-31 08:56:16,562 [INFO] digital_human generate mode=flashhead_2d user=user_84bfffeb7bb84237a08198c773e5ecbb text=要得，我在听，你慢慢说。
+2026-05-31 08:56:16,699 [INFO] digital_human generate mode=flashhead_2d user=user_01a58493f99f4f17ac9d99c5643c91aa text=要得，我在听，你慢慢说。
+2026-05-31 08:56:16,804 [INFO] digital_human generate mode=flashhead_2d user=user_29d7b4ad891a4a9b95564ff569024979 text=要得，我在听，你慢慢说。
+2026-05-31 08:56:16,939 [INFO] digital_human generate mode=flashhead_2d user=user_679e57236c464286853b56fb17d01ea6 text=要得，我在听，你慢慢说。
+2026-05-31 08:56:17,707 [INFO] digital_human generate mode=flashhead_2d user=user_c84ee5ada0e04b929b44e342769eb715 text=要得，我在听，你慢慢说。
+2026-05-31 08:56:17,713 [INFO] digital_human generate mode=flashhead_2d user=user_20347695875b419ab4e5ddc0426f036a text=要得，我在听，你慢慢说。
+2026-05-31 08:56:21,732 [INFO] digital_human generate mode=flashhead_2d user=user_9dd5762a9cc247e0b0b8c75f340b4f01 text=要得，我在听，你慢慢说。
+2026-05-31 08:56:21,743 [INFO] digital_human generate mode=flashhead_2d user=user_986afd311abc4fa99fb5f5ff3a79d37b text=要得，我在听，你慢慢说。
+2026-05-31 08:56:21,904 [INFO] digital_human generate mode=flashhead_2d user=user_e201f81f4f0c4364847a1d7e239151ec text=要得，我在听，你慢慢说。
+2026-05-31 08:56:25,341 [INFO] digital_human generate mode=flashhead_2d user=user_28314a25ab50450aad7d920ec912dc15 text=要得，我在听，你慢慢说。
+2026-05-31 08:56:25,849 [INFO] digital_human generate mode=flashhead_2d user=user_01a58493f99f4f17ac9d99c5643c91aa text=要得，我在听，你慢慢说。
+2026-05-31 08:56:26,156 [INFO] digital_human generate mode=flashhead_2d user=user_84bfffeb7bb84237a08198c773e5ecbb text=要得，我在听，你慢慢说。
+2026-05-31 08:56:26,831 [INFO] digital_human generate mode=flashhead_2d user=user_c84ee5ada0e04b929b44e342769eb715 text=要得，我在听，你慢慢说。
+2026-05-31 08:56:26,866 [INFO] digital_human generate mode=flashhead_2d user=user_679e57236c464286853b56fb17d01ea6 text=要得，我在听，你慢慢说。
+2026-05-31 08:56:26,904 [INFO] digital_human generate mode=flashhead_2d user=user_20347695875b419ab4e5ddc0426f036a text=要得，我在听，你慢慢说。
+2026-05-31 08:56:27,202 [INFO] digital_human generate mode=flashhead_2d user=user_29d7b4ad891a4a9b95564ff569024979 text=要得，我在听，你慢慢说。
+2026-05-31 08:56:33,101 [INFO] digital_human generate mode=flashhead_2d user=user_e201f81f4f0c4364847a1d7e239151ec text=要得，我在听，你慢慢说。
+2026-05-31 08:56:33,161 [INFO] digital_human generate mode=flashhead_2d user=user_986afd311abc4fa99fb5f5ff3a79d37b text=要得，我在听，你慢慢说。
+2026-05-31 08:56:33,394 [INFO] digital_human generate mode=flashhead_2d user=user_9dd5762a9cc247e0b0b8c75f340b4f01 text=要得，我在听，你慢慢说。
+2026-05-31 08:56:36,443 [INFO] digital_human generate mode=flashhead_2d user=user_01a58493f99f4f17ac9d99c5643c91aa text=我在听，你慢慢说。
+2026-05-31 08:56:36,708 [INFO] digital_human generate mode=flashhead_2d user=user_28314a25ab50450aad7d920ec912dc15 text=我在听，你慢慢说。
+2026-05-31 08:56:38,685 [INFO] digital_human generate mode=flashhead_2d user=user_29d7b4ad891a4a9b95564ff569024979 text=我在听，你慢慢说。
+2026-05-31 08:56:38,702 [INFO] digital_human generate mode=flashhead_2d user=user_20347695875b419ab4e5ddc0426f036a text=我在听，你慢慢说。
+2026-05-31 08:56:38,789 [INFO] digital_human generate mode=flashhead_2d user=user_679e57236c464286853b56fb17d01ea6 text=我在听，你慢慢说。
+2026-05-31 08:56:42,410 [INFO] digital_human generate mode=flashhead_2d user=user_84bfffeb7bb84237a08198c773e5ecbb text=我认真找了一下，目前还没有找到你之前说过的相关记忆。你可以再告诉我一次，我会尽量记住。
+2026-05-31 08:56:42,482 [INFO] digital_human generate mode=flashhead_2d user=user_e201f81f4f0c4364847a1d7e239151ec text=我在听，你慢慢说。
+2026-05-31 08:56:42,486 [INFO] digital_human generate mode=flashhead_2d user=user_986afd311abc4fa99fb5f5ff3a79d37b text=我认真找了一下，目前还没有找到你之前说过的相关记忆。你可以再告诉我一次，我会尽量记住。
+2026-05-31 08:56:42,497 [INFO] digital_human generate mode=flashhead_2d user=user_c84ee5ada0e04b929b44e342769eb715 text=我认真找了一下，目前还没有找到你之前说过的相关记忆。你可以再告诉我一次，我会尽量记住。
+2026-05-31 08:56:43,245 [INFO] digital_human generate mode=flashhead_2d user=user_9dd5762a9cc247e0b0b8c75f340b4f01 text=我在听，你慢慢说。
+2026-05-31 08:56:45,527 [INFO] digital_human generate mode=flashhead_2d user=user_01a58493f99f4f17ac9d99c5643c91aa text=我在听，你慢慢说。
+2026-05-31 08:56:45,876 [INFO] digital_human generate mode=flashhead_2d user=user_28314a25ab50450aad7d920ec912dc15 text=我在听，你慢慢说。
+2026-05-31 08:56:48,022 [INFO] digital_human generate mode=flashhead_2d user=user_679e57236c464286853b56fb17d01ea6 text=我在听，你慢慢说。
+2026-05-31 08:56:48,159 [INFO] digital_human generate mode=flashhead_2d user=user_20347695875b419ab4e5ddc0426f036a text=我在听，你慢慢说。
+2026-05-31 08:56:48,305 [INFO] digital_human generate mode=flashhead_2d user=user_29d7b4ad891a4a9b95564ff569024979 text=我在听，你慢慢说。
+2026-05-31 08:56:51,475 [INFO] digital_human generate mode=flashhead_2d user=user_84bfffeb7bb84237a08198c773e5ecbb text=我在听，你慢慢说。
+2026-05-31 08:56:51,479 [INFO] digital_human generate mode=flashhead_2d user=user_986afd311abc4fa99fb5f5ff3a79d37b text=我在听，你慢慢说。
+2026-05-31 08:56:51,660 [INFO] digital_human generate mode=flashhead_2d user=user_c84ee5ada0e04b929b44e342769eb715 text=我在听，你慢慢说。
+2026-05-31 08:56:52,368 [INFO] digital_human generate mode=flashhead_2d user=user_9dd5762a9cc247e0b0b8c75f340b4f01 text=我在听，你慢慢说。
+2026-05-31 08:57:01,301 [INFO] digital_human generate mode=flashhead_2d user=user_e201f81f4f0c4364847a1d7e239151ec text=我在听，你慢慢说。
+2026-05-31 08:57:49,832 [INFO] digital_human generate mode=flashhead_2d user=user_a228475da5a143bd8cf6d6b0541d9661 text=要得，我在听，你慢慢说。
+2026-05-31 08:57:49,838 [INFO] digital_human generate mode=flashhead_2d user=user_7fc35f03a5d0416798d49f5394d37098 text=要得，我在听，你慢慢说。
+2026-05-31 08:57:49,944 [INFO] digital_human generate mode=flashhead_2d user=user_8f36c21218b44e2d891975b59d08a6e9 text=要得，我在听，你慢慢说。
+2026-05-31 08:57:49,960 [INFO] digital_human generate mode=flashhead_2d user=user_e541f376b7ce46b9a88edd121e4bd507 text=要得，我在听，你慢慢说。
+2026-05-31 08:57:50,028 [INFO] digital_human generate mode=flashhead_2d user=user_88add0447d114fe38413548dbfa0132b text=要得，我在听，你慢慢说。
+2026-05-31 08:57:50,102 [INFO] digital_human generate mode=flashhead_2d user=user_8a37fe3162774a479bff5da8c3013c9a text=要得，我在听，你慢慢说。
+2026-05-31 08:57:50,354 [INFO] digital_human generate mode=flashhead_2d user=user_d548160ecc5441149f9b56df1aa19438 text=要得，我在听，你慢慢说。
+2026-05-31 08:57:50,425 [INFO] digital_human generate mode=flashhead_2d user=user_11ce37c96180492a87e9b282bd271dfb text=要得，我在听，你慢慢说。
+2026-05-31 08:57:50,443 [INFO] digital_human generate mode=flashhead_2d user=user_0e37a6c5e92946eebac507631d585f48 text=要得，我在听，你慢慢说。
+2026-05-31 08:57:50,752 [INFO] digital_human generate mode=flashhead_2d user=user_782eb065b03945b1b47b323008accb20 text=要得，我在听，你慢慢说。
+2026-05-31 08:57:57,674 [INFO] digital_human generate mode=flashhead_2d user=user_a228475da5a143bd8cf6d6b0541d9661 text=要得，我在听，你慢慢说。
+2026-05-31 08:57:58,190 [INFO] digital_human generate mode=flashhead_2d user=user_7fc35f03a5d0416798d49f5394d37098 text=要得，我在听，你慢慢说。
+2026-05-31 08:57:58,274 [INFO] digital_human generate mode=flashhead_2d user=user_8f36c21218b44e2d891975b59d08a6e9 text=要得，我在听，你慢慢说。
+2026-05-31 08:57:58,462 [INFO] digital_human generate mode=flashhead_2d user=user_e541f376b7ce46b9a88edd121e4bd507 text=要得，我在听，你慢慢说。
+2026-05-31 08:57:58,530 [INFO] digital_human generate mode=flashhead_2d user=user_8a37fe3162774a479bff5da8c3013c9a text=要得，我在听，你慢慢说。
+2026-05-31 08:57:58,554 [INFO] digital_human generate mode=flashhead_2d user=user_88add0447d114fe38413548dbfa0132b text=要得，我在听，你慢慢说。
+2026-05-31 08:57:58,674 [INFO] digital_human generate mode=flashhead_2d user=user_d548160ecc5441149f9b56df1aa19438 text=要得，我在听，你慢慢说。
+2026-05-31 08:57:58,767 [INFO] digital_human generate mode=flashhead_2d user=user_11ce37c96180492a87e9b282bd271dfb text=要得，我在听，你慢慢说。
+2026-05-31 08:57:58,905 [INFO] digital_human generate mode=flashhead_2d user=user_0e37a6c5e92946eebac507631d585f48 text=要得，我在听，你慢慢说。
+2026-05-31 08:57:59,060 [INFO] digital_human generate mode=flashhead_2d user=user_782eb065b03945b1b47b323008accb20 text=要得，我在听，你慢慢说。
+2026-05-31 08:58:03,686 [INFO] digital_human generate mode=flashhead_2d user=user_7fc35f03a5d0416798d49f5394d37098 text=我认真找了一下，目前还没有找到你之前说过的相关记忆。你可以再告诉我一次，我会尽量记住。
+2026-05-31 08:58:05,572 [INFO] digital_human generate mode=flashhead_2d user=user_a228475da5a143bd8cf6d6b0541d9661 text=我在听，你慢慢说。
+2026-05-31 08:58:05,855 [INFO] digital_human generate mode=flashhead_2d user=user_8f36c21218b44e2d891975b59d08a6e9 text=我在听，你慢慢说。
+2026-05-31 08:58:05,994 [INFO] digital_human generate mode=flashhead_2d user=user_e541f376b7ce46b9a88edd121e4bd507 text=我在听，你慢慢说。
+2026-05-31 08:58:06,477 [INFO] digital_human generate mode=flashhead_2d user=user_8a37fe3162774a479bff5da8c3013c9a text=我在听，你慢慢说。
+2026-05-31 08:58:06,546 [INFO] digital_human generate mode=flashhead_2d user=user_88add0447d114fe38413548dbfa0132b text=我在听，你慢慢说。
+2026-05-31 08:58:06,602 [INFO] digital_human generate mode=flashhead_2d user=user_d548160ecc5441149f9b56df1aa19438 text=我在听，你慢慢说。
+2026-05-31 08:58:06,769 [INFO] digital_human generate mode=flashhead_2d user=user_0e37a6c5e92946eebac507631d585f48 text=我在听，你慢慢说。
+2026-05-31 08:58:06,863 [INFO] digital_human generate mode=flashhead_2d user=user_782eb065b03945b1b47b323008accb20 text=我在听，你慢慢说。
+2026-05-31 08:58:06,961 [INFO] digital_human generate mode=flashhead_2d user=user_11ce37c96180492a87e9b282bd271dfb text=我在听，你慢慢说。
+2026-05-31 08:58:11,291 [INFO] digital_human generate mode=flashhead_2d user=user_7fc35f03a5d0416798d49f5394d37098 text=我在听，你慢慢说。
+2026-05-31 08:58:13,311 [INFO] digital_human generate mode=flashhead_2d user=user_a228475da5a143bd8cf6d6b0541d9661 text=我在听，你慢慢说。
+2026-05-31 08:58:13,895 [INFO] digital_human generate mode=flashhead_2d user=user_8f36c21218b44e2d891975b59d08a6e9 text=我在听，你慢慢说。
+2026-05-31 08:58:14,210 [INFO] digital_human generate mode=flashhead_2d user=user_88add0447d114fe38413548dbfa0132b text=我在听，你慢慢说。
+2026-05-31 08:58:14,427 [INFO] digital_human generate mode=flashhead_2d user=user_e541f376b7ce46b9a88edd121e4bd507 text=我在听，你慢慢说。
+2026-05-31 08:58:14,497 [INFO] digital_human generate mode=flashhead_2d user=user_d548160ecc5441149f9b56df1aa19438 text=我在听，你慢慢说。
+2026-05-31 08:58:14,552 [INFO] digital_human generate mode=flashhead_2d user=user_0e37a6c5e92946eebac507631d585f48 text=我在听，你慢慢说。
+2026-05-31 08:58:14,678 [INFO] digital_human generate mode=flashhead_2d user=user_8a37fe3162774a479bff5da8c3013c9a text=我在听，你慢慢说。
+2026-05-31 08:58:14,976 [INFO] digital_human generate mode=flashhead_2d user=user_782eb065b03945b1b47b323008accb20 text=我在听，你慢慢说。
+2026-05-31 08:58:15,005 [INFO] digital_human generate mode=flashhead_2d user=user_11ce37c96180492a87e9b282bd271dfb text=我在听，你慢慢说。
+2026-06-01 08:37:29,116 [INFO] Running digital human command cwd=/app/digital_human_outputs cmd=ffmpeg -hide_banner -loglevel error -f concat -safe 0 -i /app/digital_human_outputs/flashhead_sessions/user_d1ae86ed96434a5bbe4051ebefb1a6df_turn0000_705915ee/final.concat.txt -c copy /app/digital_human_outputs/flashhead_sessions/user_d1ae86ed96434a5bbe4051ebefb1a6df_turn0000_705915ee/final.mp4 -y
+2026-06-01 08:39:26,502 [INFO] Running digital human command cwd=/app/digital_human_outputs cmd=ffmpeg -hide_banner -loglevel error -f concat -safe 0 -i /app/digital_human_outputs/flashhead_sessions/user_d1ae86ed96434a5bbe4051ebefb1a6df_turn0000_9a2d8063/final.concat.txt -c copy /app/digital_human_outputs/flashhead_sessions/user_d1ae86ed96434a5bbe4051ebefb1a6df_turn0000_9a2d8063/final.mp4 -y
+2026-06-01 09:51:40,162 [INFO] Running digital human command cwd=/app/digital_human_outputs cmd=ffmpeg -hide_banner -loglevel error -f concat -safe 0 -i /app/digital_human_outputs/flashhead_sessions/user_d1ae86ed96434a5bbe4051ebefb1a6df_turn0000_19fe2a64/final.concat.txt -c copy /app/digital_human_outputs/flashhead_sessions/user_d1ae86ed96434a5bbe4051ebefb1a6df_turn0000_19fe2a64/final.mp4 -y
+2026-06-01 09:51:44,574 [INFO] Running digital human command cwd=/app/digital_human_outputs cmd=ffmpeg -hide_banner -loglevel error -f concat -safe 0 -i /app/digital_human_outputs/flashhead_sessions/user_d1ae86ed96434a5bbe4051ebefb1a6df_turn0000_bf8c7767/final.concat.txt -c copy /app/digital_human_outputs/flashhead_sessions/user_d1ae86ed96434a5bbe4051ebefb1a6df_turn0000_bf8c7767/final.mp4 -y

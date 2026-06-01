@@ -7,7 +7,7 @@ import { pollVisionTask } from '../services/api';
 const initialState: DigitalHumanState = {
   mode: 'flashhead_2d',
   status: '待命',
-  detail: 'FlashHead 会话式分段数字人待命；TTS 片段会按 chunk 顺序驱动视频生成。',
+  detail: 'FlashHead 会话式分段数字人待命；语音片段会按顺序驱动视频生成。',
   faceUrl: '',
   videoUrl: '',
   streamConnected: false,
@@ -72,7 +72,7 @@ export function useAvatarQueue(videoRef: RefObject<HTMLVideoElement | null>) {
         ...prev,
         playing: false,
         queueSize: queueRef.current.length + mapRef.current.size,
-        detail: prev.segmentMode ? '等待下一个 FlashHead video chunk 生成。' : prev.detail,
+        detail: prev.segmentMode ? '等待下一个 FlashHead 视频片段生成。' : prev.detail,
       }));
       return;
     }
@@ -98,10 +98,10 @@ export function useAvatarQueue(videoRef: RefObject<HTMLVideoElement | null>) {
       currentSegment: next.segment_index,
       queueSize: queueRef.current.length + mapRef.current.size,
       status: '播放中',
-      detail: `${digitalHumanEngineLabel(next.mode)}正在播放 #${next.segment_index + 1}`,
+      detail: `${digitalHumanEngineLabel(next.mode)}正在播放第 ${next.segment_index + 1} 段`,
     }));
     await videoRef.current.play().catch(() => {
-      setState((prev) => ({ ...prev, detail: `视频片段 #${next.segment_index + 1} 等待浏览器播放许可。` }));
+      setState((prev) => ({ ...prev, detail: `视频片段第 ${next.segment_index + 1} 段正在等待浏览器播放许可。` }));
     });
   }, [flush, videoRef]);
 
@@ -122,7 +122,7 @@ export function useAvatarQueue(videoRef: RefObject<HTMLVideoElement | null>) {
       flashheadSessionId: String(event.flashhead_session_id || prev.flashheadSessionId || ''),
       segmentMode: true,
       status: '片段就绪',
-      detail: `${isFlashHeadMode(event.mode) ? 'FlashHead' : digitalHumanEngineLabel(event.mode)} 视频片段 #${segmentIndex + 1} 已就绪。`,
+      detail: `${isFlashHeadMode(event.mode) ? 'FlashHead' : digitalHumanEngineLabel(event.mode)} 视频片段第 ${segmentIndex + 1} 段已就绪。`,
       queueSize: queueRef.current.length + mapRef.current.size,
     }));
     if (!playingRef.current) void playNext();
@@ -140,7 +140,7 @@ export function useAvatarQueue(videoRef: RefObject<HTMLVideoElement | null>) {
         mode: String(event.mode || 'livetalking_musetalk'),
         streamConnected: true,
         status: '实时流连接中',
-        detail: 'MuseTalk WebSocket 已连接，等待实时帧或最终视频。',
+        detail: 'MuseTalk 实时连接已建立，等待实时帧或最终视频。',
       }));
     };
     socket.onmessage = (message) => {
@@ -167,7 +167,7 @@ export function useAvatarQueue(videoRef: RefObject<HTMLVideoElement | null>) {
         flashheadSessionId: String(event.flashhead_session_id || ''),
         segmentMode: !!event.segment_mode,
         status: '生成中',
-        detail: String(event.message || (isFlashHeadMode(event.mode) ? 'FlashHead session 已启动，等待音频 chunk。' : '数字人链路已启动。')),
+        detail: String(event.message || (isFlashHeadMode(event.mode) ? 'FlashHead 会话已启动，等待音频片段。' : '数字人链路已启动。')),
       }));
     }
     if (event.type === 'digital_human_stream') {
@@ -183,7 +183,7 @@ export function useAvatarQueue(videoRef: RefObject<HTMLVideoElement | null>) {
         flashheadSessionId: String(event.flashhead_session_id || prev.flashheadSessionId || ''),
         segmentMode: true,
         status: '片段提交',
-        detail: String(event.message || 'TTS 音频片段已提交给数字人服务。'),
+        detail: String(event.message || '语音片段已提交给数字人服务。'),
       }));
     }
     if (event.type === 'digital_human_segment') enqueueSegment(event);
@@ -215,7 +215,7 @@ export function useAvatarQueue(videoRef: RefObject<HTMLVideoElement | null>) {
 
   const setFace = useCallback((url: string) => {
     const nextStatus = url ? '头像已启用' : '默认形象';
-    const nextDetail = url ? '真人参考照片已启用；FlashHead 将使用该头像初始化 session。' : '已切回默认数字人形象。';
+    const nextDetail = url ? '真人参考照片已启用；FlashHead 将使用该头像初始化会话。' : '已切回默认数字人形象。';
     setState((prev) => {
       if (prev.faceUrl === url && prev.status === nextStatus && prev.detail === nextDetail) return prev;
       return {

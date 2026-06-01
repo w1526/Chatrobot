@@ -1,6 +1,6 @@
 import type { RefObject } from 'react';
 import { Bot, BrainCircuit, Database, LogOut, Square, Send, UserRound, Wifi, WifiOff } from 'lucide-react';
-import { useState } from 'react';
+import { useRef, useState } from 'react';
 import { useChatRobot } from '../hooks/useChatRobot';
 import { ChatWindow } from '../components/ChatWindow';
 import { Composer } from '../components/Composer';
@@ -10,6 +10,7 @@ import { DebugLogPanel } from '../components/DebugLogPanel';
 import { VoiceRecorder } from '../components/VoiceRecorder';
 import { FaceControls } from '../components/FaceControls';
 import { InsightPanels } from '../components/InsightPanels';
+import { assetStatusLabel, providerLabel, runtimeStateLabel } from '../services/format';
 
 interface Props {
   videoRef: RefObject<HTMLVideoElement | null>;
@@ -20,6 +21,8 @@ interface Props {
 export function ChatPage({ videoRef, currentUser, onLogout }: Props) {
   const robot = useChatRobot(videoRef, currentUser?.id);
   const [logOpen, setLogOpen] = useState(false);
+  const voiceUploadRef = useRef<HTMLInputElement | null>(null);
+  const avatarUploadRef = useRef<HTMLInputElement | null>(null);
 
   return (
     <main className="app-shell">
@@ -34,15 +37,27 @@ export function ChatPage({ videoRef, currentUser, onLogout }: Props) {
         <div className="session-strip">
           <span className={`connection-pill ${robot.runtimeState === 'error' ? 'danger' : 'ok'}`}>
             {robot.runtimeState === 'error' ? <WifiOff size={15} /> : <Wifi size={15} />}
-            {robot.runtimeState}
+            {runtimeStateLabel(robot.runtimeState)}
           </span>
-          <span className="session-id">session: {robot.sessionId}</span>
+          <span className="session-id">会话：{robot.sessionId}</span>
           {currentUser ? (
             <span className="session-id user-chip">
               <UserRound size={14} />
               {currentUser.display_name || currentUser.username}
             </span>
           ) : null}
+          <label className="persona-picker" title={robot.selectedPersona?.prompt_style || '当前聊天角色'}>
+            <span>角色</span>
+            <select value={robot.selectedPersonaId} onChange={(event) => robot.setSelectedPersonaId(event.target.value)}>
+              <option value="">{robot.fallbackPersona?.display_name || '普通助手（系统默认）'}</option>
+              {robot.personas.map((persona) => (
+                <option key={persona.id} value={persona.id}>
+                  {persona.display_name || persona.name}
+                  {persona.name && persona.display_name !== persona.name ? ` · ${persona.name}` : ''}
+                </option>
+              ))}
+            </select>
+          </label>
           <a className="icon-button" href="/memory.html" target="_blank" rel="noreferrer" title="打开记忆库">
             <Database size={16} />
           </a>
@@ -67,7 +82,163 @@ export function ChatPage({ videoRef, currentUser, onLogout }: Props) {
         <section className="conversation-column">
           <div className="mode-banner">
             <BrainCircuit size={18} />
-            <span>当前数字人主链路：FlashHead session/start → push_audio_chunk → video chunk 队列播放</span>
+            <span>当前数字人主链路：FlashHead 会话启动 → 推送音频片段 → 视频片段按队列播放</span>
+          </div>
+          <div className="persona-voice-panel">
+            <div className="persona-voice-head">
+              <strong>角色音色</strong>
+              <span>{robot.selectedPersona ? `${robot.selectedPersona.display_name || robot.selectedPersona.name}` : '系统默认普通助手'}</span>
+            </div>
+            {robot.selectedPersona && !robot.selectedPersona.is_builtin ? (
+              <div className="persona-voice-body">
+                <p>
+                  当前绑定：
+                  {robot.selectedPersona.voice_name || robot.selectedPersona.voice_id
+                    ? `${robot.selectedPersona.voice_name || robot.selectedPersona.voice_id}（${providerLabel(robot.selectedPersona.voice_provider || 'qwen3_tts')}）`
+                    : '默认音色'}
+                </p>
+                <div className="persona-voice-actions">
+                  <input
+                    value={robot.personaVoiceDraft}
+                    onChange={(event) => robot.setPersonaVoiceDraft(event.target.value)}
+                    placeholder="输入已有音色编号，例如 son_voice_001"
+                  />
+                  <button type="button" className="send-button" onClick={robot.saveSelectedPersonaVoice} disabled={robot.personaVoiceBusy}>
+                    保存音色
+                  </button>
+                  <button type="button" className="icon-text-button" onClick={robot.clearSelectedPersonaVoice} disabled={robot.personaVoiceBusy}>
+                    恢复默认
+                  </button>
+                </div>
+              </div>
+            ) : (
+              <p className="persona-voice-empty">未选择自定义角色，当前将使用系统默认音色。</p>
+            )}
+          </div>
+          <div className="persona-voice-panel">
+            <div className="persona-voice-head">
+              <strong>角色形象</strong>
+              <span>{robot.selectedPersona ? `${robot.selectedPersona.display_name || robot.selectedPersona.name}` : '系统默认数字人'}</span>
+            </div>
+            {robot.selectedPersona && !robot.selectedPersona.is_builtin ? (
+              <div className="persona-voice-body">
+                <p>
+                  当前绑定：
+                  {robot.selectedPersona.avatar_name || robot.selectedPersona.avatar_id
+                    ? `${robot.selectedPersona.avatar_name || robot.selectedPersona.avatar_id}（${providerLabel(robot.selectedPersona.avatar_provider || 'flashhead')}）`
+                    : '默认形象'}
+                </p>
+                {robot.selectedPersona.avatar_preview_url ? (
+                  <div className="persona-avatar-preview">
+                    <img src={robot.selectedPersona.avatar_preview_url} alt={robot.selectedPersona.avatar_name || robot.selectedPersona.avatar_id || '角色形象预览'} />
+                  </div>
+                ) : null}
+                <div className="persona-voice-actions">
+                  <input
+                    value={robot.personaAvatarDraft}
+                    onChange={(event) => robot.setPersonaAvatarDraft(event.target.value)}
+                    placeholder="输入已有形象编号，例如 son_avatar_001"
+                  />
+                  <input
+                    value={robot.personaAvatarPreviewDraft}
+                    onChange={(event) => robot.setPersonaAvatarPreviewDraft(event.target.value)}
+                    placeholder="可选：输入预览图地址"
+                  />
+                  <button type="button" className="send-button" onClick={robot.saveSelectedPersonaAvatar} disabled={robot.personaAvatarBusy}>
+                    保存形象
+                  </button>
+                  <button type="button" className="icon-text-button" onClick={robot.clearSelectedPersonaAvatar} disabled={robot.personaAvatarBusy}>
+                    恢复默认
+                  </button>
+                </div>
+              </div>
+            ) : (
+              <p className="persona-voice-empty">未选择自定义角色，当前将使用系统默认数字人形象。</p>
+            )}
+          </div>
+          <div className="persona-voice-panel">
+            <div className="persona-voice-head">
+              <strong>上传素材与任务</strong>
+              <span>{robot.selectedPersona ? '支持当前角色' : '请先选择角色'}</span>
+            </div>
+            {robot.selectedPersona && !robot.selectedPersona.is_builtin ? (
+              <div className="persona-voice-body">
+                <label className="persona-consent">
+                  <input
+                    type="checkbox"
+                    checked={robot.personaAssetConsentConfirmed}
+                    onChange={(event) => robot.setPersonaAssetConsentConfirmed(event.target.checked)}
+                  />
+                  <span>我已确认获得亲属授权，可上传其照片或音频样本用于音色/形象生成。</span>
+                </label>
+                <div className="persona-voice-actions">
+                  <input
+                    ref={voiceUploadRef}
+                    type="file"
+                    accept=".wav,.mp3,.m4a,.flac,audio/*"
+                    hidden
+                    onChange={(event) => {
+                      const file = event.target.files?.[0];
+                      if (file) void robot.uploadSelectedPersonaVoiceSample(file);
+                      event.currentTarget.value = '';
+                    }}
+                  />
+                  <input
+                    ref={avatarUploadRef}
+                    type="file"
+                    accept=".jpg,.jpeg,.png,.webp,image/*"
+                    hidden
+                    onChange={(event) => {
+                      const file = event.target.files?.[0];
+                      if (file) void robot.uploadSelectedPersonaAvatarImage(file);
+                      event.currentTarget.value = '';
+                    }}
+                  />
+                  <button type="button" className="icon-text-button" onClick={() => voiceUploadRef.current?.click()} disabled={robot.personaVoiceUploadBusy}>
+                    上传音频样本
+                  </button>
+                  <button type="button" className="icon-text-button" onClick={() => avatarUploadRef.current?.click()} disabled={robot.personaAvatarUploadBusy}>
+                    上传亲属照片
+                  </button>
+                </div>
+                <div className="persona-assets-grid">
+                  <section>
+                    <strong>音色资源</strong>
+                    {robot.personaAssets.voices.length ? (
+                      <ul className="persona-asset-list">
+                        {robot.personaAssets.voices.slice(0, 4).map((asset) => (
+                          <li key={asset.voice_id}>
+                            <span>{asset.voice_name || asset.voice_id}</span>
+                            <span>{assetStatusLabel(asset.status)}{asset.bound_to_persona ? ' · 已绑定' : ''}</span>
+                            {asset.error_message ? <em>{asset.error_message}</em> : null}
+                          </li>
+                        ))}
+                      </ul>
+                    ) : (
+                      <p className="persona-voice-empty">暂无音色资源</p>
+                    )}
+                  </section>
+                  <section>
+                    <strong>形象资源</strong>
+                    {robot.personaAssets.avatars.length ? (
+                      <ul className="persona-asset-list">
+                        {robot.personaAssets.avatars.slice(0, 4).map((asset) => (
+                          <li key={asset.avatar_id}>
+                            <span>{asset.avatar_name || asset.avatar_id}</span>
+                            <span>{assetStatusLabel(asset.status)}{asset.bound_to_persona ? ' · 已绑定' : ''}</span>
+                            {asset.error_message ? <em>{asset.error_message}</em> : null}
+                          </li>
+                        ))}
+                      </ul>
+                    ) : (
+                      <p className="persona-voice-empty">暂无形象资源</p>
+                    )}
+                  </section>
+                </div>
+              </div>
+            ) : (
+              <p className="persona-voice-empty">请选择自定义角色后再上传素材。</p>
+            )}
           </div>
           <ChatWindow messages={robot.messages} />
           <Composer busy={robot.busy} onSend={robot.sendText} onAudio={robot.sendAudioBlob} />

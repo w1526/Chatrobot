@@ -1,19 +1,19 @@
 import { useCallback, useEffect, useMemo, useRef, useState, type RefObject } from 'react';
-import type { ChatMessage, ReminderItem, StatusCardState, StatusKind, StreamEvent } from '../types';
-import { consumeNdjsonStream, getFaceStatus, getMemoryHealth, getReminders, pollReminders, resetFace, sendAudioChunk, sendAudioStream, sendTextStream, uploadFace } from '../services/api';
-import { asDisplay, digitalHumanEngineLabel } from '../services/format';
+import type { ChatMessage, Persona, PersonaAvatarAsset, PersonaVoiceAsset, ReminderItem, StatusCardState, StatusKind, StreamEvent } from '../types';
+import { bindPersonaAvatar, bindPersonaVoice, clearPersonaAvatar, clearPersonaVoice, consumeNdjsonStream, fetchAuthenticatedObjectUrl, getFaceStatus, getMemoryHealth, getPersonaAssets, getPersonas, getReminders, pollReminders, resetFace, sendAudioChunk, sendAudioStream, sendTextStream, uploadFace, uploadPersonaAvatarAsset, uploadPersonaVoiceAsset } from '../services/api';
+import { asDisplay, assetStatusLabel, digitalHumanEngineLabel, publicUrl } from '../services/format';
 import { getSessionId } from '../config';
 import { useTtsPlayer } from './useTtsPlayer';
 import { useAvatarQueue } from './useAvatarQueue';
 
 const statusTitles: Record<string, string> = {
-  asr: 'ASR 语音识别',
+  asr: '语音识别',
   intent: '意图识别',
   memory: '长期记忆',
-  mcp: 'MCP/联网搜索',
+  mcp: '联网搜索',
   emotion: '情绪识别',
   health: '异常检测',
-  tts: 'TTS 合成',
+  tts: '语音合成',
   playback: '音频播放',
   avatar: '2D 数字人',
   trace: '流程耗时',
@@ -78,6 +78,19 @@ export function useChatRobot(videoRef: RefObject<HTMLVideoElement | null>, userI
   const [voiceStatus, setVoiceStatus] = useState('默认音色');
   const [memoryHealth, setMemoryHealth] = useState<unknown>(null);
   const [reminders, setReminders] = useState<ReminderItem[]>([]);
+  const [personas, setPersonas] = useState<Persona[]>([]);
+  const [fallbackPersona, setFallbackPersona] = useState<Persona | null>(null);
+  const [sessionFaceUrl, setSessionFaceUrl] = useState('');
+  const [selectedPersonaId, setSelectedPersonaId] = useState('');
+  const [personaVoiceDraft, setPersonaVoiceDraft] = useState('');
+  const [personaVoiceBusy, setPersonaVoiceBusy] = useState(false);
+  const [personaAvatarDraft, setPersonaAvatarDraft] = useState('');
+  const [personaAvatarPreviewDraft, setPersonaAvatarPreviewDraft] = useState('');
+  const [personaAvatarBusy, setPersonaAvatarBusy] = useState(false);
+  const [personaAssets, setPersonaAssets] = useState<{ voices: PersonaVoiceAsset[]; avatars: PersonaAvatarAsset[] }>({ voices: [], avatars: [] });
+  const [personaAssetConsentConfirmed, setPersonaAssetConsentConfirmed] = useState(false);
+  const [personaVoiceUploadBusy, setPersonaVoiceUploadBusy] = useState(false);
+  const [personaAvatarUploadBusy, setPersonaAvatarUploadBusy] = useState(false);
   const abortRef = useRef<AbortController | null>(null);
   const currentTurnRef = useRef(0);
   const botMessageIdRef = useRef('');
@@ -96,6 +109,7 @@ export function useChatRobot(videoRef: RefObject<HTMLVideoElement | null>, userI
   const partialInFlightRef = useRef(false);
   const streamedPcmSegmentIdsRef = useRef(new Set<number>());
   const avatar = useAvatarQueue(videoRef);
+  const avatarFaceObjectUrlRef = useRef('');
 
   const setStatus = useCallback((key: string, status: StatusKind, badge: string, detail: unknown) => {
     setStatuses((prev) => ({
@@ -115,7 +129,7 @@ export function useChatRobot(videoRef: RefObject<HTMLVideoElement | null>, userI
   }, []);
 
   const onAudioLevel = useCallback((rms: number, playing: boolean) => {
-    setStatus('playback', playing ? 'processing' : 'waiting', playing ? '播放中' : '待命', playing ? `RMS ${rms.toFixed(4)}` : '音频播放队列空闲');
+    setStatus('playback', playing ? 'processing' : 'waiting', playing ? '播放中' : '待命', playing ? `音量 ${rms.toFixed(4)}` : '音频播放队列空闲');
   }, [setStatus]);
 
   const tts = useTtsPlayer(onAudioLevel);
@@ -124,7 +138,7 @@ export function useChatRobot(videoRef: RefObject<HTMLVideoElement | null>, userI
     setStatuses(defaultStatuses());
     setDebugLog([]);
     setPartialTranscript('');
-    setStatus('avatar', 'waiting', 'FlashHead 待命', 'FlashHead 会话式分段数字人待命。');
+    setStatus('avatar', 'waiting', '数字人待命', 'FlashHead 会话式分段数字人待命。');
   }, [setStatus]);
 
   const beginTurn = useCallback(async () => {
@@ -144,11 +158,30 @@ export function useChatRobot(videoRef: RefObject<HTMLVideoElement | null>, userI
     setReminders(items);
   }, [sessionId]);
 
+  const refreshPersonas = useCallback(async () => {
+    const data = await getPersonas(false).catch(() => null);
+    if (!data) {
+      setPersonas([]);
+      setFallbackPersona(null);
+      setSelectedPersonaId('');
+      return;
+    }
+    const items = Array.isArray(data.items) ? data.items.filter((item) => item?.is_active) : [];
+    const nextFallback = data.fallback_persona || null;
+    setPersonas(items);
+    setFallbackPersona(nextFallback);
+    setSelectedPersonaId((prev) => {
+      if (prev && items.some((item) => item.id === prev)) return prev;
+      const activeId = String(data.active_persona?.id || data.default_persona_id || '');
+      return items.some((item) => item.id === activeId) ? activeId : '';
+    });
+  }, []);
+
   const applyDone = useCallback((event: StreamEvent) => {
-    setStatus('intent', 'success', '完成', event.intent || 'chat');
+    setStatus('intent', 'success', '完成', event.intent || '对话');
     setStatus('memory', 'success', '完成', summarizeMemory(event));
     setStatus('mcp', event.need_external_search ? 'success' : 'waiting', event.need_external_search ? '已调用' : '未触发', summarizeMcp(event));
-    setStatus('emotion', 'success', '完成', event.emotion || 'neutral');
+    setStatus('emotion', 'success', '完成', event.emotion || '平稳');
     const risk = String(event.risk_level || 'low');
     setStatus('health', risk !== 'low' ? 'error' : 'success', risk !== 'low' ? '需关注' : '正常', {
       risk_level: risk,
@@ -158,8 +191,23 @@ export function useChatRobot(videoRef: RefObject<HTMLVideoElement | null>, userI
     });
     setStatus('tts', event.tts_audio_urls?.length ? 'success' : 'waiting', event.tts_audio_urls?.length ? '完成' : '无音频', {
       mode: event.tts_mode || 'preset',
+      voice_id: event.tts_voice_id || event.voice_id || '',
+      voice_provider: event.tts_voice_provider || event.voice_provider || 'default',
+      voice_fallback: !!event.voice_fallback,
+      voice_fallback_reason: event.voice_fallback_reason || '',
       segments: event.tts_segments || [],
       audio_urls: event.tts_audio_urls || [],
+    });
+    const digitalHuman = event.digital_human || {};
+    const avatarId = String(event.digital_human_avatar_id || event.avatar_id || (digitalHuman as Record<string, unknown>).avatar_id || '');
+    const avatarProvider = String(event.digital_human_avatar_provider || event.avatar_provider || (digitalHuman as Record<string, unknown>).avatar_provider || 'default');
+    setStatus('avatar', digitalHuman && Object.keys(digitalHuman).length ? 'success' : 'waiting', digitalHuman && Object.keys(digitalHuman).length ? '完成' : '默认', {
+      mode: (digitalHuman as Record<string, unknown>).mode || event.mode || '',
+      avatar_id: avatarId,
+      avatar_provider: avatarProvider,
+      avatar_fallback: !!event.avatar_fallback || !!(digitalHuman as Record<string, unknown>).avatar_fallback,
+      avatar_fallback_reason: event.avatar_fallback_reason || (digitalHuman as Record<string, unknown>).avatar_fallback_reason || '',
+      digital_human: digitalHuman,
     });
     setStatus('trace', event.node_timings?.length ? 'success' : 'waiting', '完成', event.node_timings || []);
     if (event.digital_human) {
@@ -188,8 +236,8 @@ export function useChatRobot(videoRef: RefObject<HTMLVideoElement | null>, userI
       await tts.pushPcm(String(event.pcm_b64), Number(event.sample_rate || 24000));
       return;
     }
-    if (event.type === 'tts_segment_queued') setStatus('tts', 'processing', '排队中', `#${event.segment_id}: ${event.text || ''}`);
-    if (event.type === 'tts_segment_start') setStatus('tts', 'processing', '合成中', `#${event.segment_id}: ${event.text || ''}`);
+    if (event.type === 'tts_segment_queued') setStatus('tts', 'processing', '排队中', `第 ${event.segment_id} 段：${event.text || ''}`);
+    if (event.type === 'tts_segment_start') setStatus('tts', 'processing', '合成中', `第 ${event.segment_id} 段：${event.text || ''}`);
     if (event.type === 'tts_segment_end') {
       setStatus('tts', 'success', '片段完成', event);
       const segmentId = Number(event.segment_id ?? -1);
@@ -234,7 +282,7 @@ export function useChatRobot(videoRef: RefObject<HTMLVideoElement | null>, userI
     if (!clean) return;
     const turnId = await beginTurn();
     resetPanels();
-    setStatus('asr', 'success', '文本输入', '本轮为文本输入，ASR 跳过');
+    setStatus('asr', 'success', '文本输入', '本轮为文本输入，已跳过语音识别');
     setStatus('intent', 'processing', '处理中', '正在执行意图识别与槽位提取');
     appendMessage('user', clean);
     botMessageIdRef.current = appendMessage('assistant', '', { streaming: true });
@@ -243,8 +291,8 @@ export function useChatRobot(videoRef: RefObject<HTMLVideoElement | null>, userI
     const controller = new AbortController();
     abortRef.current = controller;
     try {
-      const resp = await sendTextStream(sessionId, clean, controller.signal);
-      if (!resp.ok) throw new Error(`HTTP ${resp.status}`);
+      const resp = await sendTextStream(sessionId, clean, controller.signal, selectedPersonaId || undefined);
+      if (!resp.ok) throw new Error(`服务状态码 ${resp.status}`);
       await consumeNdjsonStream(resp, async (event) => {
         if (currentTurnRef.current !== turnId) return;
         await handleEvent(event);
@@ -261,7 +309,7 @@ export function useChatRobot(videoRef: RefObject<HTMLVideoElement | null>, userI
         setRuntimeState('idle');
       }
     }
-  }, [appendMessage, beginTurn, handleEvent, resetPanels, sessionId, setStatus]);
+  }, [appendMessage, beginTurn, handleEvent, resetPanels, selectedPersonaId, sessionId, setStatus]);
 
   const sendAudioBlob = useCallback(async (blob: Blob) => {
     const turnId = await beginTurn();
@@ -273,8 +321,8 @@ export function useChatRobot(videoRef: RefObject<HTMLVideoElement | null>, userI
     const controller = new AbortController();
     abortRef.current = controller;
     try {
-      const resp = await sendAudioStream(sessionId, blob, controller.signal);
-      if (!resp.ok) throw new Error(`HTTP ${resp.status}`);
+      const resp = await sendAudioStream(sessionId, blob, controller.signal, selectedPersonaId || undefined);
+      if (!resp.ok) throw new Error(`服务状态码 ${resp.status}`);
       await consumeNdjsonStream(resp, async (event) => {
         if (currentTurnRef.current !== turnId) return;
         await handleEvent(event);
@@ -291,7 +339,7 @@ export function useChatRobot(videoRef: RefObject<HTMLVideoElement | null>, userI
         setRuntimeState('idle');
       }
     }
-  }, [appendMessage, beginTurn, handleEvent, resetPanels, sessionId, setStatus]);
+  }, [appendMessage, beginTurn, handleEvent, resetPanels, selectedPersonaId, sessionId, setStatus]);
 
   const currentRms = useCallback(() => {
     const analyser = analyserRef.current;
@@ -321,8 +369,16 @@ export function useChatRobot(videoRef: RefObject<HTMLVideoElement | null>, userI
       botMessageIdRef.current = appendMessage('assistant', '', { streaming: true });
     }
     try {
-      const resp = await sendAudioChunk(sessionId, blob, chunkId, isFinal, true, isFinal ? controller?.signal : undefined);
-      if (!resp.ok) throw new Error(`HTTP ${resp.status}`);
+      const resp = await sendAudioChunk(
+        sessionId,
+        blob,
+        chunkId,
+        isFinal,
+        true,
+        isFinal ? controller?.signal : undefined,
+        selectedPersonaId || undefined,
+      );
+      if (!resp.ok) throw new Error(`服务状态码 ${resp.status}`);
       if (isFinal) {
         await consumeNdjsonStream(resp, async (event) => {
           if (turnId !== null && currentTurnRef.current !== turnId) return;
@@ -342,7 +398,7 @@ export function useChatRobot(videoRef: RefObject<HTMLVideoElement | null>, userI
         setRuntimeState('idle');
       }
     }
-  }, [appendMessage, beginTurn, handleEvent, sessionId, setStatus]);
+  }, [appendMessage, beginTurn, handleEvent, selectedPersonaId, sessionId, setStatus]);
 
   const stopSpeechSegment = useCallback(() => {
     const recorder = mediaRecorderRef.current;
@@ -411,12 +467,12 @@ export function useChatRobot(videoRef: RefObject<HTMLVideoElement | null>, userI
 
   const startRecording = useCallback(async () => {
     if (!navigator.mediaDevices?.getUserMedia || !window.MediaRecorder) {
-      appendMessage('assistant', '当前浏览器不支持网页录音或 MediaRecorder。', { error: true });
+      appendMessage('assistant', '当前浏览器不支持网页录音组件，无法开始录音。', { error: true });
       return;
     }
     const AudioContextCtor = window.AudioContext || window.webkitAudioContext;
     if (!AudioContextCtor) {
-      appendMessage('assistant', '当前浏览器不支持 Web Audio，无法进行 VAD 检测。', { error: true });
+      appendMessage('assistant', '当前浏览器不支持网页音频能力，无法进行语音活动检测。', { error: true });
       return;
     }
     const stream = await navigator.mediaDevices.getUserMedia({ audio: { echoCancellation: true, noiseSuppression: true, sampleRate: 16000 } });
@@ -431,7 +487,7 @@ export function useChatRobot(videoRef: RefObject<HTMLVideoElement | null>, userI
     vadBufferRef.current = new Float32Array(analyser.fftSize);
     chunkIdRef.current = 0;
     setRecording(true);
-    setStatus('asr', 'processing', '录音中', 'VAD 已启动，等待检测到说话');
+    setStatus('asr', 'processing', '录音中', '语音活动检测已启动，等待检测到说话');
     vadTimerRef.current = window.setInterval(() => {
       const now = Date.now();
       const rms = currentRms();
@@ -455,26 +511,84 @@ export function useChatRobot(videoRef: RefObject<HTMLVideoElement | null>, userI
   const uploadDigitalHumanFace = useCallback(async (file: File) => {
     const data = await uploadFace(sessionId, file);
     const imageUrl = String(data.image_url || (data.profile as Record<string, unknown> | undefined)?.image_url || '');
-    avatar.setFace(imageUrl ? `${imageUrl}${imageUrl.includes('?') ? '&' : '?'}t=${Date.now()}` : '');
-    setStatus('avatar', 'success', '头像已启用', '下一轮 FlashHead session 会使用该参考照片。');
-  }, [avatar, sessionId, setStatus]);
+    setSessionFaceUrl(imageUrl);
+    setStatus('avatar', 'success', '头像已启用', '下一轮 FlashHead 会话会使用该参考照片。');
+  }, [sessionId, setStatus]);
 
   const resetDigitalHumanFace = useCallback(async () => {
     await resetFace(sessionId);
-    avatar.setFace('');
-  }, [avatar, sessionId]);
+    setSessionFaceUrl('');
+  }, [sessionId]);
 
   const refreshFace = useCallback(async () => {
     const data = await getFaceStatus(sessionId).catch(() => ({}));
     const faceData = data as Record<string, unknown>;
     const profile = faceData.custom_face_enabled ? faceData.profile as Record<string, unknown> : null;
-    avatar.setFace(String(profile?.image_url || ''));
-  }, [avatar, sessionId]);
+    setSessionFaceUrl(String(profile?.image_url || ''));
+  }, [sessionId]);
 
   const refreshMemoryHealth = useCallback(async () => {
     const data = await getMemoryHealth().catch((error) => ({ error: error instanceof Error ? error.message : String(error) }));
     setMemoryHealth(data);
   }, []);
+
+  const updateSelectedPersonaVoice = useCallback(async () => {
+    if (!selectedPersonaId) return;
+    const voiceId = personaVoiceDraft.trim();
+    if (!voiceId) {
+      await clearPersonaVoice(selectedPersonaId);
+    } else {
+      await bindPersonaVoice(selectedPersonaId, {
+        voice_id: voiceId,
+        voice_name: voiceId,
+        voice_provider: 'qwen3_tts',
+        voice_config: {},
+      });
+    }
+    await refreshPersonas();
+  }, [personaVoiceDraft, refreshPersonas, selectedPersonaId]);
+
+  const clearSelectedPersonaVoice = useCallback(async () => {
+    if (!selectedPersonaId) return;
+    await clearPersonaVoice(selectedPersonaId);
+    await refreshPersonas();
+  }, [refreshPersonas, selectedPersonaId]);
+
+  const updateSelectedPersonaAvatar = useCallback(async () => {
+    if (!selectedPersonaId) return;
+    const avatarId = personaAvatarDraft.trim();
+    const currentAvatarProvider = personas.find((item) => item.id === selectedPersonaId)?.avatar_provider || 'flashhead';
+    if (!avatarId) {
+      await clearPersonaAvatar(selectedPersonaId);
+    } else {
+      await bindPersonaAvatar(selectedPersonaId, {
+        avatar_id: avatarId,
+        avatar_name: avatarId,
+        avatar_provider: currentAvatarProvider,
+        avatar_config: {},
+        avatar_preview_url: personaAvatarPreviewDraft.trim(),
+      });
+    }
+    await refreshPersonas();
+  }, [personaAvatarDraft, personaAvatarPreviewDraft, personas, refreshPersonas, selectedPersonaId]);
+
+  const clearSelectedPersonaAvatar = useCallback(async () => {
+    if (!selectedPersonaId) return;
+    await clearPersonaAvatar(selectedPersonaId);
+    await refreshPersonas();
+  }, [refreshPersonas, selectedPersonaId]);
+
+  const refreshPersonaAssets = useCallback(async () => {
+    if (!selectedPersonaId) {
+      setPersonaAssets({ voices: [], avatars: [] });
+      return;
+    }
+    const data = await getPersonaAssets(selectedPersonaId).catch(() => ({ voices: [], avatars: [] }));
+    setPersonaAssets({
+      voices: Array.isArray(data.voices) ? data.voices : [],
+      avatars: Array.isArray(data.avatars) ? data.avatars : [],
+    });
+  }, [selectedPersonaId]);
 
   const interrupt = useCallback(() => {
     currentTurnRef.current += 1;
@@ -496,12 +610,71 @@ export function useChatRobot(videoRef: RefObject<HTMLVideoElement | null>, userI
     setSessionId((prev) => (prev === nextSessionId ? prev : nextSessionId));
   }, [userId]);
 
+  const selectedPersona = useMemo(
+    () => personas.find((item) => item.id === selectedPersonaId) || (selectedPersonaId ? null : fallbackPersona),
+    [fallbackPersona, personas, selectedPersonaId],
+  );
+  const selectedPersonaAvatarPreview = selectedPersona?.avatar_preview_url || '';
+
   useEffect(() => {
-    void refreshFace();
+    let cancelled = false;
+    const rawUrl = sessionFaceUrl || selectedPersonaAvatarPreview || '';
+    const previousObjectUrl = avatarFaceObjectUrlRef.current;
+    avatarFaceObjectUrlRef.current = '';
+    if (previousObjectUrl) URL.revokeObjectURL(previousObjectUrl);
+
+    if (!rawUrl) {
+      avatar.setFace('');
+      return () => {
+        cancelled = true;
+      };
+    }
+
+    avatar.setFace(publicUrl(rawUrl));
+    void fetchAuthenticatedObjectUrl(rawUrl)
+      .then((objectUrl) => {
+        if (cancelled) {
+          if (objectUrl.startsWith('blob:')) URL.revokeObjectURL(objectUrl);
+          return;
+        }
+        if (objectUrl.startsWith('blob:')) avatarFaceObjectUrlRef.current = objectUrl;
+        avatar.setFace(objectUrl || publicUrl(rawUrl));
+      })
+      .catch(() => {
+        if (!cancelled) avatar.setFace(publicUrl(rawUrl));
+      });
+
+    return () => {
+      cancelled = true;
+    };
+  }, [avatar.setFace, selectedPersonaAvatarPreview, sessionFaceUrl]);
+
+  useEffect(() => () => {
+    if (avatarFaceObjectUrlRef.current) {
+      URL.revokeObjectURL(avatarFaceObjectUrlRef.current);
+      avatarFaceObjectUrlRef.current = '';
+    }
+  }, []);
+
+  useEffect(() => {
+    setPersonaVoiceDraft(String(selectedPersona?.voice_id || ''));
+  }, [selectedPersona?.id, selectedPersona?.voice_id]);
+
+  useEffect(() => {
+    setPersonaAvatarDraft(String(selectedPersona?.avatar_id || ''));
+    setPersonaAvatarPreviewDraft(String(selectedPersona?.avatar_preview_url || ''));
+  }, [selectedPersona?.avatar_id, selectedPersona?.avatar_preview_url, selectedPersona?.id]);
+
+  useEffect(() => {
     void refreshMemoryHealth();
     void refreshReminders();
+    void refreshPersonas();
     return () => stopRecording();
-  }, [refreshFace, refreshMemoryHealth, refreshReminders, stopRecording]);
+  }, [refreshMemoryHealth, refreshPersonas, refreshReminders, stopRecording]);
+
+  useEffect(() => {
+    void refreshFace();
+  }, [refreshFace]);
 
   useEffect(() => {
     const timer = window.setInterval(() => {
@@ -517,6 +690,111 @@ export function useChatRobot(videoRef: RefObject<HTMLVideoElement | null>, userI
     }, 15000);
     return () => window.clearInterval(timer);
   }, [appendMessage, refreshReminders, sessionId, setStatus]);
+
+  useEffect(() => {
+    if (!selectedPersonaId) {
+      setPersonaAssets({ voices: [], avatars: [] });
+      return undefined;
+    }
+    void refreshPersonaAssets();
+    const timer = window.setInterval(() => {
+      void refreshPersonaAssets();
+    }, 2500);
+    return () => window.clearInterval(timer);
+  }, [refreshPersonaAssets, selectedPersonaId]);
+
+  const saveSelectedPersonaVoice = useCallback(async () => {
+    try {
+      setPersonaVoiceBusy(true);
+      await updateSelectedPersonaVoice();
+      setStatus('tts', 'success', '音色已更新', selectedPersonaId ? `角色音色绑定已保存：${personaVoiceDraft.trim() || '默认音色'}` : '未选择角色');
+    } catch (error) {
+      setStatus('tts', 'error', '音色保存失败', error instanceof Error ? error.message : String(error));
+    } finally {
+      setPersonaVoiceBusy(false);
+    }
+  }, [personaVoiceDraft, selectedPersonaId, setStatus, updateSelectedPersonaVoice]);
+
+  const resetSelectedPersonaVoice = useCallback(async () => {
+    try {
+      setPersonaVoiceBusy(true);
+      await clearSelectedPersonaVoice();
+      setPersonaVoiceDraft('');
+      setStatus('tts', 'success', '已恢复默认', '当前角色已恢复系统默认音色');
+    } catch (error) {
+      setStatus('tts', 'error', '恢复默认失败', error instanceof Error ? error.message : String(error));
+    } finally {
+      setPersonaVoiceBusy(false);
+    }
+  }, [clearSelectedPersonaVoice, setStatus]);
+
+  const saveSelectedPersonaAvatar = useCallback(async () => {
+    try {
+      setPersonaAvatarBusy(true);
+      await updateSelectedPersonaAvatar();
+      setStatus('avatar', 'success', '形象已更新', selectedPersonaId ? `角色形象绑定已保存：${personaAvatarDraft.trim() || '默认形象'}` : '未选择角色');
+    } catch (error) {
+      setStatus('avatar', 'error', '形象保存失败', error instanceof Error ? error.message : String(error));
+    } finally {
+      setPersonaAvatarBusy(false);
+    }
+  }, [personaAvatarDraft, selectedPersonaId, setStatus, updateSelectedPersonaAvatar]);
+
+  const resetSelectedPersonaAvatar = useCallback(async () => {
+    try {
+      setPersonaAvatarBusy(true);
+      await clearSelectedPersonaAvatar();
+      setPersonaAvatarDraft('');
+      setPersonaAvatarPreviewDraft('');
+      setStatus('avatar', 'success', '已恢复默认', '当前角色已恢复系统默认数字人形象');
+    } catch (error) {
+      setStatus('avatar', 'error', '恢复默认失败', error instanceof Error ? error.message : String(error));
+    } finally {
+      setPersonaAvatarBusy(false);
+    }
+  }, [clearSelectedPersonaAvatar, setStatus]);
+
+  const uploadSelectedPersonaVoiceSample = useCallback(async (file: File) => {
+    if (!selectedPersonaId) return;
+    try {
+      setPersonaVoiceUploadBusy(true);
+      const result = await uploadPersonaVoiceAsset(
+        selectedPersonaId,
+        file,
+        personaAssetConsentConfirmed,
+        file.name.replace(/\.[^.]+$/, ''),
+        selectedPersona?.voice_provider || 'qwen3_tts',
+      );
+      await refreshPersonaAssets();
+      await refreshPersonas();
+      setStatus('tts', 'success', '素材已上传', `音色任务已创建：${result.voice_id}（${assetStatusLabel(result.status)}）`);
+    } catch (error) {
+      setStatus('tts', 'error', '音色上传失败', error instanceof Error ? error.message : String(error));
+    } finally {
+      setPersonaVoiceUploadBusy(false);
+    }
+  }, [personaAssetConsentConfirmed, refreshPersonaAssets, refreshPersonas, selectedPersona?.voice_provider, selectedPersonaId, setStatus]);
+
+  const uploadSelectedPersonaAvatarImage = useCallback(async (file: File) => {
+    if (!selectedPersonaId) return;
+    try {
+      setPersonaAvatarUploadBusy(true);
+      const result = await uploadPersonaAvatarAsset(
+        selectedPersonaId,
+        file,
+        personaAssetConsentConfirmed,
+        file.name.replace(/\.[^.]+$/, ''),
+        selectedPersona?.avatar_provider || 'flashhead',
+      );
+      await refreshPersonaAssets();
+      await refreshPersonas();
+      setStatus('avatar', 'success', '素材已上传', `形象任务已创建：${result.avatar_id}（${assetStatusLabel(result.status)}）`);
+    } catch (error) {
+      setStatus('avatar', 'error', '形象上传失败', error instanceof Error ? error.message : String(error));
+    } finally {
+      setPersonaAvatarUploadBusy(false);
+    }
+  }, [personaAssetConsentConfirmed, refreshPersonaAssets, refreshPersonas, selectedPersona?.avatar_provider, selectedPersonaId, setStatus]);
 
   const statusList = useMemo(() => Object.values(statuses), [statuses]);
   const canInterrupt = busy || tts.status === 'playing' || avatar.state.playing || avatar.state.queueSize > 0;
@@ -535,9 +813,33 @@ export function useChatRobot(videoRef: RefObject<HTMLVideoElement | null>, userI
     voiceStatus,
     memoryHealth,
     reminders,
+    personas,
+    fallbackPersona,
+    selectedPersona,
+    selectedPersonaId,
+    personaVoiceDraft,
+    personaVoiceBusy,
+    personaAvatarDraft,
+    personaAvatarPreviewDraft,
+    personaAvatarBusy,
+    personaAssets,
+    personaAssetConsentConfirmed,
+    personaVoiceUploadBusy,
+    personaAvatarUploadBusy,
     avatarState: avatar.state,
     sendText,
     sendAudioBlob,
+    setSelectedPersonaId,
+    setPersonaVoiceDraft,
+    saveSelectedPersonaVoice,
+    clearSelectedPersonaVoice: resetSelectedPersonaVoice,
+    setPersonaAvatarDraft,
+    setPersonaAvatarPreviewDraft,
+    saveSelectedPersonaAvatar,
+    clearSelectedPersonaAvatar: resetSelectedPersonaAvatar,
+    setPersonaAssetConsentConfirmed,
+    uploadSelectedPersonaVoiceSample,
+    uploadSelectedPersonaAvatarImage,
     toggleRecording,
     interrupt,
     uploadDigitalHumanFace,

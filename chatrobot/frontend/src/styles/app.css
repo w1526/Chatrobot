@@ -141,6 +141,31 @@ h3 {
   gap: 6px;
 }
 
+.persona-picker {
+  display: inline-flex;
+  align-items: center;
+  gap: 8px;
+  min-height: 30px;
+  padding: 4px 8px;
+  border-radius: 8px;
+  border: 1px solid #d9dfd4;
+  background: #fffef9;
+  color: #31443c;
+  font-size: 13px;
+}
+
+.persona-picker span {
+  color: #66736d;
+}
+
+.persona-picker select {
+  border: none;
+  background: transparent;
+  color: #1f342d;
+  min-width: 120px;
+  outline: none;
+}
+
 .connection-pill {
   gap: 6px;
 }
@@ -181,7 +206,8 @@ h3 {
 .mini-panel,
 .debug-panel,
 .chat-window,
-.composer {
+.composer,
+.persona-voice-panel {
   background: rgba(255, 255, 255, 0.88);
   border: 1px solid #dfe5da;
   border-radius: 8px;
@@ -405,6 +431,104 @@ h3 {
   color: #215c42;
   text-decoration: none;
   font-size: 13px;
+}
+
+.persona-voice-panel {
+  padding: 12px 14px;
+}
+
+.persona-voice-head,
+.persona-voice-actions {
+  display: flex;
+  align-items: center;
+}
+
+.persona-voice-head {
+  justify-content: space-between;
+  gap: 12px;
+  margin-bottom: 8px;
+}
+
+.persona-voice-head span,
+.persona-voice-body p,
+.persona-voice-empty {
+  color: #66736d;
+  font-size: 13px;
+}
+
+.persona-voice-actions {
+  gap: 8px;
+  flex-wrap: wrap;
+}
+
+.persona-voice-actions input {
+  flex: 1;
+  min-width: 220px;
+  min-height: 40px;
+  border: 1px solid #d7dfd3;
+  border-radius: 8px;
+  padding: 0 12px;
+  background: #fffef9;
+  color: #1d2522;
+}
+
+.persona-avatar-preview {
+  margin: 10px 0 12px;
+  width: min(180px, 100%);
+  aspect-ratio: 4 / 5;
+  border-radius: 8px;
+  overflow: hidden;
+  border: 1px solid #d7dfd3;
+  background: #f7faf4;
+}
+
+.persona-avatar-preview img {
+  width: 100%;
+  height: 100%;
+  object-fit: cover;
+  display: block;
+}
+
+.persona-consent {
+  display: flex;
+  align-items: flex-start;
+  gap: 10px;
+  margin: 4px 0 14px;
+  color: #41514a;
+  font-size: 13px;
+}
+
+.persona-assets-grid {
+  display: grid;
+  grid-template-columns: repeat(2, minmax(0, 1fr));
+  gap: 12px;
+  margin-top: 14px;
+}
+
+.persona-asset-list {
+  list-style: none;
+  margin: 8px 0 0;
+  padding: 0;
+  display: flex;
+  flex-direction: column;
+  gap: 8px;
+}
+
+.persona-asset-list li {
+  display: flex;
+  flex-direction: column;
+  gap: 2px;
+  padding: 8px 10px;
+  border: 1px solid #d7dfd3;
+  border-radius: 8px;
+  background: #fffef9;
+  color: #1d2522;
+  font-size: 13px;
+}
+
+.persona-asset-list em {
+  color: #8a332b;
+  font-style: normal;
 }
 
 .composer {

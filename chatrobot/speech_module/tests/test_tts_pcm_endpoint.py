@@ -74,6 +74,35 @@ class TTSPCMEndpointTest(unittest.TestCase):
         self.assertGreater(len(pcm), 0)
         self.assertEqual(len(pcm) % 2, 0)
 
+    def test_synthesize_pcm_accepts_voice_binding_fields(self):
+        req = main.TTSRequest(
+            text='你好。',
+            speaker='default',
+            emotion='neutral',
+            voice_id='son_voice_001',
+            voice_provider='qwen3_tts',
+            voice_config={},
+        )
+        data = asyncio.run(main.synthesize_speech_pcm(req))
+        self.assertTrue(data['ok'])
+        self.assertEqual(data['voice_id_requested'], 'son_voice_001')
+        self.assertEqual(data['voice_provider_requested'], 'qwen3_tts')
+        self.assertTrue(data['persona_voice_used'])
+
+    def test_unsupported_voice_provider_falls_back_to_default(self):
+        req = main.TTSRequest(
+            text='你好。',
+            speaker='default',
+            emotion='neutral',
+            voice_id='son_voice_001',
+            voice_provider='cosyvoice',
+            voice_config={},
+        )
+        data = asyncio.run(main.synthesize_speech_pcm(req))
+        self.assertTrue(data['ok'])
+        self.assertTrue(data['voice_fallback'])
+        self.assertEqual(data['voice_provider_used'], 'default')
+
     def test_clone_pcm_contract(self):
         ref = main.QWEN_TTS_OUTPUT_DIR / 'fake-ref.wav'
         ref.parent.mkdir(parents=True, exist_ok=True)

@@ -1,4 +1,5 @@
 import unittest
+import base64
 
 import cognitive_module.main as main
 
@@ -111,6 +112,20 @@ class FakeRealtimeResponse:
 
 
 class DigitalHumanIntegrationTest(unittest.TestCase):
+    @staticmethod
+    def _pcm_event(segment_id, byte_count, sample_rate=1000, text="你好。", quick_ack=False):
+        return (
+            {
+                "type": "audio_chunk",
+                "segment_id": segment_id,
+                "text": text,
+                "sample_rate": sample_rate,
+                "pcm_b64": base64.b64encode(b"\x01\x00" * (byte_count // 2)).decode("ascii"),
+                "byte_length": byte_count,
+            },
+            {segment_id: {"quick_ack": quick_ack}},
+        )
+
     def test_face_upload_accepts_octet_stream_jpeg(self):
         image_bytes = b"\xff\xd8\xff\xe0" + b"jpeg-bytes" + b"\xff\xd9"
 
@@ -172,6 +187,93 @@ class DigitalHumanIntegrationTest(unittest.TestCase):
         self.assertTrue(str(out["poll_url"]).startswith("/api/tasks/"))
         self.assertEqual(captured["json"]["audio_urls"], ["/audio/a.wav", "/audio/b.wav"])
         self.assertEqual(captured["json"]["emotion"], "positive")
+
+    def test_persona_avatar_binding_is_forwarded_to_vision_service(self):
+        old_enabled = main.DIGITAL_HUMAN_CLIENT_ENABLED
+        old_post = main.requests.post
+        captured = {}
+
+        def fake_post(url, json, timeout):
+            captured["url"] = url
+            captured["json"] = json
+            return FakeResponse()
+
+        try:
+            main.DIGITAL_HUMAN_CLIENT_ENABLED = True
+            main.requests.post = fake_post
+            state = {
+                "session_id": "u1",
+                "response": "你好",
+                "emotion": "positive",
+                "tts_audio_url": "/audio/a.wav",
+                "tts_audio_urls": ["/audio/a.wav"],
+                "persona": {
+                    "id": "persona_son",
+                    "persona_id": "persona_son",
+                    "user_id": "u1",
+                    "avatar_id": "son_avatar_001",
+                    "avatar_provider": "flashhead",
+                    "avatar_config": {},
+                },
+            }
+            out = main._generate_digital_human(state)
+        finally:
+            main.requests.post = old_post
+            main.DIGITAL_HUMAN_CLIENT_ENABLED = old_enabled
+
+        self.assertTrue(out["ok"])
+        self.assertEqual(captured["json"]["avatar_id"], "son_avatar_001")
+        self.assertEqual(captured["json"]["avatar_provider"], "flashhead")
+        self.assertEqual(captured["json"]["mode"], "flashhead_2d")
+        self.assertEqual(out["avatar_id_requested"], "son_avatar_001")
+        self.assertEqual(out["avatar_id"], "son_avatar_001")
+
+    def test_persona_avatar_failure_falls_back_to_default(self):
+        old_enabled = main.DIGITAL_HUMAN_CLIENT_ENABLED
+        old_post = main.requests.post
+        calls = []
+
+        class FailingAvatarResponse:
+            status_code = 500
+            headers = {"content-type": "application/json"}
+
+            def json(self):
+                return {"status": "error", "message": "avatar_not_found", "mode": "flashhead_2d"}
+
+        def fake_post(url, json, timeout):
+            calls.append(dict(json))
+            if len(calls) == 1:
+                return FailingAvatarResponse()
+            return FakeResponse()
+
+        try:
+            main.DIGITAL_HUMAN_CLIENT_ENABLED = True
+            main.requests.post = fake_post
+            state = {
+                "session_id": "u1",
+                "response": "你好",
+                "emotion": "positive",
+                "tts_audio_url": "/audio/a.wav",
+                "tts_audio_urls": ["/audio/a.wav"],
+                "persona": {
+                    "id": "persona_son",
+                    "persona_id": "persona_son",
+                    "user_id": "u1",
+                    "avatar_id": "bad_avatar",
+                    "avatar_provider": "flashhead",
+                    "avatar_config": {},
+                },
+            }
+            out = main._generate_digital_human(state)
+        finally:
+            main.requests.post = old_post
+            main.DIGITAL_HUMAN_CLIENT_ENABLED = old_enabled
+
+        self.assertTrue(out["ok"])
+        self.assertTrue(out["avatar_fallback"])
+        self.assertEqual(out["avatar_provider"], "default")
+        self.assertEqual(calls[0]["avatar_id"], "bad_avatar")
+        self.assertNotIn("avatar_id", calls[1])
 
     def test_segment_streamer_emits_segment_events(self):
         old_enabled = main.DIGITAL_HUMAN_CLIENT_ENABLED
@@ -351,6 +453,162 @@ class DigitalHumanIntegrationTest(unittest.TestCase):
             main.DIGITAL_HUMAN_2D_SEGMENT_MODE = old_segment_mode
 
         self.assertTrue(any(evt.get("type") == "digital_human_stream" for evt in events))
+
+    def test_flashhead_pcm_stream_flushes_micro_chunks_and_final_tail(self):
+        old_enabled = main.DIGITAL_HUMAN_CLIENT_ENABLED
+        old_2d_enabled = main.DIGITAL_HUMAN_2D_ENABLED
+        old_segment_mode = main.DIGITAL_HUMAN_2D_SEGMENT_MODE
+        old_pcm = main.DIGITAL_HUMAN_FLASHHEAD_PCM_STREAM
+        old_first_ms = main.DIGITAL_HUMAN_FLASHHEAD_FIRST_CHUNK_MS
+        old_chunk_ms = main.DIGITAL_HUMAN_FLASHHEAD_CHUNK_MS
+        old_min_ms = main.DIGITAL_HUMAN_FLASHHEAD_MIN_FLUSH_MS
+        old_post = main.requests.post
+        chunks = []
+
+        def fake_post(url, json, timeout):
+            if url.endswith("/flashhead/session/start"):
+                return FakeFlashHeadStartResponse()
+            if url.endswith("/flashhead/session/push_audio_chunk"):
+                chunks.append(dict(json))
+                return FakeFlashHeadChunkResponse(segment_index=int(json.get("chunk_index") or 0), ok=True)
+            if url.endswith("/flashhead/session/finish"):
+                return FakeFlashHeadFinishResponse()
+            self.fail(f"unexpected url: {url}")
+
+        try:
+            main.DIGITAL_HUMAN_CLIENT_ENABLED = True
+            main.DIGITAL_HUMAN_2D_ENABLED = True
+            main.DIGITAL_HUMAN_2D_SEGMENT_MODE = True
+            main.DIGITAL_HUMAN_FLASHHEAD_PCM_STREAM = True
+            main.DIGITAL_HUMAN_FLASHHEAD_FIRST_CHUNK_MS = 1000
+            main.DIGITAL_HUMAN_FLASHHEAD_CHUNK_MS = 1200
+            main.DIGITAL_HUMAN_FLASHHEAD_MIN_FLUSH_MS = 700
+            main.requests.post = fake_post
+            streamer = main.DigitalHumanSegmentEventStreamer("u1", 1, "neutral", "flashhead_2d")
+
+            evt, meta = self._pcm_event(0, 600 * 2)
+            streamer.enqueue_from_tts_event(evt, meta)
+            self.assertEqual(streamer.segment_count, 0)
+            evt, meta = self._pcm_event(0, 600 * 2)
+            streamer.enqueue_from_tts_event(evt, meta)
+            self.assertEqual(streamer.segment_count, 1)
+
+            evt, meta = self._pcm_event(1, 400 * 2, text="再见。")
+            streamer.enqueue_from_tts_event(evt, meta)
+            streamer.enqueue_from_tts_event({"type": "tts_segment_end", "segment_id": 1, "text": "再见。", "sample_rate": 1000}, {1: {"quick_ack": False}})
+            self.assertEqual(streamer.segment_count, 1)
+            streamer.finish()
+            events = list(streamer.iter_until_done())
+        finally:
+            main.requests.post = old_post
+            main.DIGITAL_HUMAN_CLIENT_ENABLED = old_enabled
+            main.DIGITAL_HUMAN_2D_ENABLED = old_2d_enabled
+            main.DIGITAL_HUMAN_2D_SEGMENT_MODE = old_segment_mode
+            main.DIGITAL_HUMAN_FLASHHEAD_PCM_STREAM = old_pcm
+            main.DIGITAL_HUMAN_FLASHHEAD_FIRST_CHUNK_MS = old_first_ms
+            main.DIGITAL_HUMAN_FLASHHEAD_CHUNK_MS = old_chunk_ms
+            main.DIGITAL_HUMAN_FLASHHEAD_MIN_FLUSH_MS = old_min_ms
+
+        self.assertEqual(len(chunks), 2)
+        self.assertEqual([chunk["chunk_index"] for chunk in chunks], [0, 1])
+        self.assertTrue(all(chunk.get("audio_b64") for chunk in chunks))
+        self.assertFalse(any(chunk.get("audio_url") for chunk in chunks))
+        segments = [evt for evt in events if evt.get("type") == "digital_human_segment"]
+        self.assertEqual([evt.get("segment_index") for evt in segments], [0, 1])
+        done = [evt for evt in events if evt.get("type") == "digital_human_segment_done"][-1]
+        self.assertEqual(done.get("total_segments"), 2)
+        self.assertEqual(done.get("success_segments"), 2)
+        self.assertEqual(done.get("metrics", {}).get("pcm_micro_chunk_count"), 2)
+
+    def test_flashhead_pcm_stream_ignores_quick_ack(self):
+        old_enabled = main.DIGITAL_HUMAN_CLIENT_ENABLED
+        old_2d_enabled = main.DIGITAL_HUMAN_2D_ENABLED
+        old_segment_mode = main.DIGITAL_HUMAN_2D_SEGMENT_MODE
+        old_pcm = main.DIGITAL_HUMAN_FLASHHEAD_PCM_STREAM
+        old_first_ms = main.DIGITAL_HUMAN_FLASHHEAD_FIRST_CHUNK_MS
+        old_post = main.requests.post
+        calls = []
+
+        def fake_post(url, json, timeout):
+            calls.append(url)
+            return FakeFlashHeadStartResponse()
+
+        try:
+            main.DIGITAL_HUMAN_CLIENT_ENABLED = True
+            main.DIGITAL_HUMAN_2D_ENABLED = True
+            main.DIGITAL_HUMAN_2D_SEGMENT_MODE = True
+            main.DIGITAL_HUMAN_FLASHHEAD_PCM_STREAM = True
+            main.DIGITAL_HUMAN_FLASHHEAD_FIRST_CHUNK_MS = 100
+            main.requests.post = fake_post
+            streamer = main.DigitalHumanSegmentEventStreamer("u1", 1, "neutral", "flashhead_2d")
+            evt, meta = self._pcm_event(0, 400 * 2, quick_ack=True)
+            streamer.enqueue_from_tts_event(evt, meta)
+            streamer.enqueue_from_tts_event({"type": "tts_segment_end", "segment_id": 0, "sample_rate": 1000}, {0: {"quick_ack": True}})
+            streamer.finish()
+            events = list(streamer.iter_until_done())
+        finally:
+            main.requests.post = old_post
+            main.DIGITAL_HUMAN_CLIENT_ENABLED = old_enabled
+            main.DIGITAL_HUMAN_2D_ENABLED = old_2d_enabled
+            main.DIGITAL_HUMAN_2D_SEGMENT_MODE = old_segment_mode
+            main.DIGITAL_HUMAN_FLASHHEAD_PCM_STREAM = old_pcm
+            main.DIGITAL_HUMAN_FLASHHEAD_FIRST_CHUNK_MS = old_first_ms
+
+        self.assertEqual(calls, [])
+        self.assertFalse(any(evt.get("type") == "digital_human_segment" for evt in events))
+        done = [evt for evt in events if evt.get("type") == "digital_human_segment_done"][-1]
+        self.assertEqual(done.get("total_segments"), 0)
+
+    def test_flashhead_pcm_stream_failure_continues_to_later_chunk(self):
+        old_enabled = main.DIGITAL_HUMAN_CLIENT_ENABLED
+        old_2d_enabled = main.DIGITAL_HUMAN_2D_ENABLED
+        old_segment_mode = main.DIGITAL_HUMAN_2D_SEGMENT_MODE
+        old_pcm = main.DIGITAL_HUMAN_FLASHHEAD_PCM_STREAM
+        old_first_ms = main.DIGITAL_HUMAN_FLASHHEAD_FIRST_CHUNK_MS
+        old_chunk_ms = main.DIGITAL_HUMAN_FLASHHEAD_CHUNK_MS
+        old_post = main.requests.post
+        chunk_calls = []
+
+        def fake_post(url, json, timeout):
+            if url.endswith("/flashhead/session/start"):
+                return FakeFlashHeadStartResponse()
+            if url.endswith("/flashhead/session/push_audio_chunk"):
+                chunk_calls.append(dict(json))
+                return FakeFlashHeadChunkResponse(segment_index=int(json.get("chunk_index") or 0), ok=len(chunk_calls) > 1)
+            if url.endswith("/flashhead/session/finish"):
+                return FakeFlashHeadFinishResponse()
+            self.fail(f"unexpected url: {url}")
+
+        try:
+            main.DIGITAL_HUMAN_CLIENT_ENABLED = True
+            main.DIGITAL_HUMAN_2D_ENABLED = True
+            main.DIGITAL_HUMAN_2D_SEGMENT_MODE = True
+            main.DIGITAL_HUMAN_FLASHHEAD_PCM_STREAM = True
+            main.DIGITAL_HUMAN_FLASHHEAD_FIRST_CHUNK_MS = 100
+            main.DIGITAL_HUMAN_FLASHHEAD_CHUNK_MS = 100
+            main.requests.post = fake_post
+            streamer = main.DigitalHumanSegmentEventStreamer("u1", 1, "neutral", "flashhead_2d")
+            evt, meta = self._pcm_event(0, 200 * 2)
+            streamer.enqueue_from_tts_event(evt, meta)
+            evt, meta = self._pcm_event(1, 200 * 2, text="第二段。")
+            streamer.enqueue_from_tts_event(evt, meta)
+            streamer.finish()
+            events = list(streamer.iter_until_done())
+        finally:
+            main.requests.post = old_post
+            main.DIGITAL_HUMAN_CLIENT_ENABLED = old_enabled
+            main.DIGITAL_HUMAN_2D_ENABLED = old_2d_enabled
+            main.DIGITAL_HUMAN_2D_SEGMENT_MODE = old_segment_mode
+            main.DIGITAL_HUMAN_FLASHHEAD_PCM_STREAM = old_pcm
+            main.DIGITAL_HUMAN_FLASHHEAD_FIRST_CHUNK_MS = old_first_ms
+            main.DIGITAL_HUMAN_FLASHHEAD_CHUNK_MS = old_chunk_ms
+
+        self.assertEqual(len(chunk_calls), 2)
+        self.assertTrue(any(evt.get("type") == "digital_human_segment_error" for evt in events))
+        self.assertTrue(any(evt.get("type") == "digital_human_segment" and evt.get("segment_index") == 1 for evt in events))
+        done = [evt for evt in events if evt.get("type") == "digital_human_segment_done"][-1]
+        self.assertEqual(done.get("success_segments"), 1)
+        self.assertEqual(done.get("failed_segments"), 1)
 
 
 if __name__ == "__main__":

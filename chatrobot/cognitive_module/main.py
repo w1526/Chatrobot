@@ -4,6 +4,7 @@ from __future__ import annotations
 import concurrent.futures
 import base64
 import hashlib
+import io
 import json
 import logging
 import operator
@@ -465,6 +466,31 @@ try:
     )
 except ValueError:
     DIGITAL_HUMAN_FLASHHEAD_TIMEOUT = max(DIGITAL_HUMAN_CLIENT_TIMEOUT, 1800)
+DIGITAL_HUMAN_FLASHHEAD_PCM_STREAM = os.getenv(
+    'DIGITAL_HUMAN_FLASHHEAD_PCM_STREAM',
+    '1',
+).strip().lower() in ('1', 'true', 'yes', 'on')
+try:
+    DIGITAL_HUMAN_FLASHHEAD_FIRST_CHUNK_MS = max(
+        300,
+        min(10000, int(os.getenv('DIGITAL_HUMAN_FLASHHEAD_FIRST_CHUNK_MS', '1200'))),
+    )
+except ValueError:
+    DIGITAL_HUMAN_FLASHHEAD_FIRST_CHUNK_MS = 1200
+try:
+    DIGITAL_HUMAN_FLASHHEAD_CHUNK_MS = max(
+        500,
+        min(15000, int(os.getenv('DIGITAL_HUMAN_FLASHHEAD_CHUNK_MS', '2000'))),
+    )
+except ValueError:
+    DIGITAL_HUMAN_FLASHHEAD_CHUNK_MS = 2000
+try:
+    DIGITAL_HUMAN_FLASHHEAD_MIN_FLUSH_MS = max(
+        100,
+        min(DIGITAL_HUMAN_FLASHHEAD_CHUNK_MS, int(os.getenv('DIGITAL_HUMAN_FLASHHEAD_MIN_FLUSH_MS', '700'))),
+    )
+except ValueError:
+    DIGITAL_HUMAN_FLASHHEAD_MIN_FLUSH_MS = 700
 # 本地 Mem0 + Redis Stack 向量库（需 REDIS_URL 可连；embedding 维度须与 embedder 模型一致）
 REDIS_URL = os.getenv('REDIS_URL', 'redis://redis_service:6379').strip()
 MEM0_REDIS_COLLECTION = os.getenv('MEM0_REDIS_COLLECTION', 'chatrobot_memories').strip() or 'chatrobot_memories'
@@ -2837,6 +2863,8 @@ class ChatState(TypedDict):
     pending_before: Dict[str, Any]
     llm_prompt_summary: str
     llm_raw_output: str
+    persona: Dict[str, Any]
+    persona_source: str
     intent_result_before_validation: Dict[str, Any]
     intent_result_after_validation: Dict[str, Any]
     schema_validation: Dict[str, Any]
@@ -2891,6 +2919,12 @@ class ChatState(TypedDict):
     response: str
     digital_human: Dict[str, Any]
     digital_human_video_url: str
+    digital_human_avatar_id: str
+    digital_human_avatar_provider: str
+    digital_human_persona_avatar: Dict[str, Any]
+    tts_persona_voice: Dict[str, Any]
+    tts_voice_id: str
+    tts_voice_provider: str
     node_timings: Annotated[List[Dict[str, Any]], operator.add]
 
 
@@ -4660,17 +4694,136 @@ _VOICE_PROFILE_PREPARED_ORDER: List[str] = []
 _VOICE_PROFILE_PREPARED_LOCK = threading.Lock()
 
 
-def _voice_cache_id(voice_profile: Optional[Dict[str, Any]]) -> str:
+def _normalize_persona_voice(persona: Optional[Mapping[str, Any]]) -> Optional[Dict[str, Any]]:
+    if not isinstance(persona, Mapping):
+        return None
+    voice_id = str(persona.get('voice_id') or '').strip()
+    if not voice_id:
+        return None
+    raw_config = persona.get('voice_config')
+    if isinstance(raw_config, Mapping):
+        voice_config = dict(raw_config)
+    else:
+        voice_config = {}
+    return {
+        'user_id': str(persona.get('user_id') or '').strip(),
+        'persona_id': str(persona.get('id') or persona.get('persona_id') or '').strip(),
+        'voice_id': voice_id,
+        'voice_name': str(persona.get('voice_name') or '').strip(),
+        'voice_provider': str(persona.get('voice_provider') or 'qwen3_tts').strip().lower() or 'qwen3_tts',
+        'voice_config': voice_config,
+    }
+
+
+def _normalize_persona_avatar(persona: Optional[Mapping[str, Any]]) -> Optional[Dict[str, Any]]:
+    if not isinstance(persona, Mapping):
+        return None
+    avatar_id = str(persona.get('avatar_id') or '').strip()
+    if not avatar_id:
+        return None
+    raw_config = persona.get('avatar_config')
+    if isinstance(raw_config, Mapping):
+        avatar_config = dict(raw_config)
+    else:
+        avatar_config = {}
+    provider = str(persona.get('avatar_provider') or 'flashhead').strip().lower() or 'flashhead'
+    return {
+        'user_id': str(persona.get('user_id') or '').strip(),
+        'persona_id': str(persona.get('id') or persona.get('persona_id') or '').strip(),
+        'avatar_id': avatar_id,
+        'avatar_name': str(persona.get('avatar_name') or '').strip(),
+        'avatar_provider': provider,
+        'avatar_config': avatar_config,
+        'avatar_preview_url': str(persona.get('avatar_preview_url') or '').strip(),
+    }
+
+
+def _avatar_mode_from_binding(persona_avatar: Optional[Mapping[str, Any]]) -> tuple[str, bool, str]:
+    if not isinstance(persona_avatar, Mapping) or not str(persona_avatar.get('avatar_id') or '').strip():
+        return DIGITAL_HUMAN_MODE, False, ''
+    provider = str(persona_avatar.get('avatar_provider') or '').strip().lower()
+    mapping = {
+        'flashhead': 'flashhead_2d',
+        'flashhead_2d': 'flashhead_2d',
+        'soulx_flashhead': 'flashhead_2d',
+        '2d_clone': 'flashhead_2d',
+        'musetalk': 'livetalking_musetalk',
+        'musetalk_v15': 'livetalking_musetalk',
+        'livetalking': 'livetalking_musetalk',
+        'livetalking_musetalk': 'livetalking_musetalk',
+        'realtime_2d': 'livetalking_musetalk',
+        'default': DIGITAL_HUMAN_MODE,
+        '': DIGITAL_HUMAN_MODE,
+    }
+    if provider not in mapping:
+        return DIGITAL_HUMAN_MODE, True, f'unsupported_avatar_provider:{provider}'
+    resolved = mapping[provider]
+    fallback = provider in {'default', ''}
+    return resolved, fallback, ''
+
+
+def _persona_voice_profile(persona_voice: Optional[Mapping[str, Any]]) -> Optional[Dict[str, Any]]:
+    if not isinstance(persona_voice, Mapping):
+        return None
+    config = persona_voice.get('voice_config')
+    if not isinstance(config, Mapping):
+        return None
+    source_audio_path = str(config.get('source_audio_path') or '').strip()
+    if not source_audio_path:
+        return None
+    ref_path = Path(source_audio_path)
+    if not ref_path.exists():
+        return None
+    return {
+        'voice_id': str(persona_voice.get('voice_id') or ''),
+        'session_id': str(persona_voice.get('user_id') or ''),
+        'reference_audio_path': str(ref_path),
+        'filename': str(config.get('source_filename') or ref_path.name),
+        'content_type': str(config.get('source_content_type') or ''),
+        'ref_text': str(config.get('ref_text') or ''),
+        'language': str(config.get('language') or os.getenv('QWEN_TTS_DEFAULT_LANGUAGE', 'Chinese')),
+    }
+
+
+def _persona_avatar_source_image_path(persona_avatar: Optional[Mapping[str, Any]]) -> str:
+    if not isinstance(persona_avatar, Mapping):
+        return ''
+    config = persona_avatar.get('avatar_config')
+    if not isinstance(config, Mapping):
+        return ''
+    source_image_path = str(config.get('source_image_path') or '').strip()
+    if not source_image_path:
+        return ''
+    path = Path(source_image_path)
+    return str(path) if path.exists() else ''
+
+
+def _voice_cache_id(
+    voice_profile: Optional[Dict[str, Any]],
+    persona_voice: Optional[Dict[str, Any]] = None,
+) -> str:
     if not voice_profile:
-        return 'preset'
+        if not persona_voice:
+            return 'preset'
+        return '|'.join([
+            'persona_voice',
+            str(persona_voice.get('voice_provider') or 'default'),
+            str(persona_voice.get('voice_id') or ''),
+            json.dumps(persona_voice.get('voice_config') or {}, ensure_ascii=False, sort_keys=True),
+        ])
     return str(voice_profile.get('voice_id') or voice_profile.get('reference_audio_path') or 'voice_clone')
 
 
-def _tts_cache_key(text: str, emotion: str, voice_profile: Optional[Dict[str, Any]]) -> str:
+def _tts_cache_key(
+    text: str,
+    emotion: str,
+    voice_profile: Optional[Dict[str, Any]],
+    persona_voice: Optional[Dict[str, Any]] = None,
+) -> str:
     model_version = os.getenv('TTS_MODEL_VERSION', 'qwen3_tts')
     raw = '|'.join([
         model_version,
-        _voice_cache_id(voice_profile),
+        _voice_cache_id(voice_profile, persona_voice),
         emotion or 'neutral',
         os.getenv('TTS_SPEED', 'default'),
         text or '',
@@ -4876,6 +5029,7 @@ def _post_tts_segment_pcm(
     text: str,
     emotion: str,
     voice_profile: Optional[Dict[str, Any]],
+    persona_voice: Optional[Dict[str, Any]] = None,
     *,
     cache_enabled: bool = True,
 ) -> Dict[str, Any]:
@@ -4883,12 +5037,23 @@ def _post_tts_segment_pcm(
     clean = (text or '').strip()
     if not clean:
         return {'ok': False, 'error': 'text_empty'}
-    cache_key = _tts_cache_key(clean, emotion, voice_profile)
+    cache_key = _tts_cache_key(clean, emotion, voice_profile, persona_voice)
     cached = _get_tts_cache(cache_key) if (ENABLE_TTS_CACHE and cache_enabled) else None
     if cached is not None:
         cached['cache_key_debug'] = _safe_tts_cache_debug(cache_key)
         return cached
     timeout = max(10, int(os.getenv('CHATROBOT_TTS_SEGMENT_TIMEOUT_SEC', '180')))
+    requested_voice_id = str((persona_voice or {}).get('voice_id') or '')
+    requested_provider = str((persona_voice or {}).get('voice_provider') or 'default')
+    persona_voice_profile = _persona_voice_profile(persona_voice)
+
+    def _default_pcm_request() -> requests.Response:
+        return requests.post(
+            f'{SPEECH_SERVICE_URL}/tts/synthesize_pcm',
+            json={'text': clean, 'speaker': 'default', 'emotion': emotion or 'neutral'},
+            timeout=timeout,
+        )
+
     if voice_profile:
         prepared = _ensure_voice_profile_prepared(voice_profile, timeout=timeout)
         voice_profile_id = str(prepared.get('voice_profile_id') or '')
@@ -4921,12 +5086,122 @@ def _post_tts_segment_pcm(
                     timeout=timeout,
                 )
             voice_mode = 'reference_audio_post'
-    else:
+        fallback_to_default = False
+        fallback_reason = ''
+    elif persona_voice_profile:
+        prepared = _ensure_voice_profile_prepared(persona_voice_profile, timeout=timeout)
+        voice_profile_id = str(prepared.get('voice_profile_id') or '')
+        if prepared.get('ok') and voice_profile_id:
+            resp = requests.post(
+                f'{SPEECH_SERVICE_URL}/tts/clone_pcm_profile',
+                json={
+                    'text': clean,
+                    'voice_profile_id': voice_profile_id,
+                    'language': os.getenv('QWEN_TTS_DEFAULT_LANGUAGE', 'Chinese'),
+                },
+                timeout=timeout,
+            )
+            voice_mode = 'persona_asset_voice_profile'
+        else:
+            ref_path = Path(str(persona_voice_profile.get('reference_audio_path') or ''))
+            ref_text = str(persona_voice_profile.get('ref_text') or '').strip()
+            with ref_path.open('rb') as f:
+                resp = requests.post(
+                    f'{SPEECH_SERVICE_URL}/tts/clone_pcm',
+                    files={'file': (persona_voice_profile.get('filename') or ref_path.name, f, persona_voice_profile.get('content_type') or 'application/octet-stream')},
+                    data={
+                        'text': clean,
+                        'ref_text': ref_text,
+                        'language': os.getenv('QWEN_TTS_DEFAULT_LANGUAGE', 'Chinese'),
+                        'x_vector_only_mode': 'true' if not ref_text else 'false',
+                    },
+                    timeout=timeout,
+                )
+            voice_mode = 'persona_asset_reference_audio'
+        preview_data = resp.json() if resp.headers.get('content-type', '').startswith('application/json') else {}
+        if resp.status_code != 200:
+            fallback_to_default = True
+            fallback_reason = str(preview_data.get('detail') or preview_data.get('error') or f'http_{resp.status_code}')
+            logger.warning(
+                'tts persona asset voice fallback user_id=%s persona_id=%s voice_id=%s provider=%s reason=%s',
+                str((persona_voice or {}).get('user_id') or ''),
+                str((persona_voice or {}).get('persona_id') or ''),
+                requested_voice_id[:64],
+                requested_provider[:32],
+                fallback_reason[:200],
+            )
+            resp = _default_pcm_request()
+            data = resp.json() if resp.headers.get('content-type', '').startswith('application/json') else {}
+            if resp.status_code != 200:
+                return {'ok': False, 'error': data.get('detail') or data.get('error') or f'http_{resp.status_code}'}
+            data['voice_id_requested'] = requested_voice_id
+            data['voice_provider_requested'] = requested_provider
+            data['voice_provider_used'] = 'default'
+            data['persona_voice_requested'] = True
+            data['persona_voice_used'] = False
+            data['voice_fallback'] = True
+            data['voice_fallback_reason'] = fallback_reason
+            data['cache_key'] = cache_key
+            data['cache_key_debug'] = _safe_tts_cache_debug(cache_key)
+            data['cache_hit'] = False
+            return data
+        fallback_to_default = False
+        fallback_reason = ''
+    elif persona_voice:
+        logger.info(
+            'tts persona voice request user_id=%s persona_id=%s voice_id=%s provider=%s',
+            str((persona_voice or {}).get('user_id') or ''),
+            str(persona_voice.get('persona_id') or ''),
+            requested_voice_id[:64],
+            requested_provider[:32],
+        )
         resp = requests.post(
             f'{SPEECH_SERVICE_URL}/tts/synthesize_pcm',
-            json={'text': clean, 'speaker': 'default', 'emotion': emotion or 'neutral'},
+            json={
+                'text': clean,
+                'speaker': 'default',
+                'emotion': emotion or 'neutral',
+                'voice_id': requested_voice_id,
+                'voice_provider': requested_provider,
+                'voice_config': dict(persona_voice.get('voice_config') or {}),
+            },
             timeout=timeout,
         )
+        fallback_to_default = False
+        fallback_reason = ''
+        preview_data = resp.json() if resp.headers.get('content-type', '').startswith('application/json') else {}
+        if resp.status_code != 200:
+            fallback_to_default = True
+            fallback_reason = str(preview_data.get('detail') or preview_data.get('error') or f'http_{resp.status_code}')
+            logger.warning(
+                'tts persona voice fallback user_id=%s persona_id=%s voice_id=%s provider=%s reason=%s',
+                str((persona_voice or {}).get('user_id') or ''),
+                str((persona_voice or {}).get('persona_id') or ''),
+                requested_voice_id[:64],
+                requested_provider[:32],
+                fallback_reason[:200],
+            )
+            resp = _default_pcm_request()
+            data = resp.json() if resp.headers.get('content-type', '').startswith('application/json') else {}
+            if resp.status_code != 200:
+                return {'ok': False, 'error': data.get('detail') or data.get('error') or f'http_{resp.status_code}'}
+            data['voice_id_requested'] = requested_voice_id
+            data['voice_provider_requested'] = requested_provider
+            data['voice_provider_used'] = 'default'
+            data['persona_voice_requested'] = True
+            data['persona_voice_used'] = False
+            data['voice_fallback'] = True
+            data['voice_fallback_reason'] = fallback_reason
+            data['cache_key'] = cache_key
+            data['cache_key_debug'] = _safe_tts_cache_debug(cache_key)
+            data['cache_hit'] = False
+            if cache_enabled and not data.get('voice_fallback'):
+                _put_tts_cache(cache_key, data)
+            return data
+    else:
+        resp = _default_pcm_request()
+        fallback_to_default = False
+        fallback_reason = ''
     data = resp.json() if resp.headers.get('content-type', '').startswith('application/json') else {}
     if resp.status_code != 200:
         return {'ok': False, 'error': data.get('detail') or data.get('error') or f'http_{resp.status_code}'}
@@ -4939,7 +5214,31 @@ def _post_tts_segment_pcm(
         data.setdefault('voice_profile_cache_hit', bool(prepared.get('cache_hit')) if 'prepared' in locals() else False)
         data.setdefault('voice_profile_prepare_ms', prepared.get('prepare_ms') if 'prepared' in locals() else None)
         data.setdefault('voice_profile_id_used', str(prepared.get('voice_profile_id') or '') if 'prepared' in locals() else '')
-    if cache_enabled:
+        data.setdefault('voice_provider_used', 'voice_clone')
+    elif persona_voice_profile:
+        data.setdefault('voice_clone_mode', voice_mode)
+        data.setdefault('voice_profile_cache_enabled', ENABLE_VOICE_PROFILE_CACHE)
+        data.setdefault('voice_profile_cache_hit', bool(prepared.get('cache_hit')) if 'prepared' in locals() else False)
+        data.setdefault('voice_profile_prepare_ms', prepared.get('prepare_ms') if 'prepared' in locals() else None)
+        data.setdefault('voice_profile_id_used', str(prepared.get('voice_profile_id') or '') if 'prepared' in locals() else '')
+        data.setdefault('voice_id_requested', requested_voice_id)
+        data.setdefault('voice_provider_requested', requested_provider)
+        data.setdefault('voice_provider_used', requested_provider or 'qwen3_tts')
+        data.setdefault('persona_voice_requested', True)
+        data.setdefault('persona_voice_used', True)
+        data.setdefault('voice_fallback', fallback_to_default)
+        data.setdefault('voice_fallback_reason', fallback_reason)
+    elif persona_voice:
+        data.setdefault('voice_id_requested', requested_voice_id)
+        data.setdefault('voice_provider_requested', requested_provider)
+        data.setdefault('voice_provider_used', requested_provider or 'default')
+        data.setdefault('persona_voice_requested', True)
+        data.setdefault('persona_voice_used', True)
+        data.setdefault('voice_fallback', fallback_to_default)
+        data.setdefault('voice_fallback_reason', fallback_reason)
+    else:
+        data.setdefault('voice_provider_used', 'default')
+    if cache_enabled and not data.get('voice_fallback'):
         _put_tts_cache(cache_key, data)
     return data
 
@@ -4948,6 +5247,7 @@ def _iter_tts_segment_stream_events(
     text: str,
     emotion: str,
     voice_profile: Optional[Dict[str, Any]],
+    persona_voice: Optional[Dict[str, Any]] = None,
 ) -> Iterator[Dict[str, Any]]:
     """Stream one TTS segment from speech_service realtime endpoint."""
     clean = (text or '').strip()
@@ -4958,9 +5258,18 @@ def _iter_tts_segment_stream_events(
         yield {'type': 'tts_error', 'error': 'realtime_voice_clone_not_supported'}
         return
     timeout = max(10, int(os.getenv('CHATROBOT_TTS_SEGMENT_TIMEOUT_SEC', '180')))
+    requested_voice_id = str((persona_voice or {}).get('voice_id') or '')
+    requested_provider = str((persona_voice or {}).get('voice_provider') or 'default')
+    request_body = {'text': clean, 'speaker': 'default', 'emotion': emotion or 'neutral'}
+    if persona_voice:
+        request_body.update({
+            'voice_id': requested_voice_id,
+            'voice_provider': requested_provider,
+            'voice_config': dict(persona_voice.get('voice_config') or {}),
+        })
     resp = requests.post(
         f'{SPEECH_SERVICE_URL}/tts/synthesize_stream',
-        json={'text': clean, 'speaker': 'default', 'emotion': emotion or 'neutral'},
+        json=request_body,
         stream=True,
         timeout=(10, timeout),
     )
@@ -4970,8 +5279,32 @@ def _iter_tts_segment_stream_events(
             detail = str(resp.json().get('detail') or resp.json().get('error') or '')
         except Exception:
             detail = resp.text[:500]
-        yield {'type': 'tts_error', 'error': detail or f'http_{resp.status_code}'}
-        return
+        if persona_voice:
+            logger.warning(
+                'tts persona stream fallback user_id=%s persona_id=%s voice_id=%s provider=%s reason=%s',
+                str((persona_voice or {}).get('user_id') or ''),
+                str((persona_voice or {}).get('persona_id') or ''),
+                requested_voice_id[:64],
+                requested_provider[:32],
+                (detail or f'http_{resp.status_code}')[:200],
+            )
+            resp = requests.post(
+                f'{SPEECH_SERVICE_URL}/tts/synthesize_stream',
+                json={'text': clean, 'speaker': 'default', 'emotion': emotion or 'neutral'},
+                stream=True,
+                timeout=(10, timeout),
+            )
+            if resp.status_code != 200:
+                yield {'type': 'tts_error', 'error': detail or f'http_{resp.status_code}'}
+                return
+            fallback_to_default = True
+            fallback_reason = detail or f'http_{resp.status_code}'
+        else:
+            yield {'type': 'tts_error', 'error': detail or f'http_{resp.status_code}'}
+            return
+    else:
+        fallback_to_default = False
+        fallback_reason = ''
     for line in resp.iter_lines(decode_unicode=True):
         if not line:
             continue
@@ -4981,6 +5314,12 @@ def _iter_tts_segment_stream_events(
             yield {'type': 'tts_error', 'error': f'invalid_tts_stream_event: {exc}'}
             return
         if isinstance(event, dict):
+            if persona_voice:
+                event.setdefault('voice_id_requested', requested_voice_id)
+                event.setdefault('voice_provider_requested', requested_provider)
+                event.setdefault('voice_provider_used', 'default' if fallback_to_default else requested_provider)
+                event.setdefault('voice_fallback', fallback_to_default)
+                event.setdefault('voice_fallback_reason', fallback_reason)
             yield event
 
 
@@ -5046,12 +5385,17 @@ def _audio_events_from_tts_payload(segment_id: int, text: str, payload: Dict[str
         return
     sample_rate = int(payload.get('sample_rate') or TTS_SAMPLE_RATE)
     audio_url = str(payload.get('audio_url') or '')
+    voice_id = str((voice_profile or {}).get('voice_id') or payload.get('voice_id_requested') or '')
+    voice_provider = str(payload.get('voice_provider_used') or ('voice_clone' if voice_profile else 'default'))
     yield {
         'type': 'tts_segment_start',
         'segment_id': segment_id,
         'text': text,
-        'voice_id': str((voice_profile or {}).get('voice_id') or ''),
+        'voice_id': voice_id,
+        'voice_provider': voice_provider,
         'voice_clone_enabled': bool(voice_profile),
+        'voice_fallback': bool(payload.get('voice_fallback')),
+        'voice_fallback_reason': str(payload.get('voice_fallback_reason') or ''),
     }
     yield {
         'type': 'audio_meta',
@@ -5062,6 +5406,10 @@ def _audio_events_from_tts_payload(segment_id: int, text: str, payload: Dict[str
         'format': payload.get('format') or 'pcm_s16le',
         'audio_url': audio_url,
         'cache_hit': bool(payload.get('cache_hit')),
+        'voice_id': voice_id,
+        'voice_provider': voice_provider,
+        'voice_fallback': bool(payload.get('voice_fallback')),
+        'voice_fallback_reason': str(payload.get('voice_fallback_reason') or ''),
     }
     for offset in range(0, len(pcm), TTS_STREAM_CHUNK_SIZE):
         chunk = pcm[offset : offset + TTS_STREAM_CHUNK_SIZE]
@@ -5081,6 +5429,10 @@ def _audio_events_from_tts_payload(segment_id: int, text: str, payload: Dict[str
         'segment_id': segment_id,
         'text': text,
         'audio_url': audio_url,
+        'voice_id': voice_id,
+        'voice_provider': voice_provider,
+        'voice_fallback': bool(payload.get('voice_fallback')),
+        'voice_fallback_reason': str(payload.get('voice_fallback_reason') or ''),
         'pcm_bytes': len(pcm),
         'sample_rate': sample_rate,
         'generate_ms': payload.get('generate_ms') or payload.get('clone_ms'),
@@ -5108,10 +5460,17 @@ class TTSAudioEventStreamer:
         emotion: str,
         voice_profile: Optional[Dict[str, Any]],
         speak_policy: Optional[Dict[str, Any]] = None,
+        persona: Optional[Dict[str, Any]] = None,
     ) -> None:
         self.session_id = session_id
         self.emotion = emotion or 'neutral'
+        self.persona = dict(persona or {})
         self.voice_profile = voice_profile if VOICE_CLONE_ENABLED else None
+        self.persona_voice_requested = _normalize_persona_voice(self.persona)
+        self.persona_voice = self.persona_voice_requested if self.voice_profile is None else None
+        self.persona_voice_profile = _persona_voice_profile(self.persona_voice)
+        self.realtime_allowed = TTS_REALTIME_STREAM_ENABLED and self.voice_profile is None and self.persona_voice_profile is None
+        self.tts_mode = 'voice_clone' if self.voice_profile else ('persona_voice' if self.persona_voice else 'preset')
         self.speak_policy = dict(speak_policy or get_tts_speak_policy('chat'))
         self.speak_max_chars = int(self.speak_policy.get('max_chars') or TTS_SPEAK_MAX_CHARS)
         self.segmenter = TextSegmentQueue(min_chars=TTS_SEGMENT_MIN_CHARS, max_chars=TTS_SEGMENT_MAX_CHARS)
@@ -5126,7 +5485,7 @@ class TTSAudioEventStreamer:
         self.metrics_lock = threading.Lock()
         self.metrics: Dict[str, Any] = {
             'streaming_mode': 'sentence_pseudo_streaming',
-            'true_model_streaming': TTS_REALTIME_STREAM_ENABLED and not bool(self.voice_profile),
+            'true_model_streaming': self.realtime_allowed,
             'tts_enabled': TTS_ENABLED,
             'tts_realtime_stream_enabled': TTS_REALTIME_STREAM_ENABLED,
             'tts_parallel_segments': TTS_PARALLEL_SEGMENTS,
@@ -5174,6 +5533,12 @@ class TTSAudioEventStreamer:
             'voice_profile_prepare_ms': None,
             'voice_profile_id_used': '',
             'voice_clone_mode': 'none',
+            'persona_voice_id': str((self.persona_voice_requested or {}).get('voice_id') or ''),
+            'persona_voice_provider': str((self.persona_voice_requested or {}).get('voice_provider') or ''),
+            'persona_voice_requested': bool(self.persona_voice_requested),
+            'persona_voice_used': bool(self.persona_voice),
+            'persona_voice_fallback': False,
+            'tts_mode_effective': self.tts_mode,
             'audio_push_first_chunk_ms': None,
             'audio_push_done_ms': None,
             'audio_chunk_count': 0,
@@ -5186,11 +5551,23 @@ class TTSAudioEventStreamer:
             status='running',
             metadata={
                 'emotion': self.emotion,
+                'persona_id': str(self.persona.get('id') or self.persona.get('persona_id') or ''),
                 'voice_id': str((self.voice_profile or {}).get('voice_id') or ''),
+                'persona_voice_id': str((self.persona_voice_requested or {}).get('voice_id') or ''),
+                'tts_mode': self.tts_mode,
                 'policy': self.speak_policy.get('name', 'fallback'),
             },
         )
         self.task_id = str(task.get('task_id') or '')
+        logger.info(
+            'tts.voice.select user_id=%s persona_id=%s requested_persona_voice=%s effective_mode=%s effective_voice_id=%s fallback_default=%s',
+            self.session_id,
+            str(self.persona.get('id') or self.persona.get('persona_id') or ''),
+            str((self.persona_voice_requested or {}).get('voice_id') or ''),
+            self.tts_mode,
+            str((self.voice_profile or {}).get('voice_id') or (self.persona_voice or {}).get('voice_id') or 'default'),
+            self.tts_mode == 'preset',
+        )
         self._finished = False
         self._thread = threading.Thread(target=self._run, name=f'tts-stream-{session_id}', daemon=True)
         self._thread.start()
@@ -5239,6 +5616,10 @@ class TTSAudioEventStreamer:
                 self.metrics['voice_profile_cache_hit'] = True
             if payload.get('voice_profile_prepare_ms') is not None:
                 self.metrics['voice_profile_prepare_ms'] = payload.get('voice_profile_prepare_ms')
+            if payload.get('voice_fallback'):
+                self.metrics['persona_voice_fallback'] = True
+            if payload.get('voice_provider_used'):
+                self.metrics['tts_mode_effective'] = 'voice_clone' if self.voice_profile else ('persona_voice' if payload.get('voice_provider_used') != 'default' else 'preset')
             sample_rate = int(payload.get('sample_rate') or TTS_SAMPLE_RATE)
             pcm_bytes = int(payload.get('pcm_bytes') or 0)
             self.metrics['tts_output_bytes'] = int(self.metrics.get('tts_output_bytes') or 0) + pcm_bytes
@@ -5263,6 +5644,7 @@ class TTSAudioEventStreamer:
                 text,
                 emotion,
                 self.voice_profile,
+                self.persona_voice,
                 cache_enabled=(TTS_QUICK_ACK_USE_CACHE if meta.get('quick_ack') else True),
             )
         except TypeError:
@@ -5318,7 +5700,7 @@ class TTSAudioEventStreamer:
                     'elapsed_from_tts_start_ms': self._elapsed_ms(),
                     'realtime_stream': True,
                 })
-                cache_key = _tts_cache_key(text, emotion, self.voice_profile)
+                cache_key = _tts_cache_key(text, emotion, self.voice_profile, self.persona_voice)
                 cached = _get_tts_cache(cache_key) if (ENABLE_TTS_CACHE and (TTS_QUICK_ACK_USE_CACHE if meta.get('quick_ack') else True)) else None
                 if cached is not None:
                     cached['_segment_id'] = segment_id
@@ -5331,7 +5713,11 @@ class TTSAudioEventStreamer:
                 pcm_bytes = 0
                 audio_url = ''
                 sample_rate = TTS_SAMPLE_RATE
-                for evt in _iter_tts_segment_stream_events(text, emotion, self.voice_profile):
+                try:
+                    stream_iter = _iter_tts_segment_stream_events(text, emotion, self.voice_profile, self.persona_voice)
+                except TypeError:
+                    stream_iter = _iter_tts_segment_stream_events(text, emotion, self.voice_profile)
+                for evt in stream_iter:
                     event_type = str(evt.get('type') or '')
                     evt['segment_id'] = segment_id
                     evt.setdefault('text', text)
@@ -5360,6 +5746,7 @@ class TTSAudioEventStreamer:
                             text,
                             emotion,
                             self.voice_profile,
+                            self.persona_voice,
                             cache_enabled=(TTS_QUICK_ACK_USE_CACHE if meta.get('quick_ack') else True),
                         )
                     except TypeError:
@@ -5399,7 +5786,7 @@ class TTSAudioEventStreamer:
             return json.loads(json.dumps(self.metrics, ensure_ascii=False))
 
     def _run(self) -> None:
-        if TTS_REALTIME_STREAM_ENABLED and self.voice_profile is None:
+        if self.realtime_allowed:
             self._run_realtime_serial()
             return
 
@@ -5590,8 +5977,11 @@ def _attach_tts_state(state: Dict[str, Any], streamer: TTSAudioEventStreamer) ->
     state['tts_audio_urls'] = list(streamer.audio_urls)
     state['tts_audio_url'] = streamer.audio_urls[0] if streamer.audio_urls else ''
     state['voice_output'] = state.get('tts_audio_url', '') or state.get('response', '')
-    state['tts_mode'] = 'voice_clone' if streamer.voice_profile else 'preset'
+    state['tts_mode'] = streamer.tts_mode
     state['tts_voice_clone'] = dict(streamer.voice_profile or {})
+    state['tts_persona_voice'] = dict(streamer.persona_voice or streamer.persona_voice_requested or {})
+    state['tts_voice_id'] = str((streamer.voice_profile or {}).get('voice_id') or (streamer.persona_voice or {}).get('voice_id') or '')
+    state['tts_voice_provider'] = 'voice_clone' if streamer.voice_profile else str((streamer.persona_voice or {}).get('voice_provider') or 'default')
     state['tts_stream_metrics'] = streamer.snapshot_metrics()
     state['tts_task_id'] = str(streamer.task_id or '')
     output_resource_id = ''
@@ -5649,12 +6039,17 @@ class DigitalHumanSegmentEventStreamer:
         emotion: str,
         mode: str,
         face_profile: Optional[Dict[str, Any]] = None,
+        persona_avatar: Optional[Dict[str, Any]] = None,
     ) -> None:
         self.session_id = str(session_id or 'default')
         self.turn_id = int(turn_id or 0)
         self.emotion = str(emotion or 'neutral')
         self.mode = str(mode or DIGITAL_HUMAN_MODE or 'flashhead_2d')
         self.face_profile = dict(face_profile or {})
+        self.persona_avatar_requested = dict(persona_avatar or {})
+        self.persona_avatar = dict(persona_avatar or {})
+        self.avatar_fallback = False
+        self.avatar_fallback_reason = ''
         self.enabled = bool(
             DIGITAL_HUMAN_CLIENT_ENABLED
             and DIGITAL_HUMAN_2D_ENABLED
@@ -5667,11 +6062,34 @@ class DigitalHumanSegmentEventStreamer:
         self.success_count = 0
         self.error_count = 0
         self.submitted_segment_ids: set[int] = set()
+        self.pcm_stream_enabled = bool(DIGITAL_HUMAN_FLASHHEAD_PCM_STREAM and _is_flashhead_2d_mode(self.mode))
+        self.pcm_sample_rate = TTS_SAMPLE_RATE
+        self._pcm_buffer = bytearray()
+        self._pcm_text_parts: List[str] = []
+        self._pcm_seen_segment_ids: set[int] = set()
+        self.started_at = time.perf_counter()
+        self.metrics: Dict[str, Any] = {
+            'pcm_stream_enabled': self.pcm_stream_enabled,
+            'first_pcm_flush_ms': None,
+            'first_video_segment_ms': None,
+            'pcm_micro_chunk_count': 0,
+            'avg_flashhead_chunk_ms': 0.0,
+            'flashhead_chunk_ms': [],
+        }
         self.flashhead_session_id = f'{self.session_id}_turn{self.turn_id:04d}_{uuid4().hex[:8]}'
         self.flashhead_session_started = False
         self.flashhead_session_error = ''
         self._finished_input = False
         self._thread: Optional[threading.Thread] = None
+        logger.info(
+            'digital_human.avatar.select user_id=%s persona_id=%s requested_avatar_id=%s requested_provider=%s mode=%s custom_face=%s',
+            self.session_id,
+            str((self.persona_avatar_requested or {}).get('persona_id') or ''),
+            str((self.persona_avatar_requested or {}).get('avatar_id') or '')[:64],
+            str((self.persona_avatar_requested or {}).get('avatar_provider') or 'default')[:32],
+            self.mode,
+            bool(self.face_profile.get('reference_image_path')),
+        )
         if self.enabled:
             self._thread = threading.Thread(
                 target=self._run,
@@ -5687,6 +6105,12 @@ class DigitalHumanSegmentEventStreamer:
             'ok': True,
             'status': 'streaming' if _is_realtime_2d_mode(self.mode) else 'segment_streaming',
             'mode': self.mode,
+            'avatar_id_requested': str((self.persona_avatar_requested or {}).get('avatar_id') or ''),
+            'avatar_provider_requested': str((self.persona_avatar_requested or {}).get('avatar_provider') or 'default'),
+            'avatar_id': str((self.persona_avatar or {}).get('avatar_id') or ''),
+            'avatar_provider': str((self.persona_avatar or {}).get('avatar_provider') or 'default'),
+            'avatar_fallback': self.avatar_fallback,
+            'avatar_fallback_reason': self.avatar_fallback_reason,
             'message': '2D 数字人已切换为实时流模式。' if _is_realtime_2d_mode(self.mode) else '2D 数字人已切换为按 TTS 片段生成并队列播放。',
             'segment_mode_active': True,
             'real_request_sent': True,
@@ -5696,7 +6120,165 @@ class DigitalHumanSegmentEventStreamer:
             'stream_url': f'/ws/avatar/{self.session_id}' if _is_realtime_2d_mode(self.mode) else '',
             'stream_mode': 'websocket' if _is_realtime_2d_mode(self.mode) else '',
             'video_url': '',
+            'metrics': self._metrics_snapshot(),
         }
+
+    def _elapsed_ms(self) -> float:
+        return round((time.perf_counter() - self.started_at) * 1000, 2)
+
+    def _metrics_snapshot(self) -> Dict[str, Any]:
+        snapshot = dict(self.metrics)
+        snapshot['flashhead_chunk_ms'] = list(snapshot.get('flashhead_chunk_ms') or [])
+        return snapshot
+
+    def _record_pcm_flush(self, audio_duration_ms: float) -> None:
+        if self.metrics.get('first_pcm_flush_ms') is None:
+            self.metrics['first_pcm_flush_ms'] = self._elapsed_ms()
+        self.metrics['pcm_micro_chunk_count'] = int(self.metrics.get('pcm_micro_chunk_count') or 0) + 1
+        self.metrics['last_pcm_chunk_audio_ms'] = round(audio_duration_ms, 2)
+
+    def _record_flashhead_elapsed(self, elapsed_ms: float) -> None:
+        values = list(self.metrics.get('flashhead_chunk_ms') or [])
+        values.append(round(elapsed_ms, 2))
+        self.metrics['flashhead_chunk_ms'] = values
+        self.metrics['avg_flashhead_chunk_ms'] = round(sum(values) / len(values), 2) if values else 0.0
+
+    def _record_first_video_segment(self) -> None:
+        if self.metrics.get('first_video_segment_ms') is None:
+            self.metrics['first_video_segment_ms'] = self._elapsed_ms()
+
+    @staticmethod
+    def _pcm_wav_b64(pcm: bytes, sample_rate: int) -> str:
+        out = io.BytesIO()
+        with wave.open(out, 'wb') as wav:
+            wav.setnchannels(1)
+            wav.setsampwidth(2)
+            wav.setframerate(int(sample_rate or TTS_SAMPLE_RATE))
+            wav.writeframes(pcm)
+        return base64.b64encode(out.getvalue()).decode('ascii')
+
+    @staticmethod
+    def _pcm_bytes_for_ms(sample_rate: int, duration_ms: int) -> int:
+        raw = int(int(sample_rate or TTS_SAMPLE_RATE) * 2 * max(0, int(duration_ms)) / 1000)
+        return max(2, raw - (raw % 2))
+
+    def _pcm_buffer_duration_ms(self) -> float:
+        if self.pcm_sample_rate <= 0:
+            return 0.0
+        return len(self._pcm_buffer) / 2 / self.pcm_sample_rate * 1000
+
+    def _remember_pcm_text(self, text: str) -> None:
+        clean = str(text or '').strip()
+        if clean and (not self._pcm_text_parts or self._pcm_text_parts[-1] != clean):
+            self._pcm_text_parts.append(clean)
+
+    def _enqueue_pcm_micro_chunk(self, *, trigger_event: str, final: bool = False) -> bool:
+        if not self._pcm_buffer:
+            return False
+        pcm = bytes(self._pcm_buffer)
+        if final:
+            min_bytes = self._pcm_bytes_for_ms(self.pcm_sample_rate, DIGITAL_HUMAN_FLASHHEAD_MIN_FLUSH_MS)
+            if len(pcm) < min_bytes:
+                pcm += b'\x00' * (min_bytes - len(pcm))
+        audio_duration_ms = len(pcm) / 2 / max(1, self.pcm_sample_rate) * 1000
+        segment_index = self.segment_count
+        self.segment_count += 1
+        text = ''.join(self._pcm_text_parts).strip()
+        self._pcm_buffer.clear()
+        self._pcm_text_parts = []
+        self._record_pcm_flush(audio_duration_ms)
+        filename = f'flashhead_pcm_{self.turn_id:04d}_{segment_index:04d}.wav'
+        item = {
+            'session_id': self.session_id,
+            'turn_id': self.turn_id,
+            'segment_index': segment_index,
+            'segment_id': segment_index,
+            'text': text,
+            'audio_url': '',
+            'audio_b64': self._pcm_wav_b64(pcm, self.pcm_sample_rate),
+            'filename': filename,
+            'sample_rate': self.pcm_sample_rate,
+            'audio_duration_ms': round(audio_duration_ms, 2),
+            'pcm_stream': True,
+            'trigger_event': trigger_event,
+        }
+        self.segment_queue.put(item)
+        self.event_queue.put(
+            {
+                'type': 'digital_human_segment_queued',
+                'session_id': self.session_id,
+                'turn_id': self.turn_id,
+                'segment_index': segment_index,
+                'segment_id': segment_index,
+                'text': text,
+                'audio_url': '',
+                'mode': self.mode,
+                'avatar_id_requested': str((self.persona_avatar_requested or {}).get('avatar_id') or ''),
+                'avatar_provider_requested': str((self.persona_avatar_requested or {}).get('avatar_provider') or 'default'),
+                'avatar_id': str((self.persona_avatar or {}).get('avatar_id') or ''),
+                'avatar_provider': str((self.persona_avatar or {}).get('avatar_provider') or 'default'),
+                'avatar_fallback': self.avatar_fallback,
+                'avatar_fallback_reason': self.avatar_fallback_reason,
+                'trigger_event': trigger_event,
+                'audio_duration_ms': round(audio_duration_ms, 2),
+                'pcm_stream': True,
+                'metrics': self._metrics_snapshot(),
+                'message': 'TTS PCM 小片段已就绪，FlashHead 正在提前生成数字人视频片段。',
+            }
+        )
+        return True
+
+    def _handle_flashhead_pcm_event(self, evt: Mapping[str, Any], segment_meta: Mapping[int, Dict[str, Any]]) -> bool:
+        if not self.pcm_stream_enabled:
+            return False
+        event_type = str(evt.get('type') or '')
+        if event_type not in {'audio_meta', 'audio_chunk', 'tts_segment_end'}:
+            return False
+        try:
+            segment_id = int(evt.get('segment_id') if evt.get('segment_id') is not None else -1)
+        except Exception:
+            segment_id = -1
+        meta = dict(segment_meta.get(segment_id, {})) if segment_id >= 0 else {}
+        if meta.get('quick_ack'):
+            return True
+
+        sample_rate = int(evt.get('sample_rate') or self.pcm_sample_rate or TTS_SAMPLE_RATE)
+        if sample_rate > 0:
+            self.pcm_sample_rate = sample_rate
+        self._remember_pcm_text(str(evt.get('text') or ''))
+
+        if event_type == 'audio_meta':
+            return not str(evt.get('audio_url') or '').strip()
+
+        if event_type == 'audio_chunk':
+            pcm_b64 = str(evt.get('pcm_b64') or '')
+            if not pcm_b64:
+                return True
+            try:
+                pcm = base64.b64decode(pcm_b64)
+            except Exception as exc:
+                logger.warning('digital human pcm chunk decode failed session=%s turn=%s segment=%s err=%s', self.session_id, self.turn_id, segment_id, exc)
+                return True
+            if not pcm:
+                return True
+            if len(pcm) % 2:
+                pcm = pcm[:-1]
+            self._pcm_seen_segment_ids.add(segment_id)
+            self._pcm_buffer.extend(pcm)
+            threshold = (
+                DIGITAL_HUMAN_FLASHHEAD_FIRST_CHUNK_MS
+                if int(self.metrics.get('pcm_micro_chunk_count') or 0) == 0
+                else DIGITAL_HUMAN_FLASHHEAD_CHUNK_MS
+            )
+            if self._pcm_buffer_duration_ms() >= threshold:
+                self._enqueue_pcm_micro_chunk(trigger_event='audio_chunk')
+            return True
+
+        if event_type == 'tts_segment_end' and segment_id in self._pcm_seen_segment_ids:
+            if self._pcm_buffer_duration_ms() >= DIGITAL_HUMAN_FLASHHEAD_MIN_FLUSH_MS:
+                self._enqueue_pcm_micro_chunk(trigger_event='tts_segment_end')
+            return True
+        return False
 
     def enqueue_from_tts_event(
         self,
@@ -5706,6 +6288,8 @@ class DigitalHumanSegmentEventStreamer:
         if not self.enabled:
             return
         event_type = str(evt.get('type') or '')
+        if self._handle_flashhead_pcm_event(evt, segment_meta):
+            return
         if event_type not in {'audio_meta', 'tts_segment_end'}:
             return
         try:
@@ -5759,6 +6343,12 @@ class DigitalHumanSegmentEventStreamer:
                 'text': text,
                 'audio_url': audio_url,
                 'mode': self.mode,
+                'avatar_id_requested': str((self.persona_avatar_requested or {}).get('avatar_id') or ''),
+                'avatar_provider_requested': str((self.persona_avatar_requested or {}).get('avatar_provider') or 'default'),
+                'avatar_id': str((self.persona_avatar or {}).get('avatar_id') or ''),
+                'avatar_provider': str((self.persona_avatar or {}).get('avatar_provider') or 'default'),
+                'avatar_fallback': self.avatar_fallback,
+                'avatar_fallback_reason': self.avatar_fallback_reason,
                 'trigger_event': event_type,
                 'message': (
                     '音频文件已就绪，FlashHead 已和 TTS 播放并行提交。'
@@ -5776,6 +6366,8 @@ class DigitalHumanSegmentEventStreamer:
         if not self.enabled or self._finished_input:
             return
         self._finished_input = True
+        if self.pcm_stream_enabled:
+            self._enqueue_pcm_micro_chunk(trigger_event='finish', final=True)
         self.segment_queue.put(None)
 
     def drain_events(self) -> Iterator[Dict[str, Any]]:
@@ -5809,11 +6401,15 @@ class DigitalHumanSegmentEventStreamer:
         )
 
     def _segment_payload(self, item: Mapping[str, Any]) -> Dict[str, Any]:
+        avatar_image_path = _persona_avatar_source_image_path(self.persona_avatar)
         payload = {
             'text': str(item.get('text') or ''),
             'emotion': self.emotion,
             'user_id': self.session_id,
             'mode': self.mode,
+            'avatar_id': str((self.persona_avatar or {}).get('avatar_id') or ''),
+            'avatar_provider': str((self.persona_avatar or {}).get('avatar_provider') or ''),
+            'avatar_config': dict((self.persona_avatar or {}).get('avatar_config') or {}),
             'audio_url': str(item.get('audio_url') or ''),
             'audio_urls': [str(item.get('audio_url') or '')],
             'session_id': self.session_id,
@@ -5822,14 +6418,18 @@ class DigitalHumanSegmentEventStreamer:
         }
         if self.face_profile.get('reference_image_path'):
             payload['image_path'] = str(self.face_profile.get('reference_image_path') or '')
+        elif avatar_image_path:
+            payload['image_path'] = avatar_image_path
         return payload
 
     def _ensure_flashhead_session(self) -> None:
         if self.flashhead_session_started:
             return
+        avatar_image_path = _persona_avatar_source_image_path(self.persona_avatar)
         payload = {
             'session_id': self.flashhead_session_id,
-            'image_path': str(self.face_profile.get('reference_image_path') or ''),
+            'avatar_id': str((self.persona_avatar or {}).get('avatar_id') or ''),
+            'image_path': str(self.face_profile.get('reference_image_path') or avatar_image_path or ''),
             'model_type': '',
         }
         resp = requests.post(
@@ -5854,18 +6454,23 @@ class DigitalHumanSegmentEventStreamer:
                     'session_id': self.flashhead_session_id,
                     'chunk_index': segment_index,
                     'audio_url': audio_url,
+                    'audio_b64': str(item.get('audio_b64') or ''),
+                    'filename': str(item.get('filename') or ''),
                     'text': str(item.get('text') or ''),
                     'turn_id': self.turn_id,
                 }
+                t0 = time.perf_counter()
                 resp = requests.post(
                     f'{VISION_SERVICE_URL}/flashhead/session/push_audio_chunk',
                     json=payload,
                     timeout=DIGITAL_HUMAN_FLASHHEAD_TIMEOUT,
                 )
+                self._record_flashhead_elapsed((time.perf_counter() - t0) * 1000)
                 data = resp.json() if resp.headers.get('content-type', '').startswith('application/json') else {}
                 video_url = _public_vision_url(str(data.get('video_chunk_url') or data.get('video_url') or ''))
                 if resp.status_code < 400 and str(data.get('status') or '') == 'success' and video_url:
                     self.success_count += 1
+                    self._record_first_video_segment()
                     return {
                         'type': 'digital_human_segment',
                         'session_id': self.session_id,
@@ -5876,8 +6481,17 @@ class DigitalHumanSegmentEventStreamer:
                         'audio_url': audio_url,
                         'video_url': video_url,
                         'mode': data.get('mode') or self.mode,
+                        'avatar_id_requested': str((self.persona_avatar_requested or {}).get('avatar_id') or ''),
+                        'avatar_provider_requested': str((self.persona_avatar_requested or {}).get('avatar_provider') or 'default'),
+                        'avatar_id': str((self.persona_avatar or {}).get('avatar_id') or ''),
+                        'avatar_provider': str((self.persona_avatar or {}).get('avatar_provider') or 'default'),
+                        'avatar_fallback': self.avatar_fallback,
+                        'avatar_fallback_reason': self.avatar_fallback_reason,
                         'message': data.get('message') or 'FlashHead 视频片段已生成。',
                         'details': data.get('details') or {},
+                        'audio_duration_ms': item.get('audio_duration_ms'),
+                        'pcm_stream': bool(item.get('pcm_stream')),
+                        'metrics': self._metrics_snapshot(),
                         'video_includes_audio': True,
                         'is_final': False,
                     }
@@ -5906,6 +6520,12 @@ class DigitalHumanSegmentEventStreamer:
                     'task_id': data.get('task_id') or '',
                     'poll_url': data.get('poll_url') or '',
                     'mode': data.get('mode') or self.mode,
+                    'avatar_id_requested': str((self.persona_avatar_requested or {}).get('avatar_id') or ''),
+                    'avatar_provider_requested': str((self.persona_avatar_requested or {}).get('avatar_provider') or 'default'),
+                    'avatar_id': str((self.persona_avatar or {}).get('avatar_id') or ''),
+                    'avatar_provider': str((self.persona_avatar or {}).get('avatar_provider') or 'default'),
+                    'avatar_fallback': self.avatar_fallback,
+                    'avatar_fallback_reason': self.avatar_fallback_reason,
                     'message': data.get('message') or '实时数字人流已接收音频片段。',
                     'details': data.get('details') or {},
                     'video_includes_audio': False,
@@ -5922,6 +6542,12 @@ class DigitalHumanSegmentEventStreamer:
                     'audio_url': audio_url,
                     'video_url': video_url,
                     'mode': data.get('mode') or self.mode,
+                    'avatar_id_requested': str((self.persona_avatar_requested or {}).get('avatar_id') or ''),
+                    'avatar_provider_requested': str((self.persona_avatar_requested or {}).get('avatar_provider') or 'default'),
+                    'avatar_id': str((self.persona_avatar or {}).get('avatar_id') or ''),
+                    'avatar_provider': str((self.persona_avatar or {}).get('avatar_provider') or 'default'),
+                    'avatar_fallback': self.avatar_fallback,
+                    'avatar_fallback_reason': self.avatar_fallback_reason,
                     'message': data.get('message') or '2D 数字人视频片段已生成。',
                     'details': data.get('details') or {},
                     'video_includes_audio': True,
@@ -5931,6 +6557,21 @@ class DigitalHumanSegmentEventStreamer:
             message = str(data.get('message') or status or 'digital_human_segment_failed')
             raise RuntimeError(message)
         except Exception as exc:
+            if self.persona_avatar and not self.avatar_fallback:
+                self.avatar_fallback = True
+                self.avatar_fallback_reason = str(exc)
+                logger.warning(
+                    'digital human avatar fallback session=%s turn=%s segment=%s persona_id=%s avatar_id=%s provider=%s err=%s',
+                    self.session_id,
+                    self.turn_id,
+                    segment_index,
+                    str((self.persona_avatar_requested or {}).get('persona_id') or ''),
+                    str((self.persona_avatar_requested or {}).get('avatar_id') or '')[:64],
+                    str((self.persona_avatar_requested or {}).get('avatar_provider') or 'default')[:32],
+                    self.avatar_fallback_reason,
+                )
+                self.persona_avatar = {}
+                return self._request_segment(item)
             self.error_count += 1
             logger.warning(
                 'digital human segment failed session=%s turn=%s segment=%s audio=%s err=%s',
@@ -5949,6 +6590,14 @@ class DigitalHumanSegmentEventStreamer:
                 'audio_url': audio_url,
                 'error': str(exc),
                 'mode': self.mode,
+                'avatar_id_requested': str((self.persona_avatar_requested or {}).get('avatar_id') or ''),
+                'avatar_provider_requested': str((self.persona_avatar_requested or {}).get('avatar_provider') or 'default'),
+                'avatar_id': str((self.persona_avatar or {}).get('avatar_id') or ''),
+                'avatar_provider': str((self.persona_avatar or {}).get('avatar_provider') or 'default'),
+                'avatar_fallback': self.avatar_fallback,
+                'avatar_fallback_reason': self.avatar_fallback_reason,
+                'pcm_stream': bool(item.get('pcm_stream')),
+                'metrics': self._metrics_snapshot(),
             }
 
     def _run(self) -> None:
@@ -5990,6 +6639,7 @@ class DigitalHumanSegmentEventStreamer:
                                 'segment_index': segment_index,
                                 'error': str(exc),
                                 'mode': self.mode,
+                                'metrics': self._metrics_snapshot(),
                             }
                         )
                     finished.append(segment_index)
@@ -6018,7 +6668,14 @@ class DigitalHumanSegmentEventStreamer:
                             'success_segments': self.success_count,
                             'failed_segments': self.error_count,
                             'mode': self.mode,
+                            'avatar_id_requested': str((self.persona_avatar_requested or {}).get('avatar_id') or ''),
+                            'avatar_provider_requested': str((self.persona_avatar_requested or {}).get('avatar_provider') or 'default'),
+                            'avatar_id': str((self.persona_avatar or {}).get('avatar_id') or ''),
+                            'avatar_provider': str((self.persona_avatar or {}).get('avatar_provider') or 'default'),
+                            'avatar_fallback': self.avatar_fallback,
+                            'avatar_fallback_reason': self.avatar_fallback_reason,
                             'finish': finish_details,
+                            'metrics': self._metrics_snapshot(),
                         }
                     )
                     return
@@ -6031,23 +6688,52 @@ def _generate_digital_human(state: Dict[str, Any]) -> Dict[str, Any]:
     audio_urls = [str(url) for url in (state.get('tts_audio_urls') or []) if str(url or '').strip()]
     audio_url = str(state.get('tts_audio_url') or (audio_urls[0] if audio_urls else '') or '')
     session_id = str(state.get('session_id') or 'default')
-    face_profile = get_active_digital_human_face(session_id)
+    face_profile = get_active_digital_human_face(session_id) or {}
+    persona_avatar = _normalize_persona_avatar(state.get('persona'))
+    persona_avatar_image_path = _persona_avatar_source_image_path(persona_avatar)
+    requested_avatar_id = str((persona_avatar or {}).get('avatar_id') or '')
+    requested_avatar_provider = str((persona_avatar or {}).get('avatar_provider') or 'default')
+    mode, provider_fallback, provider_fallback_reason = _avatar_mode_from_binding(persona_avatar)
+    effective_avatar = {} if provider_fallback_reason.startswith('unsupported_avatar_provider:') else dict(persona_avatar or {})
     payload = {
         'text': str(state.get('response') or state.get('tts_text') or ''),
         'emotion': str(state.get('emotion') or 'neutral'),
         'user_id': session_id,
-        'mode': DIGITAL_HUMAN_MODE,
+        'mode': mode,
         'audio_url': audio_url,
         'audio_urls': audio_urls,
+        'session_id': session_id,
+        'turn_id': int(state.get('turn_id') or 0),
     }
+    if effective_avatar:
+        payload['avatar_id'] = str(effective_avatar.get('avatar_id') or '')
+        payload['avatar_provider'] = str(effective_avatar.get('avatar_provider') or '')
+        payload['avatar_config'] = dict(effective_avatar.get('avatar_config') or {})
     if face_profile and face_profile.get('reference_image_path'):
         payload['image_path'] = str(face_profile.get('reference_image_path') or '')
+    elif persona_avatar_image_path:
+        payload['image_path'] = persona_avatar_image_path
+    logger.info(
+        'digital_human.avatar.select user_id=%s persona_id=%s requested_avatar_id=%s requested_provider=%s effective_mode=%s custom_face=%s',
+        session_id,
+        str((persona_avatar or {}).get('persona_id') or ''),
+        requested_avatar_id[:64],
+        requested_avatar_provider[:32],
+        mode,
+        bool(face_profile and face_profile.get('reference_image_path')),
+    )
     if not DIGITAL_HUMAN_CLIENT_ENABLED:
         return {
             'ok': True,
             'status': 'browser_fallback',
-            'mode': DIGITAL_HUMAN_MODE,
+            'mode': mode,
             'message': '后端数字人视频生成未启用；请启用 DIGITAL_HUMAN_CLIENT_ENABLED 和 vision_service 后驱动真人照片。',
+            'avatar_id_requested': requested_avatar_id,
+            'avatar_provider_requested': requested_avatar_provider,
+            'avatar_id': str(effective_avatar.get('avatar_id') or ''),
+            'avatar_provider': str(effective_avatar.get('avatar_provider') or 'default'),
+            'avatar_fallback': provider_fallback,
+            'avatar_fallback_reason': provider_fallback_reason,
             'request': payload,
             'face_profile': face_profile or {},
             'real_request_sent': False,
@@ -6055,13 +6741,59 @@ def _generate_digital_human(state: Dict[str, Any]) -> Dict[str, Any]:
             'video_url': '',
         }
     local_task_id = ''
+
+    def _request_payload_for_avatar(avatar_binding: Optional[Dict[str, Any]], *, force_default_mode: bool = False) -> Dict[str, Any]:
+        next_payload = dict(payload)
+        if force_default_mode:
+            next_payload['mode'] = DIGITAL_HUMAN_MODE
+        if avatar_binding:
+            next_payload['avatar_id'] = str(avatar_binding.get('avatar_id') or '')
+            next_payload['avatar_provider'] = str(avatar_binding.get('avatar_provider') or '')
+            next_payload['avatar_config'] = dict(avatar_binding.get('avatar_config') or {})
+            avatar_image_path = _persona_avatar_source_image_path(avatar_binding)
+            if not face_profile.get('reference_image_path') and avatar_image_path:
+                next_payload['image_path'] = avatar_image_path
+        else:
+            next_payload.pop('avatar_id', None)
+            next_payload.pop('avatar_provider', None)
+            next_payload.pop('avatar_config', None)
+            if not face_profile.get('reference_image_path'):
+                next_payload.pop('image_path', None)
+        return next_payload
+
     try:
+        active_avatar = dict(effective_avatar or {})
+        active_payload = _request_payload_for_avatar(active_avatar)
         resp = requests.post(
             f'{VISION_SERVICE_URL}/vision/generate',
-            json=payload,
+            json=active_payload,
             timeout=DIGITAL_HUMAN_CLIENT_TIMEOUT,
         )
         data = resp.json() if resp.headers.get('content-type', '').startswith('application/json') else {}
+        avatar_fallback = provider_fallback
+        avatar_fallback_reason = provider_fallback_reason
+        if (
+            active_avatar
+            and (resp.status_code >= 400 or str(data.get('status') or '') not in {'success', 'queued', 'busy', 'disabled', 'unavailable'})
+        ):
+            avatar_fallback = True
+            avatar_fallback_reason = str(data.get('message') or data.get('status') or f'http_{resp.status_code}')
+            logger.warning(
+                'digital human avatar fallback user_id=%s persona_id=%s avatar_id=%s provider=%s reason=%s',
+                session_id,
+                str((active_avatar or {}).get('persona_id') or ''),
+                requested_avatar_id[:64],
+                requested_avatar_provider[:32],
+                avatar_fallback_reason[:200],
+            )
+            active_avatar = {}
+            active_payload = _request_payload_for_avatar(None, force_default_mode=True)
+            resp = requests.post(
+                f'{VISION_SERVICE_URL}/vision/generate',
+                json=active_payload,
+                timeout=DIGITAL_HUMAN_CLIENT_TIMEOUT,
+            )
+            data = resp.json() if resp.headers.get('content-type', '').startswith('application/json') else {}
         video_url = _public_vision_url(str(data.get('video_url') or ''))
         stream_url = _public_vision_url(str(data.get('stream_url') or ''))
         remote_task_id = str(data.get('task_id') or '')
@@ -6074,7 +6806,12 @@ def _generate_digital_human(state: Dict[str, Any]) -> Dict[str, Any]:
                 resource_type='digital_human_video',
                 upstream_url=_internal_service_url(VISION_SERVICE_URL, video_url),
                 content_type='video/mp4',
-                metadata={'remote_task_id': remote_task_id, 'mode': str(data.get('mode') or DIGITAL_HUMAN_MODE)},
+                metadata={
+                    'remote_task_id': remote_task_id,
+                    'mode': str(data.get('mode') or active_payload.get('mode') or DIGITAL_HUMAN_MODE),
+                    'avatar_id': str((active_avatar or {}).get('avatar_id') or ''),
+                    'avatar_provider': str((active_avatar or {}).get('avatar_provider') or 'default'),
+                },
             )
             output_resource_id = str(resource.get('resource_id') or '')
             video_url = resource_access_url(output_resource_id)
@@ -6088,15 +6825,29 @@ def _generate_digital_human(state: Dict[str, Any]) -> Dict[str, Any]:
             output_resource_id=output_resource_id,
             remote_task_id=remote_task_id,
             remote_poll_url=str(data.get('poll_url') or ''),
-            metadata={'mode': str(data.get('mode') or DIGITAL_HUMAN_MODE), 'queued': bool(data.get('queued')), 'stream_mode': str(data.get('stream_mode') or '')},
+            metadata={
+                'mode': str(data.get('mode') or active_payload.get('mode') or DIGITAL_HUMAN_MODE),
+                'queued': bool(data.get('queued')),
+                'stream_mode': str(data.get('stream_mode') or ''),
+                'avatar_id': str((active_avatar or {}).get('avatar_id') or ''),
+                'avatar_provider': str((active_avatar or {}).get('avatar_provider') or 'default'),
+                'avatar_fallback': avatar_fallback,
+                'avatar_fallback_reason': avatar_fallback_reason,
+            },
         )
         local_task_id = str(task.get('task_id') or remote_task_id or '')
         return {
             'ok': resp.status_code < 400 and str(data.get('status') or '') in {'success', 'queued', 'busy', 'disabled', 'unavailable'},
             'status_code': resp.status_code,
             'status': status_value,
-            'mode': data.get('mode') or DIGITAL_HUMAN_MODE,
+            'mode': data.get('mode') or active_payload.get('mode') or DIGITAL_HUMAN_MODE,
             'message': data.get('message') or '',
+            'avatar_id_requested': requested_avatar_id,
+            'avatar_provider_requested': requested_avatar_provider,
+            'avatar_id': str((active_avatar or {}).get('avatar_id') or ''),
+            'avatar_provider': str((active_avatar or {}).get('avatar_provider') or 'default'),
+            'avatar_fallback': avatar_fallback,
+            'avatar_fallback_reason': avatar_fallback_reason,
             'task_id': local_task_id,
             'poll_url': task_status_url(local_task_id),
             'queued': bool(data.get('queued')),
@@ -6110,7 +6861,7 @@ def _generate_digital_human(state: Dict[str, Any]) -> Dict[str, Any]:
             'available': data.get('available') or {},
             'details': data.get('details') or {},
             'face_profile': face_profile or {},
-            'request': payload,
+            'request': active_payload,
             'real_request_sent': True,
         }
     except Exception as exc:
@@ -6121,13 +6872,23 @@ def _generate_digital_human(state: Dict[str, Any]) -> Dict[str, Any]:
             task_type='digital_human',
             status='failed',
             error_message=str(exc),
-            metadata={'mode': DIGITAL_HUMAN_MODE},
+            metadata={
+                'mode': mode,
+                'avatar_id': requested_avatar_id,
+                'avatar_provider': requested_avatar_provider,
+            },
         )
         return {
             'ok': False,
             'status': 'error',
-            'mode': DIGITAL_HUMAN_MODE,
+            'mode': mode,
             'message': str(exc),
+            'avatar_id_requested': requested_avatar_id,
+            'avatar_provider_requested': requested_avatar_provider,
+            'avatar_id': str((effective_avatar or {}).get('avatar_id') or ''),
+            'avatar_provider': str((effective_avatar or {}).get('avatar_provider') or 'default'),
+            'avatar_fallback': provider_fallback,
+            'avatar_fallback_reason': provider_fallback_reason,
             'task_id': str(task.get('task_id') or ''),
             'poll_url': task_status_url(str(task.get('task_id') or '')),
             'video_url': '',
@@ -6146,6 +6907,14 @@ try:
     from cognitive_module.auth import AuthService
 except Exception:
     from auth import AuthService
+try:
+    from cognitive_module.services.persona_service import PersonaService
+except Exception:
+    from services.persona_service import PersonaService
+try:
+    from cognitive_module.services.persona_asset_service import PersonaAssetService
+except Exception:
+    from services.persona_asset_service import PersonaAssetService
 import sys as _sys
 
 ChatGraph = _bind_chat_graph_runtime(_sys.modules[__name__])
@@ -6154,6 +6923,8 @@ app.add_middleware(CORSMiddleware, allow_origins=['*'], allow_credentials=True, 
 _load_voice_profiles()
 _load_digital_human_faces()
 auth_service = AuthService()
+persona_service = PersonaService(auth_service.store)
+persona_asset_service = PersonaAssetService(auth_service.store, persona_service)
 chat_graph = ChatGraph()
 _frontend_candidates = [
     Path(__file__).resolve().parent / 'frontend',

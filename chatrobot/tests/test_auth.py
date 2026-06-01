@@ -16,16 +16,25 @@ def _install_temp_auth(monkeypatch, tmp_path):
     monkeypatch.setenv("AUTH_TOKEN_SECRET", "test-secret")
     monkeypatch.setenv("AUTH_ENABLED", "1")
     monkeypatch.setenv("AUTH_ALLOW_ANONYMOUS", "0")
+    monkeypatch.setenv("PERSONA_ASSET_ROOT", str(tmp_path / "asset_data"))
 
     from cognitive_module.auth import AuthService
     import cognitive_module.api.routes as routes
     import cognitive_module.main as main
+    from cognitive_module.services.persona_asset_service import PersonaAssetService
+    from cognitive_module.services.persona_service import PersonaService
 
     service = AuthService()
     service.enabled = True
     service.allow_anonymous = False
+    persona_service = PersonaService(service.store)
+    persona_asset_service = PersonaAssetService(service.store, persona_service)
     monkeypatch.setattr(routes, "auth_service", service)
     monkeypatch.setattr(main, "auth_service", service)
+    monkeypatch.setattr(routes, "persona_service", persona_service)
+    monkeypatch.setattr(main, "persona_service", persona_service)
+    monkeypatch.setattr(routes, "persona_asset_service", persona_asset_service)
+    monkeypatch.setattr(main, "persona_asset_service", persona_asset_service)
     monkeypatch.setattr(routes, "SINGLE_USER_MODE", False)
     monkeypatch.setattr(main, "SINGLE_USER_MODE", False)
     return TestClient(main.app)

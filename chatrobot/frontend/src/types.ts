@@ -30,6 +30,70 @@ export interface ReminderItem {
   [key: string]: unknown;
 }
 
+export interface Persona {
+  id: string;
+  persona_id: string;
+  user_id: string;
+  name: string;
+  relation_type: string;
+  display_name: string;
+  self_call: string;
+  user_call: string;
+  prompt_style: string;
+  voice_id: string;
+  voice_name: string;
+  voice_provider: string;
+  voice_config: Record<string, unknown>;
+  avatar_id: string;
+  avatar_name: string;
+  avatar_provider: string;
+  avatar_config: Record<string, unknown>;
+  avatar_preview_url: string;
+  is_default: boolean;
+  is_active: boolean;
+  created_at: string;
+  updated_at: string;
+  is_builtin?: boolean;
+  persona_source?: string;
+}
+
+export interface PersonaVoiceAsset {
+  id: string;
+  voice_id: string;
+  user_id: string;
+  persona_id: string;
+  voice_name: string;
+  voice_provider: string;
+  source_audio_path: string;
+  generated_voice_path: string;
+  voice_config: Record<string, unknown>;
+  status: string;
+  error_message: string;
+  consent_confirmed: boolean;
+  created_at: string;
+  updated_at: string;
+  bound_to_persona: boolean;
+}
+
+export interface PersonaAvatarAsset {
+  id: string;
+  avatar_id: string;
+  user_id: string;
+  persona_id: string;
+  avatar_name: string;
+  avatar_provider: string;
+  source_image_path: string;
+  generated_avatar_path: string;
+  avatar_config: Record<string, unknown>;
+  avatar_preview_url: string;
+  status: string;
+  error_message: string;
+  consent_confirmed: boolean;
+  created_at: string;
+  updated_at: string;
+  bound_to_persona: boolean;
+}
+
 export interface StreamEvent {
   type?: string;
   state?: string;
@@ -48,6 +112,15 @@ export interface StreamEvent {
   tts_audio_urls?: string[];
   tts_segments?: string[];
   tts_mode?: string;
+  tts_voice_id?: string;
+  tts_voice_provider?: string;
+  tts_persona_voice?: Record<string, unknown>;
+  voice_id?: string;
+  voice_provider?: string;
+  voice_fallback?: boolean;
+  voice_fallback_reason?: string;
+  persona?: Persona;
+  persona_source?: string;
   segment_id?: number;
   chunk_index?: number;
   segment_index?: number;
@@ -64,6 +137,15 @@ export interface StreamEvent {
   video_url?: string;
   digital_human_video_url?: string;
   digital_human?: Record<string, unknown>;
+  digital_human_avatar_id?: string;
+  digital_human_avatar_provider?: string;
+  digital_human_persona_avatar?: Record<string, unknown>;
+  avatar_id?: string;
+  avatar_provider?: string;
+  avatar_id_requested?: string;
+  avatar_provider_requested?: string;
+  avatar_fallback?: boolean;
+  avatar_fallback_reason?: string;
   emotion?: string;
   intent?: string;
   slots?: Record<string, unknown>;

@@ -1,9 +1,15 @@
-import type { StreamEvent } from '../types';
+import type { Persona, PersonaAvatarAsset, PersonaVoiceAsset, StreamEvent } from '../types';
 import { config } from '../config';
 
 export function apiUrl(path: string): string {
   const base = config.apiBaseUrl.trim().replace(/\/$/, '');
   return `${base}${path.startsWith('/') ? path : `/${path}`}`;
+}
+
+function requestUrl(pathOrUrl: string): string {
+  const clean = String(pathOrUrl || '').trim();
+  if (/^https?:\/\//i.test(clean)) return clean;
+  return apiUrl(clean);
 }
 
 export function getAuthToken(): string {
@@ -63,19 +69,20 @@ export async function consumeNdjsonStream(
   }
 }
 
-export async function sendTextStream(sessionId: string, text: string, signal?: AbortSignal): Promise<Response> {
+export async function sendTextStream(sessionId: string, text: string, signal?: AbortSignal, personaId?: string): Promise<Response> {
   return fetch(apiUrl('/api/chat/text/stream'), {
     method: 'POST',
     headers: authHeaders({ 'Content-Type': 'application/json' }),
-    body: JSON.stringify({ session_id: sessionId, text }),
+    body: JSON.stringify({ session_id: sessionId, text, persona_id: personaId || '' }),
     signal,
   });
 }
 
-export async function sendAudioStream(sessionId: string, blob: Blob, signal?: AbortSignal): Promise<Response> {
+export async function sendAudioStream(sessionId: string, blob: Blob, signal?: AbortSignal, personaId?: string): Promise<Response> {
   const form = new FormData();
   form.append('file', blob, 'record.webm');
   form.append('session_id', sessionId);
+  if (personaId) form.append('persona_id', personaId);
   return fetch(apiUrl('/api/chat/audio/stream'), { method: 'POST', headers: authHeaders(), body: form, signal });
 }
 
@@ -86,6 +93,7 @@ export async function sendAudioChunk(
   isFinal: boolean,
   isCumulative: boolean,
   signal?: AbortSignal,
+  personaId?: string,
 ): Promise<Response> {
   const form = new FormData();
   form.append('file', blob, `chunk_${chunkId}.webm`);
@@ -93,6 +101,7 @@ export async function sendAudioChunk(
   form.append('chunk_id', String(chunkId));
   form.append('is_final', String(isFinal));
   form.append('is_cumulative', String(isCumulative));
+  if (personaId) form.append('persona_id', personaId);
   return fetch(apiUrl('/api/chat/audio/chunk'), { method: 'POST', headers: authHeaders(), body: form, signal });
 }
 
@@ -122,8 +131,18 @@ export async function uploadFace(sessionId: string, file: File): Promise<Record<
   form.append('session_id', sessionId);
   const resp = await fetch(apiUrl('/api/digital-human/face/upload'), { method: 'POST', headers: authHeaders(), body: form });
   const data = await resp.json().catch(() => ({}));
-  if (!resp.ok || !data.ok) throw new Error(String(data.detail || data.message || `HTTP ${resp.status}`));
+  if (!resp.ok || !data.ok) throw new Error(String(data.detail || data.message || `服务状态码 ${resp.status}`));
   return data;
+}
+
+export async function fetchAuthenticatedObjectUrl(pathOrUrl: string): Promise<string> {
+  const clean = String(pathOrUrl || '').trim();
+  if (!clean) return '';
+  if (/^(blob|data):/i.test(clean)) return clean;
+  const resp = await fetch(requestUrl(clean), { headers: authHeaders() });
+  if (!resp.ok) throw new Error(`资源加载失败：${resp.status}`);
+  const blob = await resp.blob();
+  return URL.createObjectURL(blob);
 }
 
 export async function resetFace(sessionId: string): Promise<void> {
@@ -161,10 +180,19 @@ export interface AuthResult {
   user: AuthUser;
 }
 
+export interface PersonaListResult {
+  ok: boolean;
+  items: Persona[];
+  count: number;
+  default_persona_id: string;
+  active_persona?: Persona | null;
+  fallback_persona?: Persona | null;
+}
+
 async function readJson<T>(resp: Response): Promise<T> {
   const data = await resp.json().catch(() => ({}));
   if (!resp.ok || data.ok === false) {
-    throw new Error(String(data.detail || data.error || `HTTP ${resp.status}`));
+    throw new Error(String(data.detail || data.error || `服务状态码 ${resp.status}`));
   }
   return data as T;
 }
@@ -212,4 +240,108 @@ export async function loginUser(username: string, password: string): Promise<Aut
 export async function logoutUser(): Promise<void> {
   await fetch(apiUrl('/api/auth/logout'), { method: 'POST', headers: authHeaders() }).catch(() => undefined);
   clearAuthSession();
+}
+
+export async function getPersonas(includeInactive = true): Promise<PersonaListResult> {
+  const resp = await fetch(apiUrl(`/api/personas?include_inactive=${includeInactive ? 'true' : 'false'}`), {
+    headers: authHeaders(),
+  });
+  return readJson<PersonaListResult>(resp);
+}
+
+export async function bindPersonaVoice(
+  personaId: string,
+  payload: { voice_id: string; voice_name?: string; voice_provider?: string; voice_config?: Record<string, unknown> },
+): Promise<Persona> {
+  const resp = await fetch(apiUrl(`/api/personas/${encodeURIComponent(personaId)}/voice`), {
+    method: 'PUT',
+    headers: authHeaders({ 'Content-Type': 'application/json' }),
+    body: JSON.stringify(payload),
+  });
+  const data = await readJson<{ ok: boolean; persona: Persona }>(resp);
+  return data.persona;
+}
+
+export async function clearPersonaVoice(personaId: string): Promise<Persona> {
+  const resp = await fetch(apiUrl(`/api/personas/${encodeURIComponent(personaId)}/voice`), {
+    method: 'DELETE',
+    headers: authHeaders(),
+  });
+  const data = await readJson<{ ok: boolean; persona: Persona }>(resp);
+  return data.persona;
+}
+
+export async function bindPersonaAvatar(
+  personaId: string,
+  payload: {
+    avatar_id: string;
+    avatar_name?: string;
+    avatar_provider?: string;
+    avatar_config?: Record<string, unknown>;
+    avatar_preview_url?: string;
+  },
+): Promise<Persona> {
+  const resp = await fetch(apiUrl(`/api/personas/${encodeURIComponent(personaId)}/avatar`), {
+    method: 'PUT',
+    headers: authHeaders({ 'Content-Type': 'application/json' }),
+    body: JSON.stringify(payload),
+  });
+  const data = await readJson<{ ok: boolean; persona: Persona }>(resp);
+  return data.persona;
+}
+
+export async function clearPersonaAvatar(personaId: string): Promise<Persona> {
+  const resp = await fetch(apiUrl(`/api/personas/${encodeURIComponent(personaId)}/avatar`), {
+    method: 'DELETE',
+    headers: authHeaders(),
+  });
+  const data = await readJson<{ ok: boolean; persona: Persona }>(resp);
+  return data.persona;
+}
+
+export async function uploadPersonaVoiceAsset(
+  personaId: string,
+  file: File,
+  consentConfirmed: boolean,
+  voiceName = '',
+  voiceProvider = 'qwen3_tts',
+): Promise<{ voice_id: string; status: string; asset: PersonaVoiceAsset }> {
+  const form = new FormData();
+  form.append('file', file);
+  form.append('voice_name', voiceName);
+  form.append('voice_provider', voiceProvider);
+  form.append('consent_confirmed', String(consentConfirmed));
+  const resp = await fetch(apiUrl(`/api/personas/${encodeURIComponent(personaId)}/voice/upload`), {
+    method: 'POST',
+    headers: authHeaders(),
+    body: form,
+  });
+  return readJson<{ voice_id: string; status: string; asset: PersonaVoiceAsset }>(resp);
+}
+
+export async function uploadPersonaAvatarAsset(
+  personaId: string,
+  file: File,
+  consentConfirmed: boolean,
+  avatarName = '',
+  avatarProvider = 'flashhead',
+): Promise<{ avatar_id: string; status: string; asset: PersonaAvatarAsset }> {
+  const form = new FormData();
+  form.append('file', file);
+  form.append('avatar_name', avatarName);
+  form.append('avatar_provider', avatarProvider);
+  form.append('consent_confirmed', String(consentConfirmed));
+  const resp = await fetch(apiUrl(`/api/personas/${encodeURIComponent(personaId)}/avatar/upload`), {
+    method: 'POST',
+    headers: authHeaders(),
+    body: form,
+  });
+  return readJson<{ avatar_id: string; status: string; asset: PersonaAvatarAsset }>(resp);
+}
+
+export async function getPersonaAssets(personaId: string): Promise<{ ok: boolean; voices: PersonaVoiceAsset[]; avatars: PersonaAvatarAsset[] }> {
+  const resp = await fetch(apiUrl(`/api/personas/${encodeURIComponent(personaId)}/assets`), {
+    headers: authHeaders(),
+  });
+  return readJson<{ ok: boolean; voices: PersonaVoiceAsset[]; avatars: PersonaAvatarAsset[] }>(resp);
 }

@@ -2090,7 +2090,6 @@ Action result (L): 已通过内容服务完成信息类查询。
   url=https://www.instagram.com/reel/DYmSP8vE_Hk
   content=当00后成为神童没事，有我保护你上课迟到，你当学校是你家开的儿子你水杯忘记拿了谢谢爸领导我要举报，校长竟然纵容他儿子上课迟到那就要好好管教
 
-========================================================================
 本地 2026-05-26 23:39:16 (Asia/Shanghai)，UTC 2026-05-26 15:39:16 | utc_iso=2026-05-26T15:39:16.301283+00:00
 [session] user_d1ae86ed96434a5bbe4051ebefb1a6df
 [user] 请你记住，我每天早上8点都要送我妹妹上学，每天下午五点都要接她放学，我妹妹现在上小学
@@ -2106,3 +2105,20 @@ Action result (L): 已通过内容服务完成信息类查询。
 [Tavily result 3] title=91.4%家长常因接送孩子上下学苦恼盼弹性离校 - 人民网教育
   url=http://edu.people.com.cn/n1/2018/0111/c1053-29758555.html
   content=每天早上张成华负责顺路送孩子上学，他也是单位到得比较早的员工。“不过孩子下午放学时我就不能接了，孩子妈妈轮休在家时由她接，更多时候则是让父母过去接
+
+========================================================================
+本地 2026-06-01 16:39:10 (Asia/Shanghai)，UTC 2026-06-01 08:39:10 | utc_iso=2026-06-01T08:39:10.247067+00:00
+[session] user_d1ae86ed96434a5bbe4051ebefb1a6df
+[user] 即将开赛的无畏契约伦敦大师赛是什么时候开打
+[Tavily REQUEST] {"url": "https://api.tavily.com/search", "query": "即将开赛的无畏契约伦敦大师赛是什么时候开打", "search_depth": "basic", "max_results": 3, "include_answer": true, "api_key": "***REDACTED***"}
+[Tavily RESPONSE] status=200 elapsed_ms=2134
+[Tavily answer] 无畏契约伦敦大师赛将于2026年6月6日开始，持续到6月21日，在英国伦敦的Copper Box Arena举行。
+[Tavily result 1] title=无畏契约伦敦大师赛什么时候开打2026伦敦大师赛赛程表 - 7724游戏
+  url=http://www.7724.com/zxyx/news/223255.html
+  content=根据官方公告，2026年伦敦大师赛将于6月6日正式开打，一直持续到6月21日，全程在英国伦敦的Copper Box Arena举行。整个赛事分为两个主要阶段：前期阶段与
+[Tavily result 2] title=伦敦大师赛6月6日开打- 无畏契约电竞 - 新浪
+  url=https://www.sina.cn/news/detail/5303163629608692.html
+  content=​是时候做好准备了，无畏契约伦敦大师赛将于6月6日正式打响！ 镶嵌着源晶球体的大师赛奖杯就在眼前，12支队伍之中，谁能摆脱宿命，实现梦想？
+[Tavily result 3] title=12强争夺世界积分，中国风地图即将亮相|伦敦|无畏契约 - 网易
+  url=https://www.163.com/dy/article/KU15D36L0556KA7Q.html
+  content=2026赛季第二站国际大赛——2026无畏契约伦敦大师赛即将正式开战。本届伦敦大师赛将于6月6日至6月21日在英国著名场馆铜箱馆（CopperBoxArena）举行，

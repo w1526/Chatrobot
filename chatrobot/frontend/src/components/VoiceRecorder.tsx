@@ -15,10 +15,10 @@ export function VoiceRecorder({ recording, partialTranscript, onToggle }: Props)
       </div>
       <button className={`record-button ${recording ? 'recording' : ''}`} type="button" onClick={onToggle}>
         {recording ? <Square size={18} /> : <Mic size={18} />}
-        {recording ? '停止 VAD 录音' : '语音输入'}
+        {recording ? '停止语音检测录音' : '语音输入'}
       </button>
       <div className="partial-box">
-        <span>ASR partial</span>
+        <span>实时识别</span>
         <p>{partialTranscript || '等待语音片段...'}</p>
       </div>
     </section>

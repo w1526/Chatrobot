@@ -414,6 +414,9 @@ class VisionRequest(BaseModel):
     emotion: str = 'neutral'
     user_id: str = 'wca'
     mode: str = ''
+    avatar_id: str = ''
+    avatar_provider: str = ''
+    avatar_config: Dict[str, Any] = {}
     audio_url: str = ''
     audio_urls: List[str] = []
     audio_path: str = ''
@@ -437,6 +440,8 @@ class AvatarInitRequest(BaseModel):
 
 class AvatarSpeakRequest(BaseModel):
     avatar_id: str = ''
+    avatar_provider: str = ''
+    avatar_config: Dict[str, Any] = {}
     session_id: str = ''
     audio_path: str = ''
     audio_url: str = ''
@@ -670,7 +675,7 @@ def _run_flashhead_task(task_id: str, req: VisionRequest) -> None:
 
 def _submit_flashhead_task(req: VisionRequest, mode: str) -> VisionResponse:
     entry = FLASHHEAD_ROOT / 'generate_video.py'
-    image_path = Path(req.image_path) if req.image_path else FLASHHEAD_DEFAULT_IMAGE
+    image_path = _flashhead_avatar_image_path(req.image_path or _avatar_config_image_path(req.avatar_config), req.avatar_id)
     if not entry.exists():
         return _unavailable_response(mode, 'SoulX-FlashHead 代码入口不存在。')
     if not _flashhead_ckpt_ready() or not _wav2vec_ready():
@@ -937,6 +942,34 @@ def _concat_mp4_chunks(paths: List[Path], output_path: Path) -> Dict[str, Any]:
 
 def _avatar_id(raw: str = '') -> str:
     return _sanitize_output_token(raw or MUSETALK_DEFAULT_AVATAR_ID, MUSETALK_DEFAULT_AVATAR_ID)
+
+
+def _avatar_mode(provider: str = '', mode: str = '') -> str:
+    raw_mode = _normalize_digital_human_2d(mode or '', '')
+    if raw_mode:
+        return raw_mode
+    mapping = {
+        'flashhead': 'flashhead_2d',
+        'flashhead_2d': 'flashhead_2d',
+        'soulx_flashhead': 'flashhead_2d',
+        '2d_clone': 'flashhead_2d',
+        'musetalk': 'livetalking_musetalk',
+        'musetalk_v15': 'livetalking_musetalk',
+        'livetalking': 'livetalking_musetalk',
+        'livetalking_musetalk': 'livetalking_musetalk',
+        'realtime_2d': 'livetalking_musetalk',
+    }
+    return mapping.get(str(provider or '').strip().lower(), DIGITAL_HUMAN_DEFAULT_MODE)
+
+
+def _avatar_config_image_path(value: Any) -> str:
+    if not isinstance(value, dict):
+        return ''
+    raw = str(value.get('source_image_path') or '').strip()
+    if not raw:
+        return ''
+    path = Path(raw)
+    return str(path) if path.exists() else ''
 
 
 def _stream_queue(session_id: str) -> "queue.Queue[Dict[str, Any]]":
@@ -2305,8 +2338,15 @@ async def generate_digital_human(req: VisionRequest) -> VisionResponse:
     the default mode currently routes to SoulX-FlashHead because it can generate
     a talking 2D avatar video from a reference image and speech audio.
     """
-    mode = req.mode or DIGITAL_HUMAN_DEFAULT_MODE
-    logger.info('digital_human generate mode=%s user=%s text=%s', mode, req.user_id, req.text[:80])
+    mode = _avatar_mode(req.avatar_provider, req.mode)
+    logger.info(
+        'digital_human generate mode=%s user=%s avatar_id=%s avatar_provider=%s text=%s',
+        mode,
+        req.user_id,
+        str(req.avatar_id or '')[:64],
+        str(req.avatar_provider or '')[:32],
+        req.text[:80],
+    )
     if not DIGITAL_HUMAN_ENABLED:
         return _disabled_response(mode)
     if _is_realtime_2d_mode(mode):
@@ -2315,10 +2355,12 @@ async def generate_digital_human(req: VisionRequest) -> VisionResponse:
             return _unavailable_response('livetalking_musetalk', 'LiveTalking + MuseTalk 需要 TTS/语音音频文件，当前请求未提供可解析音频。')
         return _submit_avatar_speak(
             AvatarSpeakRequest(
-                avatar_id=MUSETALK_DEFAULT_AVATAR_ID,
+                avatar_id=req.avatar_id or MUSETALK_DEFAULT_AVATAR_ID,
+                avatar_provider=req.avatar_provider,
+                avatar_config=req.avatar_config or {},
                 session_id=req.session_id or req.user_id,
                 audio_path=str(audio),
-                image_path=req.image_path,
+                image_path=req.image_path or _avatar_config_image_path(req.avatar_config),
                 emotion=req.emotion,
                 text=req.text,
                 stream_mode=DIGITAL_HUMAN_STREAM_MODE,

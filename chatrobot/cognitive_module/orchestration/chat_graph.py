@@ -40,6 +40,25 @@ def _sync_runtime_dynamic() -> None:
             globals()[key] = getattr(_RUNTIME, key)
 
 
+def _persona_prompt_block(persona: Any) -> str:
+    if not isinstance(persona, dict) or not persona:
+        return ''
+    display_name = str(persona.get('display_name') or persona.get('name') or '普通助手').strip() or '普通助手'
+    relation_type = str(persona.get('relation_type') or 'assistant').strip() or 'assistant'
+    user_call = str(persona.get('user_call') or '您').strip() or '您'
+    self_call = str(persona.get('self_call') or '我').strip() or '我'
+    prompt_style = str(persona.get('prompt_style') or '温和、耐心、简洁。').strip() or '温和、耐心、简洁。'
+    return (
+        f"当前你需要以“{display_name}”的陪伴风格与用户交流。\n"
+        f"你与用户的关系是“{relation_type}”。\n"
+        f"你对用户的称呼是“{user_call}”。\n"
+        f"你的自称是“{self_call}”。\n"
+        f"你的说话风格是：“{prompt_style}”。\n"
+        "请自然、亲切地回复，但不要声称自己就是现实中的亲属本人。\n"
+        "如果出现健康异常、紧急情况或高风险内容，应优先遵循现有安全处理流程。\n"
+    )
+
+
 class ChatGraph:
     """对齐用户 Mermaid 目标流程图：ASR → 方言归一化 → 意图+槽位 (with clarification回路) → memory_retriever / 情绪 / Units / action / MCP 汇聚到 llm决策中枢 → 回复生成 / 高风险干预 → TTS / 数字人 / memory_writer。"""
 
@@ -769,6 +788,17 @@ class ChatGraph:
             and any(hint in t for hint in ('今天', '明天', '天气', '现在'))
         ):
             return True
+        try:
+            search_decision = build_search_decision(
+                intent,
+                state.get('slots', {}) if isinstance(state.get('slots'), dict) else {},
+                t,
+                t,
+            )
+            if search_decision.get('need_external_search'):
+                return True
+        except Exception:
+            pass
         if any(
             hint in t
             for hint in (
@@ -821,6 +851,20 @@ class ChatGraph:
             return 'mcp_content'
         if any(k in t for k in ('今年', '去年', '最近', '最新', '冠军', '比赛', '排名', '政策', '新闻', '斯诺克', '世锦赛', '澳网')):
             return 'tavily_search'
+        try:
+            search_decision = build_search_decision(
+                intent,
+                state.get('slots', {}) if isinstance(state.get('slots'), dict) else {},
+                t,
+                t,
+            )
+            tool_needed = str(search_decision.get('tool_needed') or '')
+            if search_decision.get('need_external_search') and tool_needed in {'tavily_search', 'weather_lookup'}:
+                return 'tavily_search'
+            if search_decision.get('need_external_search') and tool_needed.startswith('content.'):
+                return 'mcp_content'
+        except Exception:
+            pass
         return ''
 
     @staticmethod
@@ -2357,6 +2401,7 @@ class ChatGraph:
             memory_str,
         )
         mcp_str = state.get('mcp_context', search_context) or '无'
+        persona_block = _persona_prompt_block(state.get('persona') or {})
         tool_router = state.get('tool_router_decision') or {}
         tool_router_str = json.dumps(tool_router, ensure_ascii=False)
         if len(tool_router_str) > 800:
@@ -2376,6 +2421,7 @@ class ChatGraph:
             '请给出简洁、温和、可执行的建议，优先使用 normalized_text 和检索/MCP 结果。\n'
             '硬性输出规范：最终回复必须使用中文简体，不能输出英文句子、英文总结或英文翻译；即使检索资料、标题或摘要是英文/繁体，也要用简体中文转述。\n'
             '口吻规范：优先使用自然、轻微的四川口语，像跟老人摆龙门阵一样亲切；可用“要得”“莫慌”“我给您记到”等表达，但不要影响事实准确性。\n'
+            f'{persona_block}'
             '融合所有上游：memory_retriever、情绪识别、Units异常、action_result、MCP内容服务。\n'
             '若有高风险，优先干预文案。\n'
             f"方言归一化后文本 (C): {normalized}\n"
@@ -2548,8 +2594,15 @@ class ChatGraph:
         )
         return state
 
-    def _init_run_state(self, session_id: str, user_text: str, units: Optional[Dict[str, Any]]) -> ChatState:
+    def _init_run_state(
+        self,
+        session_id: str,
+        user_text: str,
+        units: Optional[Dict[str, Any]],
+        persona: Optional[Dict[str, Any]] = None,
+    ) -> ChatState:
         reminder_precheck = self._run_reminder_prechecks(session_id)
+        persona_data = dict(persona or {})
         return {
             'session_id': session_id,
             'user_text': user_text,
@@ -2586,6 +2639,8 @@ class ChatGraph:
             'pending_before': {},
             'llm_prompt_summary': '',
             'llm_raw_output': '',
+            'persona': persona_data,
+            'persona_source': str(persona_data.get('persona_source') or ''),
             'intent_result_before_validation': {},
             'intent_result_after_validation': {},
             'schema_validation': {},
@@ -2643,9 +2698,15 @@ class ChatGraph:
             'errors': [],
             'digital_human': {},
             'digital_human_video_url': '',
+            'digital_human_avatar_id': '',
+            'digital_human_avatar_provider': 'default',
+            'digital_human_persona_avatar': {},
             'tts_text': '',
             'tts_mode': 'preset',
             'tts_voice_clone': {},
+            'tts_persona_voice': {},
+            'tts_voice_id': '',
+            'tts_voice_provider': 'default',
             'tts_segments': [],
             'tts_audio_url': '',
             'tts_audio_urls': [],
@@ -2659,11 +2720,14 @@ class ChatGraph:
         self, session_id: str, user_text: str, state: ChatState, pipeline_wall_ms: float
     ) -> dict:
         """与 run() 返回字段对齐（供流式 done 事件）；node_timings 由 _stream_emit_done 覆盖。"""
+        digital_human = state.get('digital_human', {})
         return {
             'session_id': session_id,
             'user_text': user_text,
             'response': _ensure_assistant_output_style(state.get('response', ''), state, user_text),
             'final_response': _ensure_assistant_output_style(state.get('final_response') or state.get('response', ''), state, user_text),
+            'persona': state.get('persona', {}),
+            'persona_source': state.get('persona_source', ''),
             'flow_version': state.get('flow_version', 'final_react'),
             'graph_version': state.get('flow_version', 'final_react'),
             'final_react_enabled': bool(state.get('final_react_enabled', True)),
@@ -2674,12 +2738,21 @@ class ChatGraph:
             'tts_text': state.get('tts_text', ''),
             'tts_task_id': state.get('tts_task_id', ''),
             'tts_mode': state.get('tts_mode', 'preset'),
+            'tts_voice_id': state.get('tts_voice_id', ''),
+            'tts_voice_provider': state.get('tts_voice_provider', 'default'),
+            'tts_persona_voice': state.get('tts_persona_voice', {}),
             'tts_segments': state.get('tts_segments', []),
             'tts_stream_metrics': state.get('tts_stream_metrics', {}),
             'stream_metrics': state.get('stream_metrics', {}),
             'voice_output': state.get('voice_output', ''),
-            'digital_human': state.get('digital_human', {}),
+            'digital_human': digital_human,
             'digital_human_video_url': state.get('digital_human_video_url', ''),
+            'digital_human_avatar_id': state.get('digital_human_avatar_id', '') or str((digital_human or {}).get('avatar_id') or ''),
+            'digital_human_avatar_provider': state.get('digital_human_avatar_provider', 'default') if state.get('digital_human_avatar_id') else str((digital_human or {}).get('avatar_provider') or 'default'),
+            'digital_human_persona_avatar': state.get('digital_human_persona_avatar', {}) or {
+                'avatar_id': str((digital_human or {}).get('avatar_id_requested') or ''),
+                'avatar_provider': str((digital_human or {}).get('avatar_provider_requested') or 'default'),
+            },
             'risk_level': state.get('risk_level', 'low'),
             'emotion': state.get('emotion', 'neutral'),
             'intent': state.get('intent', 'chat'),
@@ -3103,11 +3176,15 @@ class ChatGraph:
         return state
 
     def _maybe_create_digital_human_segment_streamer(self, state: ChatState) -> Optional[DigitalHumanSegmentEventStreamer]:
+        persona_avatar = _normalize_persona_avatar(state.get('persona'))
+        mode, _, fallback_reason = _avatar_mode_from_binding(persona_avatar)
+        if fallback_reason.startswith('unsupported_avatar_provider:'):
+            persona_avatar = None
         if not (
             DIGITAL_HUMAN_CLIENT_ENABLED
             and DIGITAL_HUMAN_2D_ENABLED
             and DIGITAL_HUMAN_2D_SEGMENT_MODE
-            and (_is_flashhead_2d_mode(DIGITAL_HUMAN_MODE) or _is_realtime_2d_mode(DIGITAL_HUMAN_MODE))
+            and (_is_flashhead_2d_mode(mode) or _is_realtime_2d_mode(mode))
         ):
             return None
         session_id = str(state.get('session_id') or 'default')
@@ -3115,21 +3192,28 @@ class ChatGraph:
             session_id=session_id,
             turn_id=int(state.get('turn_id') or 0),
             emotion=str(state.get('emotion') or 'neutral'),
-            mode=DIGITAL_HUMAN_MODE,
+            mode=mode,
             face_profile=get_active_digital_human_face(session_id) or {},
+            persona_avatar=persona_avatar or {},
         )
 
     def _segment_stream_start_event(self, state: ChatState, streamer: DigitalHumanSegmentEventStreamer) -> Dict[str, Any]:
         return {
             'type': 'digital_human_start',
-            'mode': DIGITAL_HUMAN_MODE,
+            'mode': streamer.mode,
             'session_id': str(state.get('session_id') or 'default'),
-            'flashhead_session_id': streamer.flashhead_session_id if _is_flashhead_2d_mode(DIGITAL_HUMAN_MODE) else '',
+            'flashhead_session_id': streamer.flashhead_session_id if _is_flashhead_2d_mode(streamer.mode) else '',
             'turn_id': int(state.get('turn_id') or 0),
             'segment_mode': True,
-            'stream_url': f'/ws/avatar/{str(state.get("session_id") or "default")}' if _is_realtime_2d_mode(DIGITAL_HUMAN_MODE) else '',
-            'stream_mode': 'websocket' if _is_realtime_2d_mode(DIGITAL_HUMAN_MODE) else '',
-            'message': '2D 数字人已切换为 LiveTalking + MuseTalk 1.5 实时流模式。' if _is_realtime_2d_mode(DIGITAL_HUMAN_MODE) else '2D 数字人已切换为音频片段驱动的视频片段队列模式。',
+            'stream_url': f'/ws/avatar/{str(state.get("session_id") or "default")}' if _is_realtime_2d_mode(streamer.mode) else '',
+            'stream_mode': 'websocket' if _is_realtime_2d_mode(streamer.mode) else '',
+            'avatar_id_requested': str((streamer.persona_avatar_requested or {}).get('avatar_id') or ''),
+            'avatar_provider_requested': str((streamer.persona_avatar_requested or {}).get('avatar_provider') or 'default'),
+            'avatar_id': str((streamer.persona_avatar or {}).get('avatar_id') or ''),
+            'avatar_provider': str((streamer.persona_avatar or {}).get('avatar_provider') or 'default'),
+            'avatar_fallback': streamer.avatar_fallback,
+            'avatar_fallback_reason': streamer.avatar_fallback_reason,
+            'message': '2D 数字人已切换为 LiveTalking + MuseTalk 1.5 实时流模式。' if _is_realtime_2d_mode(streamer.mode) else '2D 数字人已切换为音频片段驱动的视频片段队列模式。',
         }
 
     def _run_full_digital_human_stream(self, state: ChatState, *, fallback_full_video: bool = False) -> Iterator[Dict[str, Any]]:
@@ -3183,6 +3267,7 @@ class ChatGraph:
         session_id: str,
         user_text: str,
         units: Optional[Dict[str, Any]] = None,
+        persona: Optional[Dict[str, Any]] = None,
         extra_node_timings_prefix: Optional[List[Dict[str, Any]]] = None,
         trace_source: str = 'text_stream',
         emotion_preset: Optional[str] = None,
@@ -3190,7 +3275,7 @@ class ChatGraph:
         """NDJSON 流：先 optional token，最后一条 type=done 与 /api/chat/text 对齐。"""
         _sync_runtime_dynamic()
         t_wall = time.perf_counter()
-        s = self._init_run_state(session_id, user_text, units)
+        s = self._init_run_state(session_id, user_text, units, persona=persona)
         voice_profile = get_active_voice_profile(session_id)
         digital_human_segment_streamer = self._maybe_create_digital_human_segment_streamer(s)
         if voice_profile:
@@ -3202,7 +3287,7 @@ class ChatGraph:
         if digital_human_segment_streamer is not None and digital_human_segment_streamer.enabled:
             yield self._segment_stream_start_event(s, digital_human_segment_streamer)
 
-        tts_streamer = TTSAudioEventStreamer(session_id, s.get('emotion', 'neutral'), voice_profile, self._tts_policy_for_state(s))
+        tts_streamer = TTSAudioEventStreamer(session_id, s.get('emotion', 'neutral'), voice_profile, self._tts_policy_for_state(s), persona=s.get('persona'))
         tts_streamer.push_quick_ack(choose_quick_ack_text(s))
         s = self._run_final_react_until_response(s)
         tts_streamer.emotion = str(s.get('emotion') or tts_streamer.emotion or 'neutral')
@@ -3260,7 +3345,7 @@ class ChatGraph:
         s = merge_chat_state_timings(s, self._node_timed('emotion', self._emotion_node, s))
         s = merge_chat_state_timings(s, self._node_timed('intent_slot', self._intent_slot_node, s))
         if s.get('terminal_response'):
-            tts_streamer = TTSAudioEventStreamer(session_id, s.get('emotion', 'neutral'), voice_profile, self._tts_policy_for_state(s))
+            tts_streamer = TTSAudioEventStreamer(session_id, s.get('emotion', 'neutral'), voice_profile, self._tts_policy_for_state(s), persona=s.get('persona'))
             tts_streamer.push_final_text(s.get('response') or s.get('terminal_response') or '')
             for evt in self._iter_tts_events_with_first_audio(
                 s,
@@ -3285,7 +3370,7 @@ class ChatGraph:
             return
         if s.get('need_clarification'):
             s = merge_chat_state_timings(s, self._node_timed('clarify', self._clarify_node, s))
-            tts_streamer = TTSAudioEventStreamer(session_id, s.get('emotion', 'neutral'), voice_profile, self._tts_policy_for_state(s))
+            tts_streamer = TTSAudioEventStreamer(session_id, s.get('emotion', 'neutral'), voice_profile, self._tts_policy_for_state(s), persona=s.get('persona'))
             tts_streamer.push_final_text(s.get('response', ''))
             for evt in self._iter_tts_events_with_first_audio(
                 s,
@@ -3312,7 +3397,7 @@ class ChatGraph:
         if s.get('next_node') == 'memory_writer' or s.get('intent') == 'memory_update':
             s = merge_chat_state_timings(s, self._node_timed('memory_writer', self._memory_writer_node, s))
             s = merge_chat_state_timings(s, self._node_timed('memory_cleanup', self._memory_cleanup_node, s))
-            tts_streamer = TTSAudioEventStreamer(session_id, s.get('emotion', 'neutral'), voice_profile, self._tts_policy_for_state(s))
+            tts_streamer = TTSAudioEventStreamer(session_id, s.get('emotion', 'neutral'), voice_profile, self._tts_policy_for_state(s), persona=s.get('persona'))
             tts_streamer.push_final_text(s.get('response', ''))
             for evt in self._iter_tts_events_with_first_audio(
                 s,
@@ -3374,7 +3459,7 @@ class ChatGraph:
         if prep[0] == 'memory':
             s = merge_chat_state_timings(s, {'node_timings': prep[1]})
             s = merge_chat_state_timings(s, self._node_timed('memory_cleanup', self._memory_cleanup_node, s))
-            tts_streamer = TTSAudioEventStreamer(session_id, s.get('emotion', 'neutral'), voice_profile, self._tts_policy_for_state(s))
+            tts_streamer = TTSAudioEventStreamer(session_id, s.get('emotion', 'neutral'), voice_profile, self._tts_policy_for_state(s), persona=s.get('persona'))
             tts_streamer.push_final_text(s.get('response', ''))
             for evt in self._iter_tts_events_with_first_audio(
                 s,
@@ -3403,7 +3488,7 @@ class ChatGraph:
         pieces: List[str] = []
         llm_delta_count = 0
         llm_meta = 'ok stream'
-        tts_streamer = TTSAudioEventStreamer(session_id, s.get('emotion', 'neutral'), voice_profile, self._tts_policy_for_state(s))
+        tts_streamer = TTSAudioEventStreamer(session_id, s.get('emotion', 'neutral'), voice_profile, self._tts_policy_for_state(s), persona=s.get('persona'))
         tts_streamer.push_quick_ack(choose_quick_ack_text(s))
         try:
             llm_queue: "queue.Queue[tuple[str, Any]]" = queue.Queue()
@@ -3529,11 +3614,12 @@ class ChatGraph:
         session_id: str,
         user_text: str,
         units: Optional[Dict[str, Any]] = None,
+        persona: Optional[Dict[str, Any]] = None,
         emotion_preset: Optional[str] = None,
     ) -> dict:
         """对外入口：执行整图，返回 session_id、user_text、response（不含 emotion）。"""
         _sync_runtime_dynamic()
-        init_state = self._init_run_state(session_id, user_text, units)
+        init_state = self._init_run_state(session_id, user_text, units, persona=persona)
         if emotion_preset:
             init_state['emotion_preset'] = emotion_preset
         t_wall = time.perf_counter()
@@ -3543,7 +3629,7 @@ class ChatGraph:
         result['final_response'] = _ensure_assistant_output_style(result.get('final_response') or result.get('response', ''), result, user_text)
         if TTS_STREAM_ENABLED and result.get('response'):
             t_tts = time.perf_counter()
-            tts_streamer = TTSAudioEventStreamer(session_id, result.get('emotion', 'neutral'), voice_profile, self._tts_policy_for_state(result))
+            tts_streamer = TTSAudioEventStreamer(session_id, result.get('emotion', 'neutral'), voice_profile, self._tts_policy_for_state(result), persona=result.get('persona'))
             tts_streamer.push_final_text(result.get('response', ''))
             for _ in tts_streamer.iter_until_done():
                 pass
@@ -3576,11 +3662,14 @@ class ChatGraph:
         )
         result['response'] = _ensure_assistant_output_style(result.get('response', ''), result, user_text)
         result['final_response'] = _ensure_assistant_output_style(result.get('final_response') or result.get('response', ''), result, user_text)
+        digital_human = result.get('digital_human', {})
         return {
             'session_id': session_id,
             'user_text': user_text,
             'response': result['response'],
             'final_response': result.get('final_response', result['response']),
+            'persona': result.get('persona', {}),
+            'persona_source': result.get('persona_source', ''),
             'flow_version': result.get('flow_version', 'final_react'),
             'graph_version': result.get('flow_version', 'final_react'),
             'final_react_enabled': bool(result.get('final_react_enabled', True)),
@@ -3591,12 +3680,21 @@ class ChatGraph:
             'tts_text': result.get('tts_text', ''),
             'tts_task_id': result.get('tts_task_id', ''),
             'tts_mode': result.get('tts_mode', 'preset'),
+            'tts_voice_id': result.get('tts_voice_id', ''),
+            'tts_voice_provider': result.get('tts_voice_provider', 'default'),
+            'tts_persona_voice': result.get('tts_persona_voice', {}),
             'tts_segments': result.get('tts_segments', []),
             'tts_stream_metrics': result.get('tts_stream_metrics', {}),
             'stream_metrics': result.get('stream_metrics', {}),
             'voice_output': result.get('voice_output', ''),
-            'digital_human': result.get('digital_human', {}),
+            'digital_human': digital_human,
             'digital_human_video_url': result.get('digital_human_video_url', ''),
+            'digital_human_avatar_id': result.get('digital_human_avatar_id', '') or str((digital_human or {}).get('avatar_id') or ''),
+            'digital_human_avatar_provider': result.get('digital_human_avatar_provider', 'default') if result.get('digital_human_avatar_id') else str((digital_human or {}).get('avatar_provider') or 'default'),
+            'digital_human_persona_avatar': result.get('digital_human_persona_avatar', {}) or {
+                'avatar_id': str((digital_human or {}).get('avatar_id_requested') or ''),
+                'avatar_provider': str((digital_human or {}).get('avatar_provider_requested') or 'default'),
+            },
             'risk_level': result.get('risk_level', 'low'),
             'emotion': result.get('emotion', 'neutral'),
             'intent': result.get('intent', 'chat'),

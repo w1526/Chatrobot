@@ -27,7 +27,7 @@ from typing import Any, Iterator, Optional, Tuple
 from fastapi import FastAPI, File, Form, UploadFile, HTTPException
 from fastapi.responses import StreamingResponse
 from fastapi.staticfiles import StaticFiles
-from pydantic import BaseModel
+from pydantic import BaseModel, Field
 import requests
 
 try:
@@ -923,6 +923,10 @@ class TTSRequest(BaseModel):
     emotion: str = "neutral"
     language: str = QWEN_TTS_DEFAULT_LANGUAGE
     instruct: str = ""
+    voice_id: str = ""
+    voice_name: str = ""
+    voice_provider: str = "default"
+    voice_config: dict[str, Any] = Field(default_factory=dict)
 
 
 class VoiceProfileSynthesisRequest(BaseModel):
@@ -990,6 +994,50 @@ def _speaker_name(speaker: str) -> str:
     if not s or s == 'default':
         return QWEN_TTS_DEFAULT_SPEAKER
     return s
+
+
+def _normalize_voice_config(value: Any) -> dict[str, Any]:
+    if isinstance(value, dict):
+        return dict(value)
+    return {}
+
+
+def _resolve_tts_voice_request(req: TTSRequest) -> dict[str, Any]:
+    requested_voice_id = str(getattr(req, 'voice_id', '') or '').strip()
+    requested_provider = str(getattr(req, 'voice_provider', 'default') or 'default').strip().lower() or 'default'
+    voice_config = _normalize_voice_config(getattr(req, 'voice_config', {}) or {})
+    fallback_reason = ''
+    effective_provider = requested_provider
+    speaker = _speaker_name(req.speaker)
+    persona_voice_requested = bool(requested_voice_id)
+    persona_voice_used = False
+    if requested_voice_id:
+        if requested_provider in {'default', 'qwen3_tts', 'dashscope', ''}:
+            speaker = requested_voice_id
+            effective_provider = 'qwen3_tts' if requested_provider in {'', 'default'} else requested_provider
+            persona_voice_used = True
+        else:
+            fallback_reason = f'unsupported_voice_provider:{requested_provider}'
+            effective_provider = 'default'
+            logger.warning(
+                'tts.voice.unsupported provider=%s requested_voice_id=%s fallback=default',
+                requested_provider,
+                requested_voice_id[:64],
+            )
+    else:
+        effective_provider = 'default'
+    return {
+        'speaker': speaker,
+        'voice_id_requested': requested_voice_id,
+        'voice_provider_requested': requested_provider or 'default',
+        'voice_name_requested': str(getattr(req, 'voice_name', '') or '').strip(),
+        'voice_config': voice_config,
+        'persona_voice_requested': persona_voice_requested,
+        'persona_voice_used': persona_voice_used,
+        'voice_provider_used': effective_provider,
+        'voice_fallback': bool(fallback_reason),
+        'voice_fallback_reason': fallback_reason,
+    }
 
 
 def _tts_output_suffix(source_url: str, content_type: str | None) -> str:
@@ -1210,27 +1258,59 @@ def _generate_custom_voice(req: TTSRequest, include_pcm: bool = False) -> dict[s
     text = (req.text or '').strip()
     if not text:
         return {'ok': False, 'error': 'text_empty'}
-    instruct = (req.instruct or '').strip() or _emotion_instruction(req.emotion)
-    speaker = _speaker_name(req.speaker)
-    language = (req.language or QWEN_TTS_DEFAULT_LANGUAGE).strip() or QWEN_TTS_DEFAULT_LANGUAGE
+    voice_meta = _resolve_tts_voice_request(req)
+    voice_config = dict(voice_meta.get('voice_config') or {})
+    instruct = (req.instruct or '').strip() or str(voice_config.get('instruct') or '').strip() or _emotion_instruction(req.emotion)
+    speaker = str(voice_meta.get('speaker') or _speaker_name(req.speaker))
+    language = str(req.language or voice_config.get('language') or QWEN_TTS_DEFAULT_LANGUAGE).strip() or QWEN_TTS_DEFAULT_LANGUAGE
     logger.info(
-        'tts.custom.start text_len=%d speaker=%s language=%s emotion=%s model=%s',
+        'tts.custom.start text_len=%d speaker=%s language=%s emotion=%s model=%s requested_voice_id=%s requested_provider=%s persona_voice_used=%s fallback_reason=%s',
         len(text),
         speaker,
         language,
         req.emotion,
         DASHSCOPE_TTS_MODEL,
+        str(voice_meta.get('voice_id_requested') or '')[:64],
+        str(voice_meta.get('voice_provider_requested') or '')[:32],
+        bool(voice_meta.get('persona_voice_used')),
+        str(voice_meta.get('voice_fallback_reason') or ''),
     )
     t_generate = time.perf_counter()
-    payload = _dashscope_synthesize_audio(
-        text=text,
-        voice=speaker,
-        model=DASHSCOPE_TTS_MODEL,
-        prefix='qwen3_tts_custom',
-        language_type=_dashscope_language_type(language),
-        instructions=instruct,
-        include_pcm=include_pcm,
-    )
+    runtime_voice_fallback = bool(voice_meta.get('voice_fallback'))
+    runtime_fallback_reason = str(voice_meta.get('voice_fallback_reason') or '')
+    try:
+        payload = _dashscope_synthesize_audio(
+            text=text,
+            voice=speaker,
+            model=DASHSCOPE_TTS_MODEL,
+            prefix='qwen3_tts_custom',
+            language_type=_dashscope_language_type(language),
+            instructions=instruct,
+            include_pcm=include_pcm,
+        )
+    except Exception as exc:
+        if voice_meta.get('persona_voice_requested'):
+            runtime_voice_fallback = True
+            runtime_fallback_reason = str(exc)
+            logger.warning(
+                'tts.custom.voice_retry_default requested_voice_id=%s requested_provider=%s reason=%s',
+                str(voice_meta.get('voice_id_requested') or '')[:64],
+                str(voice_meta.get('voice_provider_requested') or '')[:32],
+                runtime_fallback_reason[:200],
+            )
+            payload = _dashscope_synthesize_audio(
+                text=text,
+                voice=QWEN_TTS_DEFAULT_SPEAKER,
+                model=DASHSCOPE_TTS_MODEL,
+                prefix='qwen3_tts_custom',
+                language_type=_dashscope_language_type(language),
+                instructions=instruct,
+                include_pcm=include_pcm,
+            )
+            voice_meta['persona_voice_used'] = False
+            voice_meta['voice_provider_used'] = 'default'
+        else:
+            raise
     generate_ms = (time.perf_counter() - t_generate) * 1000
     total_ms = (time.perf_counter() - t_total) * 1000
     out_path = Path(str(payload.get('path') or ''))
@@ -1250,6 +1330,14 @@ def _generate_custom_voice(req: TTSRequest, include_pcm: bool = False) -> dict[s
             'language': language,
             'emotion': req.emotion,
             'text': text,
+            'voice_id_requested': str(voice_meta.get('voice_id_requested') or ''),
+            'voice_provider_requested': str(voice_meta.get('voice_provider_requested') or 'default'),
+            'voice_provider_used': str(voice_meta.get('voice_provider_used') or 'default'),
+            'persona_voice_requested': bool(voice_meta.get('persona_voice_requested')),
+            'persona_voice_used': bool(voice_meta.get('persona_voice_used')),
+            'voice_fallback': runtime_voice_fallback,
+            'voice_fallback_reason': runtime_fallback_reason,
+            'voice_config': voice_config,
             'generate_ms': round(generate_ms, 2),
             'total_ms': round(total_ms, 2),
         }
@@ -1274,8 +1362,10 @@ def _dashscope_realtime_stream_events(req: TTSRequest) -> Iterator[dict[str, Any
         yield {'type': 'tts_error', 'error': 'text_empty'}
         return
 
-    instruct = (req.instruct or '').strip() or _emotion_instruction(req.emotion)
-    speaker = _speaker_name(req.speaker)
+    voice_meta = _resolve_tts_voice_request(req)
+    voice_config = dict(voice_meta.get('voice_config') or {})
+    instruct = (req.instruct or '').strip() or str(voice_config.get('instruct') or '').strip() or _emotion_instruction(req.emotion)
+    speaker = str(voice_meta.get('speaker') or _speaker_name(req.speaker))
     sample_rate = 24000
     event_queue: "queue.Queue[dict[str, Any] | None]" = queue.Queue()
     pcm_parts: list[bytes] = []
@@ -1351,17 +1441,26 @@ def _dashscope_realtime_stream_events(req: TTSRequest) -> Iterator[dict[str, Any
             event_queue.put(None)
 
     logger.info(
-        'tts.realtime.start text_len=%d speaker=%s emotion=%s model=%s',
+        'tts.realtime.start text_len=%d speaker=%s emotion=%s model=%s requested_voice_id=%s requested_provider=%s persona_voice_used=%s fallback_reason=%s',
         len(text),
         speaker,
         req.emotion,
         DASHSCOPE_TTS_REALTIME_MODEL,
+        str(voice_meta.get('voice_id_requested') or '')[:64],
+        str(voice_meta.get('voice_provider_requested') or '')[:32],
+        bool(voice_meta.get('persona_voice_used')),
+        str(voice_meta.get('voice_fallback_reason') or ''),
     )
     threading.Thread(target=worker, name='dashscope-tts-realtime', daemon=True).start()
     yield {
         'type': 'tts_segment_start',
         'text': text,
         'voice': speaker,
+        'voice_id_requested': str(voice_meta.get('voice_id_requested') or ''),
+        'voice_provider_requested': str(voice_meta.get('voice_provider_requested') or 'default'),
+        'voice_provider_used': str(voice_meta.get('voice_provider_used') or 'default'),
+        'voice_fallback': bool(voice_meta.get('voice_fallback')),
+        'voice_fallback_reason': str(voice_meta.get('voice_fallback_reason') or ''),
         'model': DASHSCOPE_TTS_REALTIME_MODEL,
         'streaming': True,
     }
@@ -1425,6 +1524,11 @@ def _dashscope_realtime_stream_events(req: TTSRequest) -> Iterator[dict[str, Any
         'pcm_bytes': len(pcm_all),
         'pcm_samples': pcm_samples,
         'sample_rate': sample_rate,
+        'voice_id_requested': str(voice_meta.get('voice_id_requested') or ''),
+        'voice_provider_requested': str(voice_meta.get('voice_provider_requested') or 'default'),
+        'voice_provider_used': str(voice_meta.get('voice_provider_used') or 'default'),
+        'voice_fallback': bool(voice_meta.get('voice_fallback')),
+        'voice_fallback_reason': str(voice_meta.get('voice_fallback_reason') or ''),
         'generate_ms': round((time.perf_counter() - t_start) * 1000, 2),
         'streaming': True,
     }

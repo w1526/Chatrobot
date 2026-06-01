@@ -70,11 +70,17 @@ class ChatState(TypedDict, total=False):
     tts_text: str
     tts_mode: str
     tts_voice_clone: Dict[str, Any]
+    tts_persona_voice: Dict[str, Any]
+    tts_voice_id: str
+    tts_voice_provider: str
     tts_segments: List[str]
     tts_audio_url: str
     tts_audio_urls: List[str]
     voice_output: str
     digital_human_output: Dict[str, Any]
+    digital_human_avatar_id: str
+    digital_human_avatar_provider: str
+    digital_human_persona_avatar: Dict[str, Any]
     memory_write_result: Dict[str, Any]
     react_trace: List[Dict[str, Any]]
     errors: List[Dict[str, Any]]
