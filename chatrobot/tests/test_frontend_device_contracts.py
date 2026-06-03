@@ -54,6 +54,30 @@ def test_units_quality_check_reports_missing_channels():
     assert any("missing_channels" in item for item in quality["issues"])
 
 
+def test_chat_done_payload_contains_conversation_record_metrics():
+    from cognitive_module.main import chat_graph
+
+    payload = chat_graph._stream_response_payload(
+        "10086:elder_001",
+        "你好，帮我查天气",
+        {
+            "response": "要得，我帮你看看天气。",
+            "intent": "weather_query",
+            "llm_prompt_summary": "用户问天气",
+            "node_timings": [{"node": "response_generator.llm", "elapsed_ms": 42.5}],
+        },
+        123.45,
+    )
+
+    assert payload["model_name"]
+    assert isinstance(payload["prompt_tokens"], int)
+    assert isinstance(payload["completion_tokens"], int)
+    assert payload["prompt_tokens"] > 0
+    assert payload["completion_tokens"] > 0
+    assert payload["latency_ms"] == 123
+    assert payload["token_usage_source"] == "estimated"
+
+
 def test_notification_failure_retries_and_audits(tmp_path, monkeypatch):
     from cognitive_module.notification.gateway import send_message
 

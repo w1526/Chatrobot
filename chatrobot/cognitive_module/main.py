@@ -368,7 +368,9 @@ VOICE_PROFILE_CACHE_MAX_ITEMS = max(1, min(128, int(os.getenv('VOICE_PROFILE_CAC
 VOICE_CLONE_DIR = Path(os.getenv('VOICE_CLONE_DIR', '/app/data/voice_clone'))
 MAX_REFERENCE_AUDIO_SIZE_MB = max(1, int(os.getenv('MAX_REFERENCE_AUDIO_SIZE_MB', '20')))
 MAX_REFERENCE_AUDIO_DURATION_SEC = max(3.0, float(os.getenv('MAX_REFERENCE_AUDIO_DURATION_SEC', '30')))
-VOICE_CLONE_EXTS = {'.wav', '.mp3', '.flac', '.m4a'}
+VOICE_CLONE_NATIVE_EXTS = {'.wav', '.mp3', '.flac', '.m4a'}
+VOICE_CLONE_TRANSCODE_EXTS = {'.webm', '.ogg', '.mp4'}
+VOICE_CLONE_EXTS = VOICE_CLONE_NATIVE_EXTS | VOICE_CLONE_TRANSCODE_EXTS
 DIGITAL_HUMAN_FACE_DIR = Path(os.getenv('DIGITAL_HUMAN_FACE_DIR', '/app/digital_human_faces'))
 MAX_DIGITAL_HUMAN_FACE_SIZE_MB = max(1, int(os.getenv('MAX_DIGITAL_HUMAN_FACE_SIZE_MB', '8')))
 DIGITAL_HUMAN_FACE_EXTS = {'.jpg', '.jpeg', '.png', '.webp'}
@@ -875,6 +877,8 @@ def _sync_profile_store_compat() -> None:
         'VOICE_CLONE_DIR',
         'MAX_REFERENCE_AUDIO_SIZE_MB',
         'MAX_REFERENCE_AUDIO_DURATION_SEC',
+        'VOICE_CLONE_NATIVE_EXTS',
+        'VOICE_CLONE_TRANSCODE_EXTS',
         'VOICE_CLONE_EXTS',
         'VOICE_PROFILES_PATH',
         'VOICE_PROFILES',
@@ -1077,6 +1081,9 @@ def _sanitize_voice_profile_for_api(profile: Optional[Dict[str, Any]]) -> Dict[s
         "size_bytes": int(profile.get("size_bytes") or 0),
         "duration_sec": profile.get("duration_sec"),
         "ref_text": str(profile.get("ref_text") or ""),
+        "source_format": str(profile.get("source_format") or ""),
+        "stored_format": str(profile.get("stored_format") or ""),
+        "transcoded": bool(profile.get("transcoded", False)),
         "uploaded_at": str(profile.get("uploaded_at") or ""),
         "enabled": bool(profile.get("enabled", True)),
     }

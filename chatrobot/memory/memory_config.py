@@ -1,4 +1,4 @@
-"""Centralized Mem0 memory configuration."""
+"""Centralized long-term memory configuration."""
 from __future__ import annotations
 
 import os
@@ -26,7 +26,7 @@ def _float_env(name: str, default: float, low: float, high: float) -> float:
     return max(low, min(high, value))
 
 
-MEMORY_BACKEND = os.getenv("MEMORY_BACKEND", "mem0").strip().lower() or "mem0"
+MEMORY_BACKEND = os.getenv("MEMORY_BACKEND", "scopemem").strip().lower() or "scopemem"
 EMBEDDING_MODEL_PATH = os.getenv(
     "EMBEDDING_MODEL_PATH",
     os.getenv("MEMORY_EMBEDDING_MODEL_PATH", str(DEFAULT_EMBEDDING_MODEL_PATH)),

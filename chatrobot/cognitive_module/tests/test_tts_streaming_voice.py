@@ -6,6 +6,7 @@ import tempfile
 import time
 import unittest
 import wave
+from types import SimpleNamespace
 from pathlib import Path
 from unittest.mock import patch
 
@@ -130,6 +131,48 @@ class VoiceProfileTest(unittest.TestCase):
     def test_rejects_unsupported_audio_extension(self):
         with self.assertRaises(ValueError):
             main.validate_reference_audio("ref.txt", 128)
+
+    def test_webm_reference_audio_is_transcoded_to_wav_profile(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            old_dir = main.VOICE_CLONE_DIR
+            old_profiles = main.VOICE_PROFILES
+            old_sessions = main.SESSION_VOICE_IDS
+            old_path = main.VOICE_PROFILES_PATH
+
+            def fake_run(args, capture_output=True, timeout=30):
+                if args[0] == "/usr/bin/ffmpeg":
+                    output_path = Path(args[-1])
+                    output_path.write_bytes(tiny_wav_bytes())
+                    return SimpleNamespace(returncode=0, stdout=b"", stderr=b"")
+                return SimpleNamespace(returncode=0, stdout=b"0.1\n", stderr=b"")
+
+            try:
+                main.VOICE_CLONE_DIR = Path(tmp)
+                main.VOICE_PROFILES_PATH = Path(tmp) / "voice_profiles.json"
+                main.VOICE_PROFILES = {}
+                main.SESSION_VOICE_IDS = {}
+                with patch.object(main._profile_store.shutil, "which", lambda name: "/usr/bin/ffmpeg" if name == "ffmpeg" else None):
+                    with patch.object(main._profile_store.subprocess, "run", fake_run):
+                        profile = main.save_voice_profile(
+                            "10086:elder_001",
+                            b"fake-webm-bytes",
+                            "voice-clone-reference.webm",
+                            "audio/webm",
+                        )
+                self.assertTrue(profile["transcoded"])
+                self.assertEqual(profile["source_format"], ".webm")
+                self.assertTrue(profile["reference_audio_path"].endswith(".wav"))
+                self.assertTrue(Path(profile["reference_audio_path"]).exists())
+                self.assertTrue(main.get_voice_status("10086:elder_001")["voice_clone_enabled"])
+                sanitized = main._sanitize_voice_profile_for_api(profile)
+                self.assertEqual(sanitized["source_format"], ".webm")
+                self.assertEqual(sanitized["stored_format"], ".wav")
+                self.assertTrue(sanitized["transcoded"])
+            finally:
+                main.VOICE_CLONE_DIR = old_dir
+                main.VOICE_PROFILES_PATH = old_path
+                main.VOICE_PROFILES = old_profiles
+                main.SESSION_VOICE_IDS = old_sessions
 
     def test_voice_http_upload_status_reset(self):
         class FakeUploadFile:

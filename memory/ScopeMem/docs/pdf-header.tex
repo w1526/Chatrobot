@@ -1,0 +1,28 @@
+\usepackage[a4paper,top=1.7cm,bottom=1.8cm,left=1.7cm,right=1.7cm]{geometry}
+\usepackage{xeCJK}
+\setCJKmainfont{Noto Serif CJK SC}
+\setCJKsansfont{Noto Sans CJK SC}
+\setCJKmonofont{Noto Sans Mono CJK SC}
+\setmainfont{DejaVu Serif}
+\setsansfont{DejaVu Sans}
+\setmonofont[Scale=0.88]{DejaVu Sans Mono}
+\usepackage{booktabs}
+\usepackage{longtable}
+\usepackage{array}
+\usepackage{float}
+\usepackage{etoolbox}
+\usepackage{enumitem}
+\usepackage{caption}
+\pagestyle{plain}
+\setlength{\parindent}{0pt}
+\setlength{\parskip}{0.45em}
+\linespread{1.08}
+\setlist[itemize]{topsep=0.2em,itemsep=0.15em,parsep=0pt,leftmargin=1.6em}
+\setlist[enumerate]{topsep=0.2em,itemsep=0.15em,parsep=0pt,leftmargin=1.8em}
+\captionsetup{font=small,skip=0.3em}
+\makeatletter
+\def\fps@figure{H}
+\makeatother
+\AtBeginEnvironment{longtable}{\small\setlength{\tabcolsep}{4pt}\renewcommand{\arraystretch}{1.12}}
+\setlength{\LTpre}{0.35em}
+\setlength{\LTpost}{0.35em}

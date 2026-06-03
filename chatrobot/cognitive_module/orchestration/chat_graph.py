@@ -7,6 +7,8 @@ node groups are split in later passes.
 """
 from __future__ import annotations
 
+import os
+import re
 from typing import Any
 
 _RUNTIME: Any = None
@@ -57,6 +59,37 @@ def _persona_prompt_block(persona: Any) -> str:
         "请自然、亲切地回复，但不要声称自己就是现实中的亲属本人。\n"
         "如果出现健康异常、紧急情况或高风险内容，应优先遵循现有安全处理流程。\n"
     )
+
+
+def _estimate_text_tokens(text: Any) -> int:
+    value = str(text or '').strip()
+    if not value:
+        return 0
+    cjk_chars = len(re.findall(r'[\u4e00-\u9fff]', value))
+    latin_words = len(re.findall(r'[A-Za-z0-9_]+', value))
+    other_chars = len(re.findall(r'[^\s\u4e00-\u9fffA-Za-z0-9_]', value))
+    estimate = int(round(cjk_chars / 1.7 + latin_words + other_chars / 3.0))
+    return max(1, estimate)
+
+
+def _conversation_model_name(state: dict[str, Any]) -> str:
+    decision = state.get('decision_result') if isinstance(state.get('decision_result'), dict) else {}
+    candidates = (
+        state.get('model_name'),
+        state.get('llm_model'),
+        decision.get('model_name'),
+        decision.get('llm_model'),
+        os.getenv('CHATROBOT_RESPONSE_MODEL_NAME'),
+        os.getenv('DASHSCOPE_LLM_MODEL'),
+        os.getenv('LLM_MODEL_ID'),
+        os.getenv('INTENT_LLM_MODEL'),
+        'unknown',
+    )
+    for item in candidates:
+        value = str(item or '').strip()
+        if value:
+            return value
+    return 'unknown'
 
 
 class ChatGraph:
@@ -764,7 +797,13 @@ class ChatGraph:
                 '我的药',
                 '我的习惯',
                 '我喜欢什么',
+                '我喜欢做什么',
                 '我喜欢的',
+                '我平时喜欢干什么',
+                '我平时喜欢干嘛',
+                '我的爱好是什么',
+                '我有什么爱好',
+                '你知道我喜欢做什么',
                 '我家属',
                 '我家人',
                 '我的历史',
@@ -2492,18 +2531,25 @@ class ChatGraph:
             k in t
             for k in [
                 '我喜欢什么',
+                '我喜欢做什么',
                 '我最喜欢什么',
                 '我的喜好',
+                '我的爱好是什么',
+                '我有什么爱好',
                 '我喜欢吃什么',
                 '我喜欢什么类型的音乐',
                 '我喜欢什么音乐',
                 '我平时喜欢什么',
+                '我平时喜欢干什么',
+                '我平时喜欢干嘛',
                 '我比较喜欢什么',
                 '你知道我喜欢什么',
+                '你知道我喜欢做什么',
                 '你还记得我的爱好',
                 '你记得我的爱好',
                 '我之前说过我喜欢什么',
                 '你知道我平时喜欢干嘛',
+                '你知道我平时喜欢干什么',
             ]
         )
         if not ask_like:
@@ -2736,11 +2782,19 @@ class ChatGraph:
     ) -> dict:
         """与 run() 返回字段对齐（供流式 done 事件）；node_timings 由 _stream_emit_done 覆盖。"""
         digital_human = state.get('digital_human', {})
+        response_text = _ensure_assistant_output_style(state.get('response', ''), state, user_text)
+        final_response = _ensure_assistant_output_style(state.get('final_response') or state.get('response', ''), state, user_text)
+        prompt_text = str(state.get('llm_prompt_summary') or state.get('prompt') or user_text or '')
         return {
             'session_id': session_id,
             'user_text': user_text,
-            'response': _ensure_assistant_output_style(state.get('response', ''), state, user_text),
-            'final_response': _ensure_assistant_output_style(state.get('final_response') or state.get('response', ''), state, user_text),
+            'response': response_text,
+            'final_response': final_response,
+            'model_name': _conversation_model_name(state),
+            'prompt_tokens': _estimate_text_tokens(prompt_text),
+            'completion_tokens': _estimate_text_tokens(final_response or response_text),
+            'latency_ms': int(round(float(pipeline_wall_ms or 0.0))),
+            'token_usage_source': 'estimated',
             'persona': state.get('persona', {}),
             'persona_source': state.get('persona_source', ''),
             'flow_version': state.get('flow_version', 'final_react'),
@@ -3002,6 +3056,20 @@ class ChatGraph:
     def _prepare_non_llm_response_draft(self, state: ChatState) -> None:
         if state.get('response_draft'):
             return
+        user_text = str(state.get('user_text') or '')
+        if state.get('intent') == 'memory_query' or self._should_retrieve_memory(user_text):
+            try:
+                memory_answer = self._answer_from_memory_if_possible(
+                    str(state.get('session_id') or ''),
+                    user_text,
+                )
+            except Exception as exc:
+                logger.warning('stream memory shortcut answer failed session=%s err=%s', state.get('session_id'), exc)
+                state.setdefault('errors', []).append({'step': 'response_generator.stream_memory_shortcut', 'error': str(exc)})
+                memory_answer = ''
+            if memory_answer:
+                state['response_draft'] = memory_answer
+                return
         tool_results = state.get('tool_results') if isinstance(state.get('tool_results'), dict) else {}
         reminder_hint = ''
         if tool_results.get('action_type') == 'mcp_reminder':

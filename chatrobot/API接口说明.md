@@ -1,5 +1,5 @@
 # 聊天机器人 API 接口说明
-
+112 - 149行更新
 本文档说明 ChatRobot 前端/外部设备常用接口。默认认知服务地址为 `http://<host>:8002`，经前端 Nginx 访问时路径保持一致，例如 `/api/chat/text/stream`。
 
 ## 1. 通用约定
@@ -109,6 +109,44 @@ Host: 127.0.0.1:8002
 | `/api/auth/me` | `GET` | 是 | 查询当前登录用户 |
 | `/api/auth/logout` | `POST` | 是 | 注销当前令牌 |
 
+### 2.4 业务后端签发会话令牌
+
+音箱端不直接调用注册/登录。业务后端完成设备激活和老人绑定后，使用服务密钥向 ChatRobot 换取短期 token，再把 `session_id`、`access_token` 和 ChatRobot base-url 下发给音箱。
+
+| 项目 | 内容 |
+|---|---|
+| 接口名称 | `/api/auth/session-token` |
+| 接口描述 | 为指定老人会话签发 ChatRobot 短期访问令牌 |
+| 请求方式 | `POST` |
+| 内容类型 | `application/json` |
+| 请求头 | `X-ChatRobot-Service-Token: <CHATROBOT_SERVICE_TOKEN>` |
+| 是否鉴权 | 服务密钥鉴权 |
+
+**请求参数**
+
+| 参数 | 数据类型 | 是否必填 | 说明 |
+|---|---|---|---|
+| `session_id` | String | 是 | 老人会话标识，推荐 `{tenantId}:{personUid}` |
+| `display_name` | String | 否 | 老人或设备侧展示名 |
+| `ttl_seconds` | Integer | 否 | 令牌有效期，最短 300 秒，最长不超过服务默认登录有效期 |
+
+**响应示例**
+
+```json
+{
+  "ok": true,
+  "token_type": "bearer",
+  "access_token": "eyJ...",
+  "expires_at": 1770000000,
+  "user": {
+    "id": "10086:elder_001",
+    "username": "10086:elder_001",
+    "display_name": "张阿姨",
+    "status": "active"
+  }
+}
+```
+
 ## 3. 聊天接口
 
 ### 3.1 文本聊天流式接口
@@ -165,7 +203,7 @@ Content-Type: application/json
 ```json
 {"type":"token","text":"今天"}
 {"type":"token","text":"成都天气..."}
-{"type":"done","session_id":"wangca","user_text":"今天成都天气怎么样？","response":"今天成都...","intent":"weather_query","node_timings":[],"pipeline_wall_ms":1234.56}
+{"type":"done","session_id":"wangca","user_text":"今天成都天气怎么样？","response":"今天成都...","intent":"weather_query","model_name":"Qwen/Qwen2.5-32B-Instruct","prompt_tokens":8,"completion_tokens":16,"latency_ms":1235,"token_usage_source":"estimated","node_timings":[],"pipeline_wall_ms":1234.56}
 ```
 
 ### 3.2 文本聊天同步接口
@@ -398,7 +436,7 @@ Content-Type: application/json
 
 | 参数 | 数据类型 | 是否必填 | 说明 |
 |---|---|---|---|
-| `file` | File | 是 | 参考音频，支持 wav/mp3/flac/m4a |
+| `file` | File | 是 | 参考音频，支持 wav/mp3/flac/m4a/webm/ogg/mp4；webm/ogg/mp4 会转码为 wav 保存 |
 | `session_id` | String | 否 | 会话 ID |
 | `ref_text` | String | 否 | 参考音频文字 |
 
@@ -410,7 +448,10 @@ Content-Type: application/json
   "voice_id": "voice_xxx",
   "session_id": "wangca",
   "filename": "ref.wav",
-  "duration_sec": 12.3
+  "duration_sec": 12.3,
+  "source_format": ".webm",
+  "stored_format": ".wav",
+  "transcoded": true
 }
 ```
 
@@ -459,4 +500,3 @@ Content-Type: application/json
 | `reference_audio_too_large` | 参考音频过大 | 压缩或裁剪音频 |
 | `unsupported_face_image_format` | 图片格式不支持 | 使用 jpg/png/webp |
 | `face_image_not_found` | 图片文件不存在 | 重新上传或刷新状态 |
-

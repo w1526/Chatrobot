@@ -125,6 +125,44 @@ export async function getFaceStatus(sessionId: string): Promise<Record<string, u
   return resp.json().catch(() => ({}));
 }
 
+export interface VoiceReferenceStatus {
+  ok: boolean;
+  session_id: string;
+  voice_clone_enabled: boolean;
+  voice_id: string;
+  resource_id: string;
+  clone_available: boolean;
+  profile?: Record<string, unknown>;
+}
+
+export async function getVoiceStatus(sessionId: string): Promise<VoiceReferenceStatus> {
+  const resp = await fetch(apiUrl(`/api/tts/voice/status?session_id=${encodeURIComponent(sessionId)}`), { headers: authHeaders() });
+  return readJson<VoiceReferenceStatus>(resp);
+}
+
+export async function uploadVoiceReference(
+  sessionId: string,
+  file: Blob,
+  refText: string,
+  filename = 'voice-clone-reference.webm',
+): Promise<VoiceReferenceStatus> {
+  const form = new FormData();
+  form.append('file', file, filename);
+  form.append('session_id', sessionId);
+  form.append('ref_text', refText);
+  const resp = await fetch(apiUrl('/api/tts/voice/upload'), { method: 'POST', headers: authHeaders(), body: form });
+  return readJson<VoiceReferenceStatus>(resp);
+}
+
+export async function resetVoiceReference(sessionId: string): Promise<VoiceReferenceStatus> {
+  const resp = await fetch(apiUrl('/api/tts/voice/reset'), {
+    method: 'POST',
+    headers: authHeaders({ 'Content-Type': 'application/json' }),
+    body: JSON.stringify({ session_id: sessionId }),
+  });
+  return readJson<VoiceReferenceStatus>(resp);
+}
+
 export async function uploadFace(sessionId: string, file: File): Promise<Record<string, unknown>> {
   const form = new FormData();
   form.append('file', file);

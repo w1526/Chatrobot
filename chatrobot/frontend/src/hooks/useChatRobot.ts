@@ -1,6 +1,6 @@
 import { useCallback, useEffect, useMemo, useRef, useState, type RefObject } from 'react';
 import type { ChatMessage, Persona, PersonaAvatarAsset, PersonaVoiceAsset, ReminderItem, StatusCardState, StatusKind, StreamEvent } from '../types';
-import { bindPersonaAvatar, bindPersonaVoice, clearPersonaAvatar, clearPersonaVoice, consumeNdjsonStream, fetchAuthenticatedObjectUrl, getFaceStatus, getMemoryHealth, getPersonaAssets, getPersonas, getReminders, pollReminders, resetFace, sendAudioChunk, sendAudioStream, sendTextStream, uploadFace, uploadPersonaAvatarAsset, uploadPersonaVoiceAsset } from '../services/api';
+import { bindPersonaAvatar, bindPersonaVoice, clearPersonaAvatar, clearPersonaVoice, consumeNdjsonStream, fetchAuthenticatedObjectUrl, getFaceStatus, getMemoryHealth, getPersonaAssets, getPersonas, getReminders, getVoiceStatus, pollReminders, resetFace, resetVoiceReference, sendAudioChunk, sendAudioStream, sendTextStream, uploadFace, uploadPersonaAvatarAsset, uploadPersonaVoiceAsset, uploadVoiceReference } from '../services/api';
 import { asDisplay, assetStatusLabel, digitalHumanEngineLabel, publicUrl } from '../services/format';
 import { getSessionId } from '../config';
 import { useTtsPlayer } from './useTtsPlayer';
@@ -76,6 +76,7 @@ export function useChatRobot(videoRef: RefObject<HTMLVideoElement | null>, userI
   const [recording, setRecording] = useState(false);
   const [partialTranscript, setPartialTranscript] = useState('');
   const [voiceStatus, setVoiceStatus] = useState('默认音色');
+  const [voiceCloneEnabled, setVoiceCloneEnabled] = useState(false);
   const [memoryHealth, setMemoryHealth] = useState<unknown>(null);
   const [reminders, setReminders] = useState<ReminderItem[]>([]);
   const [personas, setPersonas] = useState<Persona[]>([]);
@@ -520,6 +521,45 @@ export function useChatRobot(videoRef: RefObject<HTMLVideoElement | null>, userI
     setSessionFaceUrl('');
   }, [sessionId]);
 
+  const refreshVoiceStatus = useCallback(async () => {
+    const data = await getVoiceStatus(sessionId).catch(() => null);
+    if (!data) {
+      setVoiceCloneEnabled(false);
+      setVoiceStatus('状态未知');
+      return;
+    }
+    const enabled = !!data.voice_clone_enabled;
+    setVoiceCloneEnabled(enabled);
+    setVoiceStatus(enabled ? '克隆音色已启用' : '默认音色');
+  }, [sessionId]);
+
+  const uploadVoiceCloneReference = useCallback(async (file: Blob, filename: string, refText: string) => {
+    try {
+      const data = await uploadVoiceReference(sessionId, file, refText, filename);
+      const voiceId = data.voice_id || String(data.profile?.voice_id || '');
+      setVoiceCloneEnabled(true);
+      setVoiceStatus('克隆音色已启用');
+      setStatus('tts', 'success', '克隆音色已启用', `参考音频已上传，下一轮语音合成将使用 ${voiceId || '当前克隆音色'}。`);
+      await refreshVoiceStatus();
+    } catch (error) {
+      setStatus('tts', 'error', '语音克隆失败', error instanceof Error ? error.message : String(error));
+      throw error;
+    }
+  }, [refreshVoiceStatus, sessionId, setStatus]);
+
+  const resetVoiceCloneReference = useCallback(async () => {
+    try {
+      await resetVoiceReference(sessionId);
+      setVoiceCloneEnabled(false);
+      setVoiceStatus('默认音色');
+      setStatus('tts', 'success', '已恢复默认音色', '当前会话已切回系统默认音色。');
+      await refreshVoiceStatus();
+    } catch (error) {
+      setStatus('tts', 'error', '恢复默认音色失败', error instanceof Error ? error.message : String(error));
+      throw error;
+    }
+  }, [refreshVoiceStatus, sessionId, setStatus]);
+
   const refreshFace = useCallback(async () => {
     const data = await getFaceStatus(sessionId).catch(() => ({}));
     const faceData = data as Record<string, unknown>;
@@ -677,6 +717,10 @@ export function useChatRobot(videoRef: RefObject<HTMLVideoElement | null>, userI
   }, [refreshFace]);
 
   useEffect(() => {
+    void refreshVoiceStatus();
+  }, [refreshVoiceStatus]);
+
+  useEffect(() => {
     const timer = window.setInterval(() => {
       void pollReminders(sessionId).then((data) => {
         const items = Array.isArray(data.reminders) ? data.reminders as ReminderItem[] : [];
@@ -811,6 +855,7 @@ export function useChatRobot(videoRef: RefObject<HTMLVideoElement | null>, userI
     recording,
     partialTranscript,
     voiceStatus,
+    voiceCloneEnabled,
     memoryHealth,
     reminders,
     personas,
@@ -840,6 +885,9 @@ export function useChatRobot(videoRef: RefObject<HTMLVideoElement | null>, userI
     setPersonaAssetConsentConfirmed,
     uploadSelectedPersonaVoiceSample,
     uploadSelectedPersonaAvatarImage,
+    uploadVoiceCloneReference,
+    resetVoiceCloneReference,
+    refreshVoiceStatus,
     toggleRecording,
     interrupt,
     uploadDigitalHumanFace,

@@ -25,6 +25,7 @@ from cognitive_module.main import (  # noqa: E402
     clear_audio_session,
     merge_incremental_transcript,
 )
+from cognitive_module.api.routes import api_memory_health  # noqa: E402
 from tools.units import UnitsAnomalyDetector  # noqa: E402
 
 
@@ -410,6 +411,15 @@ def test_mem0_memory_service_write_search_and_clear(monkeypatch):
 
     cleared = service.clear_memories("wangca")
     assert cleared["ok"] is True
+
+
+def test_embedding_service_requires_existing_local_model(tmp_path):
+    from memory.embedding_service import EmbeddingService
+
+    missing_model = tmp_path / "missing-bge-model"
+
+    with pytest.raises(RuntimeError, match="local model path missing"):
+        EmbeddingService(provider="local_bge", model_path=str(missing_model), vector_dim=512)
 
 
 def test_memory_manager_uses_scopemem_compatible_service(monkeypatch):
@@ -909,6 +919,20 @@ def test_memory_query_does_not_write_new_preference(patched_chat_graph):
     assert data["final_response"] == "我现在还没有记住你的具体爱好，你可以告诉我，我会记下来。"
 
 
+def test_stream_memory_query_empty_preferences_gets_honest_draft(patched_chat_graph):
+    state = {
+        "session_id": "stream-mq-empty",
+        "user_text": "你知道我喜欢什么吗",
+        "normalized_text": "查询用户偏好记忆",
+        "intent": "memory_query",
+        "memory_results": {"ok": True, "query": "查询用户偏好记忆", "items": []},
+    }
+
+    chat_graph._prepare_non_llm_response_draft(state)
+
+    assert state["response_draft"] == "我现在还没有记住你的具体爱好，你可以告诉我，我会记下来。"
+
+
 def test_memory_query_answers_only_trusted_preferences(patched_chat_graph):
     client = TestClient(app)
     session_id = "pref-answer"
@@ -917,6 +941,18 @@ def test_memory_query_answers_only_trusted_preferences(patched_chat_graph):
     assert data["intent"] == "memory_query"
     assert data["final_response"] == "我记得你平时喜欢散步、听音乐，也喜欢水果。"
     assert "不喜欢听音乐" not in data["final_response"]
+
+
+def test_memory_query_answers_doing_preference_phrase(patched_chat_graph):
+    session_id = resolve_session_id("pref-doing-answer")
+    patched_chat_graph.records[session_id] = [
+        {"id": "like-walk", "user_id": session_id, "content": "用户喜欢散步", "memory_type": "preference", "metadata": {}},
+        {"id": "like-music", "user_id": session_id, "content": "用户喜欢听音乐", "memory_type": "preference", "metadata": {}},
+    ]
+
+    answer = chat_graph._answer_from_memory_if_possible(session_id, "你知道我喜欢做什么吗")
+
+    assert answer == "我记得你喜欢散步，也喜欢听音乐。"
 
 
 def test_memory_query_detects_conflicting_preference(patched_chat_graph):
@@ -991,7 +1027,7 @@ def test_mem0_search_marks_preference_conflicts(monkeypatch):
 def test_memory_config_uses_local_bge_path():
     from memory import memory_config
 
-    assert memory_config.MEMORY_BACKEND == "mem0"
+    assert memory_config.MEMORY_BACKEND == "scopemem"
     assert memory_config.EMBEDDING_MODEL_PATH.endswith("chatrobot/models/embedding/bge-small-zh-v1.5")
 
 
@@ -1016,6 +1052,32 @@ def test_memory_health_and_write_test_api_expose_backend_details(patched_chat_gr
     assert out["backend"] == "mem0"
     assert any(item["content"] == "用户现在住在上海" for item in out["extracted_memories"])
     assert any(item["content"] == "用户喜欢听舒缓的音乐" for item in out["written_memories"])
+
+
+def test_memory_health_exposes_scopemem_details(monkeypatch):
+    monkeypatch.setattr(
+        chat_graph,
+        "memory_health",
+        lambda: {
+            "ok": True,
+            "mode": "scopemem",
+            "degraded": False,
+            "write_enabled": True,
+            "retrieve_enabled": True,
+            "redis": {"memory_count": 2},
+            "embedding": {"provider": "fake"},
+            "profile": "balanced",
+            "features": {"enable_query_variants": True, "enable_hybrid_rerank": True},
+            "scopemem": {"config": {"collection_name": "chatrobot_scopemem_chatrobot"}},
+        },
+    )
+
+    health = api_memory_health()
+
+    assert health["mode"] == "scopemem"
+    assert health["profile"] == "balanced"
+    assert health["features"]["enable_query_variants"] is True
+    assert health["scopemem"]["config"]["collection_name"] == "chatrobot_scopemem_chatrobot"
 
 
 def test_tool_router_searches_fact_query_for_chat_intent(monkeypatch, patched_chat_graph):

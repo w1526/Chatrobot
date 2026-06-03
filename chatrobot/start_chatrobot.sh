@@ -117,6 +117,15 @@ if [[ ! -f ".env" ]]; then
   fi
 fi
 
+scope_mem_dir="${HOST_SCOPEMEM_DIR:-$(env_file_value HOST_SCOPEMEM_DIR || true)}"
+scope_mem_dir="${scope_mem_dir:-../memory/ScopeMem}"
+if [[ "$scope_mem_dir" != /* ]]; then
+  scope_mem_dir="${ROOT_DIR}/${scope_mem_dir}"
+fi
+if [[ ! -f "${scope_mem_dir}/src/scopemem/__init__.py" ]]; then
+  die "ScopeMem source package not found at ${scope_mem_dir}. Set HOST_SCOPEMEM_DIR to a directory containing src/scopemem/__init__.py."
+fi
+
 mkdir -p logs record/tts_audio record/digital_human_outputs record/digital_human_faces .runtime
 
 if [[ "${CHATROBOT_SKIP_ENV_CHECK:-0}" != "1" ]]; then

@@ -2,6 +2,7 @@
 from __future__ import annotations
 
 import os
+import re
 import time
 from datetime import datetime, timezone
 from pathlib import Path
@@ -19,6 +20,7 @@ UNSAFE_TOKEN_SECRETS = {
     "change-me-before-production",
 }
 PRODUCTION_ENV_VALUES = {"prod", "production", "release"}
+SERVICE_SESSION_ID_RE = re.compile(r"^[A-Za-z0-9:_-]{1,128}$")
 
 
 def bool_env(name: str, default: str = "0") -> bool:
@@ -113,6 +115,11 @@ class AuthService:
         self.store.mark_login(str(user["id"]))
         return self._issue_auth_result(user)
 
+    def issue_session_token(self, session_id: str, display_name: str = "", ttl_seconds: int | None = None) -> dict[str, Any]:
+        clean_session_id = validate_service_session_id(session_id)
+        user = self.store.upsert_service_session_user(clean_session_id, display_name=display_name or clean_session_id)
+        return self._issue_auth_result(user, ttl_seconds=ttl_seconds)
+
     def logout(self, token: str) -> dict[str, Any]:
         if not token:
             return {"ok": True}
@@ -191,9 +198,13 @@ class AuthService:
     def list_grants_for_grantee(self, grantee_user_id: str, limit: int = 500) -> list[dict[str, Any]]:
         return self.store.list_access_grants_for_grantee(grantee_user_id, limit=limit)
 
-    def _issue_auth_result(self, user: dict[str, Any]) -> dict[str, Any]:
+    def _issue_auth_result(self, user: dict[str, Any], ttl_seconds: int | None = None) -> dict[str, Any]:
         now = int(time.time())
-        exp = now + self.expire_minutes * 60
+        if ttl_seconds is None:
+            ttl = self.expire_minutes * 60
+        else:
+            ttl = max(300, min(int(ttl_seconds or 0), self.expire_minutes * 60))
+        exp = now + ttl
         payload = {"sub": str(user["id"]), "iat": now, "exp": exp, "jti": uuid4().hex}
         token = create_token(payload, self.token_secret)
         self.store.create_session(str(user["id"]), token_hash(token), datetime.fromtimestamp(exp, timezone.utc).isoformat().replace("+00:00", "Z"))
@@ -216,6 +227,15 @@ def sanitize_user(user: dict[str, Any]) -> dict[str, Any]:
         "updated_at": str(user.get("updated_at") or ""),
         "last_login_at": str(user.get("last_login_at") or ""),
     }
+
+
+def validate_service_session_id(session_id: str) -> str:
+    cleaned = str(session_id or "").strip()
+    if not cleaned:
+        raise AuthError("session_id_required", status_code=400)
+    if not SERVICE_SESSION_ID_RE.fullmatch(cleaned):
+        raise AuthError("session_id_invalid", status_code=400)
+    return cleaned
 
 
 def parse_iso_timestamp(value: str) -> float | None:

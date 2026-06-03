@@ -243,6 +243,33 @@ class AuthStore:
             raise UserAlreadyExists("username_already_exists") from exc
         return self.get_user(user_id) or {}
 
+    def upsert_service_session_user(self, session_id: str, display_name: str = "") -> dict[str, Any]:
+        clean_session_id = str(session_id or "").strip()
+        normalized = clean_session_id.casefold()
+        now = utc_now_iso()
+        clean_display = str(display_name or clean_session_id).strip() or clean_session_id
+        try:
+            with self._lock, self._connect() as conn:
+                conn.execute(
+                    """
+                    INSERT INTO users (
+                        id, username, username_normalized, password_hash, display_name,
+                        status, created_at, updated_at, last_login_at
+                    ) VALUES (?, ?, ?, 'service_session', ?, 'active', ?, ?, NULL)
+                    ON CONFLICT(id) DO UPDATE SET
+                        username = excluded.username,
+                        username_normalized = excluded.username_normalized,
+                        display_name = excluded.display_name,
+                        status = 'active',
+                        updated_at = excluded.updated_at
+                    """,
+                    (clean_session_id, clean_session_id, normalized, clean_display, now, now),
+                )
+                conn.commit()
+        except sqlite3.IntegrityError as exc:
+            raise UserAlreadyExists("session_id_conflicts_with_existing_user") from exc
+        return self.get_user(clean_session_id) or {}
+
     def get_user(self, user_id: str) -> dict[str, Any] | None:
         with self._lock, self._connect() as conn:
             row = conn.execute("SELECT * FROM users WHERE id = ?", (str(user_id),)).fetchone()

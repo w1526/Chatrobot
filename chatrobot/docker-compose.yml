@@ -32,7 +32,10 @@ services:
       AUTH_DB_PATH: ${AUTH_DB_PATH:-/app/runtime/auth.db}
       SINGLE_USER_MODE: ${SINGLE_USER_MODE:-false}
       PRIMARY_USER_ID: ${PRIMARY_USER_ID:-}
-      MEMORY_BACKEND: ${MEMORY_BACKEND:-mem0}
+      MEMORY_BACKEND: ${MEMORY_BACKEND:-scopemem}
+      SCOPEMEM_PROFILE: ${SCOPEMEM_PROFILE:-balanced}
+      SCOPEMEM_RUN_DIR: ${SCOPEMEM_RUN_DIR:-/app/runtime/scopemem}
+      PYTHONPATH: /opt/scopemem/src:/app
       MEMORY_INDEX_NAME: ${MEMORY_INDEX_NAME:-chatrobot_memories}
       MEMORY_TOP_K: ${MEMORY_TOP_K:-5}
       MEMORY_MIN_SCORE: ${MEMORY_MIN_SCORE:-0.45}
@@ -116,6 +119,7 @@ services:
       MEMORY_CLEANUP_DELETE_CONFLICTS: ${MEMORY_CLEANUP_DELETE_CONFLICTS:-0}
     volumes:
       - ./:/app
+      - ${HOST_SCOPEMEM_DIR:-../memory/ScopeMem}:/opt/scopemem:ro
       - ${HOST_LOG_DIR:-./logs}:/app/logs
       - ${HOST_EMBEDDING_MODEL_DIR:-./models/embedding}:/models/embedding:ro
       - ${HOST_DIGITAL_HUMAN_FACE_DIR:-./record/digital_human_faces}:/app/digital_human_faces

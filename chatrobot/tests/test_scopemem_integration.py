@@ -3,6 +3,8 @@ from __future__ import annotations
 import sys
 from pathlib import Path
 
+import pytest
+
 
 ROOT = Path(__file__).resolve().parents[1]
 if str(ROOT) not in sys.path:
@@ -12,10 +14,196 @@ if str(ROOT) not in sys.path:
 from memory.memory_manager import MemoryManager  # noqa: E402
 
 
-def test_scopemem_adapter_imports_without_external_checkout():
+def test_scopemem_adapter_imports_original_workspace_package():
+    import scopemem
     import memory.scopemem_memory as scopemem_memory
 
+    package_file = Path(scopemem.__file__).resolve()
+    original_package_dir = ROOT.parent / "memory" / "ScopeMem" / "src" / "scopemem"
+    vendored_package_dir = ROOT / "scopemem"
+
     assert hasattr(scopemem_memory, "ScopeMemMemoryService")
+    assert package_file.is_relative_to(original_package_dir)
+    assert not package_file.is_relative_to(vendored_package_dir)
+
+
+def test_scopemem_service_uses_native_session_construction(monkeypatch, tmp_path):
+    import memory.scopemem_memory as scopemem_memory
+
+    calls: dict[str, object] = {}
+
+    class FakeScopeMemConfig:
+        profile = "balanced"
+        jsonl_path = tmp_path / "memories.jsonl"
+        qdrant_path = tmp_path / "qdrant"
+
+        @classmethod
+        def for_sample(cls, sample_id, **kwargs):
+            calls["config"] = {"sample_id": sample_id, **kwargs}
+            return cls()
+
+        def public_dict(self):
+            return {
+                "profile": self.profile,
+                "jsonl_path": str(self.jsonl_path),
+                "qdrant_path": str(self.qdrant_path),
+            }
+
+    class FakeNativeScopeMemory:
+        def __init__(self, config, *, llm=None, embedder=None):
+            calls["native_init"] = {"config": config, "llm": llm, "embedder": embedder}
+            self.records = []
+
+        def add(self, messages, *, user_id=None, metadata=None, parallel=True):
+            calls["add"] = {
+                "messages": list(messages),
+                "user_id": user_id,
+                "metadata": dict(metadata or {}),
+                "parallel": parallel,
+            }
+            record = {
+                "id": "native-1",
+                "user_id": user_id,
+                "memory": "用户喜欢散步",
+                "metadata": {
+                    "memory_source": "joint_session_extract",
+                    "memory_kind": "preference",
+                    "memory_topic": "preference",
+                    "evidence_line": "User said: 我喜欢散步",
+                },
+                "created_at": "2026-06-03T00:00:00+00:00",
+                "updated_at": None,
+                "score": 0.91,
+            }
+            self.records.append(record)
+            return {"construction_time": 0.01, "num_memories": len(self.records)}
+
+        def search(self, query, *, user_id, top_k=None, filters=None):
+            calls["search"] = {"query": query, "user_id": user_id, "top_k": top_k, "filters": filters}
+            return {"results": list(self.records)[: top_k or 5]}
+
+        def stats(self):
+            return {
+                "num_memories": len(self.records),
+                "config": FakeScopeMemConfig().public_dict(),
+                "llm_call_counts": {"joint_session_extract": 1},
+                "llm_token_counts": {},
+            }
+
+        def reset(self):
+            self.records.clear()
+
+        def close(self):
+            return None
+
+    class HealthyEmbeddingService:
+        ok = True
+        degraded = False
+        reason = ""
+        provider = "fake-bge"
+        vector_dim = 512
+
+        def embed_text(self, text):
+            return [0.1] * self.vector_dim
+
+        def health_check(self):
+            return {
+                "ok": self.ok,
+                "provider": self.provider,
+                "vector_dim": self.vector_dim,
+                "degraded": self.degraded,
+                "reason": self.reason,
+                "model_path": "/models/embedding/bge-small-zh-v1.5",
+            }
+
+    monkeypatch.setattr(scopemem_memory, "ScopeMemConfig", FakeScopeMemConfig)
+    monkeypatch.setattr(scopemem_memory, "ScopeMemory", FakeNativeScopeMemory)
+    monkeypatch.setattr(scopemem_memory, "EmbeddingService", HealthyEmbeddingService)
+    monkeypatch.setenv("SCOPEMEM_RUN_DIR", str(tmp_path))
+
+    service = scopemem_memory.ScopeMemMemoryService(user_id="default")
+    out = service.write_memory("scope-native-user", "我喜欢散步", "好的，我记住了。")
+
+    assert out["backend"] == "scopemem"
+    assert calls["config"]["profile"] == "balanced"
+    assert calls["add"]["user_id"] == "scope-native-user"
+    assert calls["add"]["metadata"]["speaker_a"] == "User"
+    assert calls["add"]["metadata"]["speaker_b"] == "Assistant"
+    assert [item["role"] for item in calls["add"]["messages"]] == ["user", "assistant"]
+    assert calls["add"]["messages"][0]["text"] == "我喜欢散步"
+    assert calls["add"]["messages"][1]["user_id"] == "assistant_scope-native-user"
+    assert out["written_memories"][0]["metadata"]["memory_source"] == "joint_session_extract"
+
+    hits = service.search_memory("你知道我喜欢做什么吗", user_id="scope-native-user", limit=3)
+    assert hits[0]["content"] == "用户喜欢散步"
+    assert hits[0]["memory_type"] == "preference"
+    assert hits[0]["metadata"]["evidence_line"] == "User said: 我喜欢散步"
+    assert service.health_check()["scopemem"]["package_file"].endswith("memory/ScopeMem/src/scopemem/__init__.py")
+
+
+def test_scopemem_service_rejects_degraded_embedding(monkeypatch, tmp_path):
+    import memory.scopemem_memory as scopemem_memory
+
+    class FakeScopeMemConfig:
+        profile = "balanced"
+
+        @classmethod
+        def for_sample(cls, sample_id, **kwargs):
+            return cls()
+
+    class FakeNativeScopeMemory:
+        def __init__(self, config, *, llm=None, embedder=None):
+            return None
+
+    class DegradedEmbeddingService:
+        ok = True
+        degraded = True
+        reason = "local model path missing: /models/embedding/bge-small-zh-v1.5"
+        provider = "degraded-test-provider"
+        vector_dim = 512
+
+        def health_check(self):
+            return {
+                "ok": self.ok,
+                "provider": self.provider,
+                "vector_dim": self.vector_dim,
+                "degraded": self.degraded,
+                "reason": self.reason,
+                "model_path": "/models/embedding/bge-small-zh-v1.5",
+            }
+
+    monkeypatch.setattr(scopemem_memory, "ScopeMemConfig", FakeScopeMemConfig)
+    monkeypatch.setattr(scopemem_memory, "ScopeMemory", FakeNativeScopeMemory)
+    monkeypatch.setattr(scopemem_memory, "EmbeddingService", DegradedEmbeddingService)
+    monkeypatch.setenv("SCOPEMEM_RUN_DIR", str(tmp_path))
+
+    with pytest.raises(RuntimeError, match="ScopeMem embedding backend is not healthy"):
+        scopemem_memory.ScopeMemMemoryService(user_id="default")
+
+
+def test_mem0_migration_conversion_preserves_scope_metadata():
+    from tools.migrate_mem0_to_scopemem import convert_mem0_item
+
+    converted = convert_mem0_item(
+        {
+            "id": "old-1",
+            "user_id": "u1",
+            "content": "用户喜欢散步",
+            "memory_type": "preference",
+            "importance": 0.82,
+            "metadata": {"fact_key": "abc123", "source": "user_input"},
+            "created_at": "2026-05-27T21:48:44+00:00",
+            "updated_at": "2026-05-27T21:48:44+00:00",
+        }
+    )
+
+    assert converted["user_id"] == "u1"
+    assert converted["memory"] == "用户喜欢散步"
+    assert converted["metadata"]["memory_source"] == "migrated_mem0_atomic"
+    assert converted["metadata"]["memory_kind"] == "preference"
+    assert converted["metadata"]["memory_topic"] == "preference"
+    assert converted["metadata"]["fact_key"] == "abc123"
+    assert converted["metadata"]["legacy_memory_id"] == "old-1"
 
 
 class FakeScopeMemMemoryService:

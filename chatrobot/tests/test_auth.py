@@ -173,6 +173,89 @@ def test_auth_required_and_business_routes_use_authenticated_user(monkeypatch, t
     assert first_reminders.json()["user_id"] != second_reminders.json()["user_id"]
 
 
+def test_session_token_binds_business_session_id_to_runtime_owner(monkeypatch, tmp_path):
+    monkeypatch.setenv("CHATROBOT_SERVICE_TOKEN", "service-secret")
+    client = _install_temp_auth(monkeypatch, tmp_path)
+
+    issued = client.post(
+        "/api/auth/session-token",
+        headers={"X-ChatRobot-Service-Token": "service-secret"},
+        json={"session_id": "10086:elder_001", "display_name": "张阿姨", "ttl_seconds": 3600},
+    )
+
+    assert issued.status_code == 200
+    data = issued.json()
+    assert data["ok"] is True
+    assert data["user"]["id"] == "10086:elder_001"
+    assert data["user"]["username"] == "10086:elder_001"
+    assert data["access_token"]
+
+    token = data["access_token"]
+    sensor = client.post(
+        "/api/sensors/units/ingest",
+        headers={"Authorization": f"Bearer {token}"},
+        json={"session_id": "spoofed", "units": {"heart_rate": 80, "respiration": 16}},
+    )
+    assert sensor.status_code == 200
+    assert sensor.json()["session_id"] == "10086:elder_001"
+
+    import cognitive_module.api.routes as routes
+
+    def fake_iter_stream_events(session_id, text, units=None, persona=None):
+        yield {"type": "done", "session_id": session_id, "user_text": text, "response": "ok"}
+
+    monkeypatch.setattr(routes.chat_graph, "iter_stream_events", fake_iter_stream_events)
+    chat = client.post(
+        "/api/chat/text/stream",
+        headers={"Authorization": f"Bearer {token}"},
+        json={"session_id": "spoofed", "text": "你好"},
+    )
+    assert chat.status_code == 200
+    done = [line for line in chat.text.splitlines() if '"type": "done"' in line][-1]
+    assert '"session_id": "10086:elder_001"' in done
+
+
+def test_session_token_rejects_missing_or_invalid_service_secret(monkeypatch, tmp_path):
+    monkeypatch.setenv("CHATROBOT_SERVICE_TOKEN", "service-secret")
+    client = _install_temp_auth(monkeypatch, tmp_path)
+
+    missing = client.post("/api/auth/session-token", json={"session_id": "10086:elder_001"})
+    assert missing.status_code == 401
+    assert missing.json()["detail"] == "chatrobot_service_token_invalid"
+
+    invalid_session = client.post(
+        "/api/auth/session-token",
+        headers={"X-ChatRobot-Service-Token": "service-secret"},
+        json={"session_id": "tenant/elder"},
+    )
+    assert invalid_session.status_code == 400
+    assert invalid_session.json()["detail"] == "session_id_invalid"
+
+    invalid_ttl = client.post(
+        "/api/auth/session-token",
+        headers={"X-ChatRobot-Service-Token": "service-secret"},
+        json={"session_id": "10086:elder_001", "ttl_seconds": "soon"},
+    )
+    assert invalid_ttl.status_code == 400
+    assert invalid_ttl.json()["detail"] == "ttl_seconds_invalid"
+
+
+def test_session_token_allows_long_business_session_id(monkeypatch, tmp_path):
+    monkeypatch.setenv("CHATROBOT_SERVICE_TOKEN", "service-secret")
+    client = _install_temp_auth(monkeypatch, tmp_path)
+    session_id = "10086:" + ("elder_" * 20) + "01"
+    assert len(session_id) == 128
+
+    issued = client.post(
+        "/api/auth/session-token",
+        headers={"X-ChatRobot-Service-Token": "service-secret"},
+        json={"session_id": session_id},
+    )
+
+    assert issued.status_code == 200
+    assert issued.json()["user"]["id"] == session_id
+
+
 def test_memory_viewer_can_list_and_select_registered_users(monkeypatch, tmp_path):
     client = _install_temp_auth(monkeypatch, tmp_path)
 

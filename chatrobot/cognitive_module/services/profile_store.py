@@ -26,7 +26,9 @@ VOICE_CLONE_ENABLED = TTS_ENABLED and os.getenv('VOICE_CLONE_ENABLED', '1').stri
 VOICE_CLONE_DIR = Path(os.getenv('VOICE_CLONE_DIR', '/app/data/voice_clone'))
 MAX_REFERENCE_AUDIO_SIZE_MB = max(1, int(os.getenv('MAX_REFERENCE_AUDIO_SIZE_MB', '20')))
 MAX_REFERENCE_AUDIO_DURATION_SEC = max(3.0, float(os.getenv('MAX_REFERENCE_AUDIO_DURATION_SEC', '30')))
-VOICE_CLONE_EXTS = {'.wav', '.mp3', '.flac', '.m4a'}
+VOICE_CLONE_NATIVE_EXTS = {'.wav', '.mp3', '.flac', '.m4a'}
+VOICE_CLONE_TRANSCODE_EXTS = {'.webm', '.ogg', '.mp4'}
+VOICE_CLONE_EXTS = VOICE_CLONE_NATIVE_EXTS | VOICE_CLONE_TRANSCODE_EXTS
 DIGITAL_HUMAN_FACE_DIR = Path(os.getenv('DIGITAL_HUMAN_FACE_DIR', '/app/digital_human_faces'))
 MAX_DIGITAL_HUMAN_FACE_SIZE_MB = max(1, int(os.getenv('MAX_DIGITAL_HUMAN_FACE_SIZE_MB', '8')))
 DIGITAL_HUMAN_FACE_EXTS = {'.jpg', '.jpeg', '.png', '.webp'}
@@ -114,7 +116,7 @@ def _ffprobe_duration_sec(path: Path) -> Optional[float]:
 def validate_reference_audio(filename: str, size_bytes: int, duration_sec: Optional[float] = None) -> None:
     ext = Path(filename or '').suffix.lower()
     if ext not in VOICE_CLONE_EXTS:
-        raise ValueError(f'unsupported_audio_format: only wav/mp3/flac/m4a are supported, got {ext or "none"}')
+        raise ValueError(f'unsupported_audio_format: only wav/mp3/flac/m4a/webm/ogg/mp4 are supported, got {ext or "none"}')
     max_bytes = MAX_REFERENCE_AUDIO_SIZE_MB * 1024 * 1024
     if size_bytes <= 0:
         raise ValueError('empty_reference_audio')
@@ -122,6 +124,36 @@ def validate_reference_audio(filename: str, size_bytes: int, duration_sec: Optio
         raise ValueError(f'reference_audio_too_large: max {MAX_REFERENCE_AUDIO_SIZE_MB}MB')
     if duration_sec is not None and duration_sec > MAX_REFERENCE_AUDIO_DURATION_SEC:
         raise ValueError(f'reference_audio_too_long: max {MAX_REFERENCE_AUDIO_DURATION_SEC:g}s')
+
+
+def _transcode_reference_audio(source_path: Path, output_path: Path) -> None:
+    ffmpeg = shutil.which('ffmpeg')
+    if not ffmpeg:
+        raise RuntimeError('reference_audio_transcode_unavailable: ffmpeg not found')
+    output_path.parent.mkdir(parents=True, exist_ok=True)
+    try:
+        res = subprocess.run(
+            [
+                ffmpeg,
+                '-y',
+                '-i',
+                str(source_path),
+                '-ac',
+                '1',
+                '-ar',
+                '16000',
+                str(output_path),
+            ],
+            capture_output=True,
+            timeout=30,
+        )
+    except subprocess.TimeoutExpired as exc:
+        raise RuntimeError('reference_audio_transcode_timeout') from exc
+    if res.returncode != 0:
+        stderr = (res.stderr or b'').decode('utf-8', errors='ignore').strip()
+        raise RuntimeError(f'reference_audio_transcode_failed: {stderr[:200] or res.returncode}')
+    if not output_path.exists() or output_path.stat().st_size <= 0:
+        raise RuntimeError('reference_audio_transcode_failed: empty output')
 
 
 def save_voice_profile(
@@ -138,8 +170,18 @@ def save_voice_profile(
     VOICE_CLONE_DIR.mkdir(parents=True, exist_ok=True)
     ext = Path(filename or '').suffix.lower()
     voice_id = f'{sid}_{int(time.time())}_{uuid4().hex[:10]}'
-    path = VOICE_CLONE_DIR / f'{voice_id}{ext}'
-    path.write_bytes(audio_bytes)
+    source_format = ext or ''
+    transcoded = ext in VOICE_CLONE_TRANSCODE_EXTS
+    upload_path = VOICE_CLONE_DIR / f'{voice_id}{ext}'
+    upload_path.write_bytes(audio_bytes)
+    path = upload_path
+    if transcoded:
+        path = VOICE_CLONE_DIR / f'{voice_id}.wav'
+        _transcode_reference_audio(upload_path, path)
+        try:
+            upload_path.unlink(missing_ok=True)
+        except Exception:
+            pass
     duration_sec = _ffprobe_duration_sec(path)
     try:
         validate_reference_audio(filename, len(audio_bytes), duration_sec)
@@ -155,6 +197,9 @@ def save_voice_profile(
         'size_bytes': len(audio_bytes),
         'duration_sec': duration_sec,
         'ref_text': ref_text or '',
+        'source_format': source_format,
+        'stored_format': path.suffix.lower(),
+        'transcoded': transcoded,
         'uploaded_at': datetime.now(_app_timezone()).isoformat(),
         'enabled': True,
     }

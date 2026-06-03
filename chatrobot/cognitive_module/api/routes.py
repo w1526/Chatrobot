@@ -6,6 +6,8 @@ stable while moving HTTP concerns out of ``main.py``.
 """
 from __future__ import annotations
 
+import hmac
+import os
 from typing import Any
 
 from fastapi import APIRouter, File, Form, HTTPException, Request, UploadFile
@@ -186,6 +188,29 @@ def auth_login(payload: dict) -> dict:
         return _auth_response(auth_service.login(
             username=str(payload.get('username') or ''),
             password=str(payload.get('password') or ''),
+        ))
+    except AuthError as exc:
+        raise HTTPException(status_code=exc.status_code, detail=exc.code)
+
+
+@router.post('/api/auth/session-token')
+def auth_session_token(request: Request, payload: dict) -> dict:
+    configured = str(os.getenv('CHATROBOT_SERVICE_TOKEN') or '').strip()
+    supplied = str(request.headers.get('x-chatrobot-service-token') or '').strip()
+    if not configured or not supplied or not hmac.compare_digest(configured, supplied):
+        raise HTTPException(status_code=401, detail='chatrobot_service_token_invalid')
+    payload = payload or {}
+    ttl_seconds = None
+    if payload.get('ttl_seconds') is not None:
+        try:
+            ttl_seconds = int(payload.get('ttl_seconds') or 0)
+        except (TypeError, ValueError):
+            raise HTTPException(status_code=400, detail='ttl_seconds_invalid')
+    try:
+        return _auth_response(auth_service.issue_session_token(
+            session_id=str(payload.get('session_id') or ''),
+            display_name=str(payload.get('display_name') or ''),
+            ttl_seconds=ttl_seconds,
         ))
     except AuthError as exc:
         raise HTTPException(status_code=exc.status_code, detail=exc.code)
@@ -600,6 +625,9 @@ def api_memory_health() -> dict:
         'retrieve_enabled': bool(health.get('retrieve_enabled', False)),
         'redis': health.get('redis', {}),
         'embedding': health.get('embedding', {}),
+        'profile': health.get('profile', ''),
+        'features': health.get('features', {}),
+        'scopemem': health.get('scopemem', {}),
     }
 
 

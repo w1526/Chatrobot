@@ -9,6 +9,7 @@ import { SystemStatusPanel } from '../components/SystemStatusPanel';
 import { DebugLogPanel } from '../components/DebugLogPanel';
 import { VoiceRecorder } from '../components/VoiceRecorder';
 import { FaceControls } from '../components/FaceControls';
+import { VoiceCloneControls } from '../components/VoiceCloneControls';
 import { InsightPanels } from '../components/InsightPanels';
 import { assetStatusLabel, providerLabel, runtimeStateLabel } from '../services/format';
 
@@ -76,6 +77,12 @@ export function ChatPage({ videoRef, currentUser, onLogout }: Props) {
         <aside className="left-rail">
           <AvatarPanel ref={videoRef} state={robot.avatarState} />
           <FaceControls onUpload={robot.uploadDigitalHumanFace} onReset={robot.resetDigitalHumanFace} />
+          <VoiceCloneControls
+            voiceStatus={robot.voiceStatus}
+            voiceCloneEnabled={robot.voiceCloneEnabled}
+            onUpload={robot.uploadVoiceCloneReference}
+            onReset={robot.resetVoiceCloneReference}
+          />
           <VoiceRecorder recording={robot.recording} partialTranscript={robot.partialTranscript} onToggle={robot.toggleRecording} />
         </aside>
 

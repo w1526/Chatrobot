@@ -1,11 +1,8 @@
-"""Embedding provider with local BGE and deterministic degraded fallback."""
+"""Embedding provider with local BGE or DashScope embeddings."""
 from __future__ import annotations
 
-import hashlib
 import logging
-import math
 import os
-import re
 from pathlib import Path
 from typing import Any, Dict, List, Optional, Sequence
 
@@ -43,9 +40,9 @@ class EmbeddingService:
         self.requested_provider = (provider or DEFAULT_PROVIDER).lower()
         self.model_path = Path(model_path or DEFAULT_MODEL_PATH)
         self.vector_dim = int(vector_dim or DEFAULT_VECTOR_DIM)
-        self.provider = "hash_fallback"
+        self.provider = self.requested_provider
         self.ok = False
-        self.degraded = True
+        self.degraded = False
         self.reason = ""
         self._model = None
         self._dashscope_enabled = False
@@ -53,6 +50,7 @@ class EmbeddingService:
         self._init_provider()
 
     def _init_provider(self) -> None:
+        errors: List[str] = []
         if self.requested_provider in {"local_bge", "bge", "local", "auto"}:
             if self.model_path.exists():
                 try:
@@ -67,13 +65,18 @@ class EmbeddingService:
                     logger.info("embedding backend: local bge model at %s dim=%s", self.model_path, self.vector_dim)
                     return
                 except Exception as exc:
-                    self.reason = f"local model load failed: {exc}"
-                    logger.warning(self.reason)
+                    message = f"local model load failed: {exc}"
+                    if self.requested_provider != "auto":
+                        self.reason = message
+                        raise RuntimeError(message) from exc
+                    errors.append(message)
             elif self.requested_provider in {"local_bge", "bge", "local"}:
                 self.reason = f"local model path missing: {self.model_path}"
-                logger.warning(self.reason)
+                raise RuntimeError(self.reason)
+            else:
+                errors.append(f"local model path missing: {self.model_path}")
 
-        if self.requested_provider == "dashscope":
+        if self.requested_provider in {"dashscope", "auto"}:
             api_key = os.getenv("DASHSCOPE_API_KEY", "").strip()
             if api_key:
                 self.provider = "dashscope"
@@ -83,13 +86,13 @@ class EmbeddingService:
                 self.reason = ""
                 logger.info("embedding backend: dashscope compatible mode %s", DEFAULT_DASHSCOPE_BASE_URL)
                 return
+            if self.requested_provider == "dashscope":
+                self.reason = "DASHSCOPE_API_KEY missing"
+                raise RuntimeError(self.reason)
+            errors.append("DASHSCOPE_API_KEY missing")
 
-        self.provider = "hash_fallback"
-        self.ok = True
-        self.degraded = True
-        if not self.reason:
-            self.reason = "falling back to deterministic hash embeddings"
-        logger.warning("embedding backend degraded: %s", self.reason)
+        self.reason = "; ".join(errors) if errors else f"unknown embedding provider: {self.requested_provider}"
+        raise RuntimeError(f"embedding backend unavailable: {self.reason}")
 
     def embed_text(self, text: str) -> List[float]:
         return self.embed_texts([text])[0]
@@ -103,11 +106,10 @@ class EmbeddingService:
             try:
                 return self._embed_dashscope(payload)
             except Exception as exc:
-                self.provider = "hash_fallback"
-                self.degraded = True
                 self.reason = f"dashscope embedding failed: {exc}"
-                logger.warning(self.reason)
-        return [self._hash_embed(text) for text in payload]
+                self.ok = False
+                raise RuntimeError(self.reason) from exc
+        raise RuntimeError("embedding backend is not initialized")
 
     def _embed_dashscope(self, texts: Sequence[str]) -> List[List[float]]:
         import requests
@@ -144,19 +146,6 @@ class EmbeddingService:
             self.vector_dim = len(result[0])
         return result
 
-    def _hash_embed(self, text: str) -> List[float]:
-        vec = [0.0] * self.vector_dim
-        cleaned = re_tokenize(text)
-        if not cleaned:
-            return vec
-        for token in cleaned:
-            digest = hashlib.sha256(token.encode("utf-8")).digest()
-            idx = int.from_bytes(digest[:4], "big") % self.vector_dim
-            sign = 1.0 if digest[4] % 2 == 0 else -1.0
-            vec[idx] += sign
-        norm = math.sqrt(sum(v * v for v in vec)) or 1.0
-        return [v / norm for v in vec]
-
     def health_check(self) -> Dict[str, Any]:
         return {
             "ok": self.ok,
@@ -166,11 +155,3 @@ class EmbeddingService:
             "reason": self.reason,
             "model_path": str(self.model_path),
         }
-
-
-def re_tokenize(text: str) -> List[str]:
-    t = str(text or "").strip()
-    if not t:
-        return []
-    tokens = [tok for tok in re.findall(r"[\u4e00-\u9fff]{1,2}|[A-Za-z0-9_]+", t) if tok]
-    return tokens or list(t)
