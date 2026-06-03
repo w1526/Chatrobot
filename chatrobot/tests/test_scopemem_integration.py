@@ -12,6 +12,12 @@ if str(ROOT) not in sys.path:
 from memory.memory_manager import MemoryManager  # noqa: E402
 
 
+def test_scopemem_adapter_imports_without_external_checkout():
+    import memory.scopemem_memory as scopemem_memory
+
+    assert hasattr(scopemem_memory, "ScopeMemMemoryService")
+
+
 class FakeScopeMemMemoryService:
     def __init__(self, user_id: str = "default"):
         self._records: dict[str, list[dict]] = {}

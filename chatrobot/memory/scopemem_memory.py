@@ -7,7 +7,8 @@ through `MEMORY_BACKEND=scopemem` without rewriting the rest of the system.
 from __future__ import annotations
 
 import hashlib
-import sys
+import json
+import threading
 from datetime import datetime, timezone
 from pathlib import Path
 from typing import Any, Dict, Iterable, List, Optional
@@ -18,12 +19,174 @@ from .memory_extractor import MemoryExtractor, is_low_value_text, is_question_li
 from .memory_schema import MemoryItem
 
 
-SCOPEMEM_ROOT = Path(__file__).resolve().parents[4] / "memory" / "ScopeMem"
-SCOPEMEM_SRC = SCOPEMEM_ROOT / "src"
-if str(SCOPEMEM_SRC) not in sys.path:
-    sys.path.insert(0, str(SCOPEMEM_SRC))
+def _cosine(left: List[float], right: List[float]) -> float:
+    if not left or not right:
+        return 0.0
+    size = min(len(left), len(right))
+    dot = sum(left[index] * right[index] for index in range(size))
+    left_norm = sum(value * value for value in left[:size]) ** 0.5
+    right_norm = sum(value * value for value in right[:size]) ** 0.5
+    if left_norm == 0.0 or right_norm == 0.0:
+        return 0.0
+    return dot / (left_norm * right_norm)
 
-from scopemem.storage import JsonlMemoryStore, QdrantVectorIndex, ScopeMemoryRepository  # noqa: E402
+
+def _filter_matches(payload: Dict[str, Any], filters: Optional[Dict[str, Any]]) -> bool:
+    for key, value in (filters or {}).items():
+        if payload.get(key) != value:
+            return False
+    return True
+
+
+class JsonlMemoryStore:
+    def __init__(self, path: str | Path):
+        self.path = Path(path)
+        self._lock = threading.RLock()
+
+    def extend(self, records: List[Dict[str, Any]]) -> List[Dict[str, Any]]:
+        if not records:
+            return []
+        with self._lock:
+            self.path.parent.mkdir(parents=True, exist_ok=True)
+            with self.path.open("a", encoding="utf-8") as handle:
+                for record in records:
+                    handle.write(json.dumps(record, ensure_ascii=False, sort_keys=True) + "\n")
+        return records
+
+    def replace_all(self, records: List[Dict[str, Any]]) -> List[Dict[str, Any]]:
+        with self._lock:
+            self.path.parent.mkdir(parents=True, exist_ok=True)
+            with self.path.open("w", encoding="utf-8") as handle:
+                for record in records:
+                    handle.write(json.dumps(record, ensure_ascii=False, sort_keys=True) + "\n")
+        return records
+
+    def all(self) -> List[Dict[str, Any]]:
+        if not self.path.exists():
+            return []
+        records: List[Dict[str, Any]] = []
+        with self._lock:
+            for line in self.path.read_text(encoding="utf-8").splitlines():
+                line = line.strip()
+                if line:
+                    records.append(json.loads(line))
+        return records
+
+    def list(self, *, user_id: Optional[str] = None) -> List[Dict[str, Any]]:
+        records = self.all()
+        if user_id is None:
+            return records
+        return [record for record in records if record.get("user_id") == user_id]
+
+    def reset(self) -> None:
+        with self._lock:
+            if self.path.exists():
+                self.path.unlink()
+
+
+class QdrantVectorIndex:
+    """ScopeMem-style vector index with an in-process fallback implementation."""
+
+    def __init__(self, *, path: str | Path, collection_name: str, embedding_dims: int, embedder: Any):
+        self.path = Path(path)
+        self.collection_name = collection_name
+        self.embedding_dims = embedding_dims
+        self.embedder = embedder
+        self.path.mkdir(parents=True, exist_ok=True)
+        self._records: Dict[str, Dict[str, Any]] = {}
+        self._vectors: Dict[str, List[float]] = {}
+
+    def upsert(self, records: Iterable[Dict[str, Any]]) -> None:
+        for record in records:
+            record_id = str(record.get("id") or "")
+            if not record_id:
+                continue
+            self._records[record_id] = dict(record)
+            self._vectors[record_id] = self.embedder.embed(str(record.get("memory") or ""))
+
+    def search(
+        self,
+        *,
+        user_id: str,
+        query: str,
+        top_k: int,
+        filters: Optional[Dict[str, Any]] = None,
+    ) -> List[Dict[str, Any]]:
+        query_vector = self.embedder.embed(query)
+        rows: List[Dict[str, Any]] = []
+        search_filters = {"user_id": user_id, **(filters or {})}
+        for record_id, record in self._records.items():
+            payload = {"user_id": record.get("user_id"), **(record.get("metadata", {}) or {})}
+            if not _filter_matches(payload, search_filters):
+                continue
+            item = dict(record)
+            item["score"] = float(_cosine(query_vector, self._vectors.get(record_id, [])))
+            rows.append(item)
+        rows.sort(key=lambda item: item.get("score", 0.0), reverse=True)
+        return rows[:top_k]
+
+    def reset(self) -> None:
+        self._records.clear()
+        self._vectors.clear()
+
+    def close(self) -> None:
+        return None
+
+
+class ScopeMemoryRepository:
+    def __init__(self, *, store: JsonlMemoryStore, index: QdrantVectorIndex):
+        self.store = store
+        self.index = index
+        existing = self.store.all()
+        if existing:
+            self.index.upsert(existing)
+
+    def add_memories(self, records: List[Dict[str, Any]]) -> List[Dict[str, Any]]:
+        normalized = []
+        for record in records:
+            memory = " ".join(str(record.get("memory") or "").split()).strip()
+            user_id = str(record.get("user_id") or "")
+            if not memory or not user_id:
+                continue
+            normalized.append(
+                {
+                    "id": str(record.get("id") or uuid4().hex),
+                    "user_id": user_id,
+                    "memory": memory,
+                    "hash": str(record.get("hash") or hashlib.md5(memory.encode("utf-8")).hexdigest()),
+                    "metadata": dict(record.get("metadata") or {}),
+                    "created_at": record.get("created_at") or _now_iso(),
+                    "updated_at": record.get("updated_at"),
+                }
+            )
+        self.store.extend(normalized)
+        self.index.upsert(normalized)
+        return normalized
+
+    def list_memories(
+        self,
+        *,
+        user_id: Optional[str] = None,
+        filters: Optional[Dict[str, Any]] = None,
+    ) -> List[Dict[str, Any]]:
+        records = self.store.list(user_id=user_id)
+        for key, value in (filters or {}).items():
+            records = [
+                record
+                for record in records
+                if (record.get("metadata", {}) or {}).get(key) == value or record.get(key) == value
+            ]
+        return records
+
+    def search(self, *, user_id: str, query: str, top_k: int, filters: Optional[Dict[str, Any]] = None) -> List[Dict[str, Any]]:
+        return self.index.search(user_id=user_id, query=query, top_k=top_k, filters=filters)
+
+    def reset(self) -> None:
+        self.store.reset()
+        self.index.reset()
+
+    def close(self) -> None:
+        self.index.close()
 
 
 def _now_iso() -> str:
