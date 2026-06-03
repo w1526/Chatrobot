@@ -87,6 +87,8 @@ def effective_memory_user_id(raw_user_id: str = '', request: Request | None = No
     """
     if SINGLE_USER_MODE:
         return resolve_session_id(raw_user_id or 'default')
+    if not getattr(auth_service, 'enabled', False) or getattr(auth_service, 'allow_anonymous', False):
+        return resolve_session_id(raw_user_id or 'default')
     requested = str(raw_user_id or '').strip()
     user = _require_current_user(request)
     owner_id = requested or str(user.get('id') or '')

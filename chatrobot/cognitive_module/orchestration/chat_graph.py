@@ -914,12 +914,13 @@ class ChatGraph:
         stopped_by_round_limit = ''
         need_memory = False
         need_tool = False
-        if not high_risk and is_complete and self._should_retrieve_memory(text):
+        memory_requested = bool(state.get('intent') == 'memory_query' or self._should_retrieve_memory(text))
+        if not high_risk and is_complete and memory_requested:
             if memory_rounds < REACT_MAX_MEMORY_ROUNDS and not memory_already_injected:
                 need_memory = True
             elif not memory_already_injected:
                 stopped_by_round_limit = 'memory'
-        if not high_risk and is_complete and not need_memory and not self._should_retrieve_memory(text) and self._should_use_external_tool(text, state):
+        if not high_risk and is_complete and not need_memory and not memory_requested and self._should_use_external_tool(text, state):
             if tool_rounds < REACT_MAX_TOOL_ROUNDS and not tool_already_injected:
                 need_tool = True
             elif not tool_already_injected:
@@ -1179,6 +1180,7 @@ class ChatGraph:
 
     def _tavily_search_node(self, state: ChatState) -> ChatState:
         query = str(state.get('tool_query') or state.get('normalized_text') or state.get('user_text') or '').strip()
+        state['mcp_search_query'] = query
         research = self._run_iterative_research(state, query)
         result = research['payload']
         context = build_search_context_from_tavily(result)
@@ -1231,7 +1233,7 @@ class ChatGraph:
     def _tool_result_injection_node(self, state: ChatState) -> ChatState:
         state['tool_rounds'] = int(state.get('tool_rounds') or 0) + 1
         state['need_tool'] = False
-        state['need_external_search'] = False
+        state['need_external_search'] = True
         result = state.get('tool_results') if isinstance(state.get('tool_results'), dict) else {}
         if result.get('summary'):
             if result.get('tool_type') == 'mcp_content':
@@ -1652,7 +1654,7 @@ class ChatGraph:
                     {
                         'need_external_search': True,
                         'tool_needed': 'tavily_search',
-                        'search_query': text_for_risk,
+                        'search_query': str(decision.get('search_query') or text_for_risk).strip(),
                         'reason': 'react_tavily_request',
                         'append_time_context': True,
                     }
@@ -1926,6 +1928,19 @@ class ChatGraph:
         只有在决策中心判定 respond 或高风险干预后才生成回复；不会在这里再
         触发记忆检索或 Tavily 搜索。
         """
+        if not state.get('response_draft') and state.get('intent') == 'memory_query':
+            try:
+                memory_answer = self._answer_from_memory_if_possible(
+                    str(state.get('session_id') or ''),
+                    str(state.get('user_text') or ''),
+                )
+            except Exception as exc:
+                logger.warning('memory shortcut answer failed session=%s err=%s', state.get('session_id'), exc)
+                state.setdefault('errors', []).append({'step': 'response_generator.memory_shortcut', 'error': str(exc)})
+                memory_answer = ''
+            if memory_answer:
+                state['response_draft'] = memory_answer
+
         if not state.get('response_draft'):
             tool_results = state.get('tool_results') if isinstance(state.get('tool_results'), dict) else {}
             reminder_hint = ''
@@ -3717,7 +3732,11 @@ class ChatGraph:
             'mcp_search_query': result.get('mcp_search_query', ''),
             'mcp_tool_name': result.get('mcp_tool_name', ''),
             'tool_router_decision': result.get('tool_router_decision', {}),
-            'need_external_search': result.get('need_external_search', False),
+            'need_external_search': bool(
+                result.get('need_external_search', False)
+                or int(result.get('tool_rounds') or 0) > 0
+                or result.get('tool_type') in {'tavily_search', 'mcp_content', 'action_executor'}
+            ),
             'need_tool': result.get('need_tool', False),
             'tool_type': result.get('tool_type', 'none'),
             'tool_name': result.get('tool_name', ''),

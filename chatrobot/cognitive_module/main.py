@@ -35,7 +35,10 @@ try:
 except Exception:
     Memory = None
 try:
-    from memory.mem0_memory import Mem0MemoryService as RedisLocalMem0Service
+    # Runtime memory backend builder. The concrete algorithm is selected by
+    # MEMORY_BACKEND in .env / environment, so the main chat graph and the
+    # MemoryManager facade stay on the same backend.
+    from memory.memory_manager import build_configured_memory_service as RedisLocalMem0Service
 except Exception:
     RedisLocalMem0Service = None  # type: ignore
 try:

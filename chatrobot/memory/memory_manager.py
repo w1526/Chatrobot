@@ -1,9 +1,11 @@
 """Compatibility facade for long-term memory."""
 from __future__ import annotations
 
+import os
 from typing import Any, Dict, List, Optional
 
 from .mem0_memory import Mem0MemoryService
+from .scopemem_memory import ScopeMemMemoryService
 from .memory_extractor import is_low_value_text, MemoryExtractor
 from .memory_schema import MemoryItem
 
@@ -11,7 +13,7 @@ from .memory_schema import MemoryItem
 class MemoryManager:
     def __init__(self) -> None:
         self.extractor = MemoryExtractor()
-        self.service = Mem0MemoryService()
+        self.service = build_configured_memory_service()
         self.available = True
 
     def add_memory(
@@ -72,3 +74,19 @@ class MemoryManager:
             "redis": self.service.health_check().get("redis", {}),
             "embedding": self.service.health_check().get("embedding", {}),
         }
+
+
+def selected_memory_backend_name() -> str:
+    # Switch the long-term memory algorithm from .env / process environment.
+    # - MEMORY_BACKEND=mem0: use the legacy Mem0-style service.
+    # - MEMORY_BACKEND=scopemem: use the new ScopeMem adapter.
+    # Any other value falls back to `scopemem` so new deployments keep using the new backend.
+    backend = (os.getenv("MEMORY_BACKEND", "scopemem").strip().lower() or "scopemem")
+    return backend if backend in {"mem0", "scopemem"} else "scopemem"
+
+
+def build_configured_memory_service(*, user_id: str = "default"):
+    backend = selected_memory_backend_name()
+    if backend == "mem0":
+        return Mem0MemoryService(user_id=user_id)
+    return ScopeMemMemoryService(user_id=user_id)

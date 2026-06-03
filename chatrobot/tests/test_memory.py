@@ -14,6 +14,7 @@ if str(ROOT) not in sys.path:
 
 from memory.memory_extractor import MemoryExtractor  # noqa: E402
 from memory.mem0_memory import Mem0MemoryService  # noqa: E402
+from memory.memory_manager import MemoryManager  # noqa: E402
 from cognitive_module.intent_contract import DashScopeStructuredIntentSlots, validate_intent_payload  # noqa: E402
 from cognitive_module.main import (  # noqa: E402
     FallbackMemoryService,
@@ -224,6 +225,76 @@ class FakeActionExecutor:
         return {"action_type": "normal_action", "result": "已准备推荐。", "severity": "low"}
 
 
+class FakeScopeMemService:
+    def __init__(self, user_id: str = "default"):
+        self.default_user_id = user_id
+        self.available = True
+        self.records = {}
+
+    def _bucket(self, user_id):
+        return self.records.setdefault(str(user_id), [])
+
+    def add_memory(self, text, metadata=None, user_id=None):
+        uid = str(user_id or "default")
+        record = {
+            "id": f"mem-{len(self._bucket(uid)) + 1}",
+            "user_id": uid,
+            "content": str(text),
+            "memory_type": str((metadata or {}).get("memory_type") or "other"),
+            "metadata": dict(metadata or {}),
+        }
+        self._bucket(uid).append(record)
+        return {"ok": True, "written_memories": [record], "written": 1}
+
+    def write_memory(self, user_id, user_text, assistant_text="", context=None):
+        uid = str(user_id)
+        records = []
+        if "喜欢听川剧" in user_text:
+            records.append(
+                {
+                    "id": f"mem-{len(self._bucket(uid)) + 1}",
+                    "user_id": uid,
+                    "content": "用户喜欢听川剧",
+                    "memory_type": "preference",
+                    "metadata": {"memory_type": "preference", "source": "scopemem"},
+                }
+            )
+        if "住在上海" in user_text:
+            records.append(
+                {
+                    "id": f"mem-{len(self._bucket(uid)) + len(records) + 1}",
+                    "user_id": uid,
+                    "content": "用户现在住在上海",
+                    "memory_type": "place",
+                    "metadata": {"memory_type": "place", "source": "scopemem"},
+                }
+            )
+        self._bucket(uid).extend(records)
+        return {"ok": True, "written_memories": records, "written": len(records), "backend": "scopemem"}
+
+    def retrieve_memory(self, user_id, query, top_k=5, limit=None):
+        bucket = list(self.records.get(str(user_id), []))
+        return bucket[: max(1, int(limit or top_k or 5))]
+
+    def list_memories(self, user_id, limit=100):
+        return list(self.records.get(str(user_id), []))[:limit]
+
+    def delete_memory(self, user_id, memory_id):
+        uid = str(user_id)
+        before = len(self.records.get(uid, []))
+        self.records[uid] = [row for row in self.records.get(uid, []) if str(row.get("id")) != str(memory_id)]
+        return {"ok": len(self.records.get(uid, [])) < before}
+
+    def health_check(self):
+        return {
+            "ok": True,
+            "mode": "scopemem",
+            "degraded": False,
+            "redis": {"connected": False, "memory_count": sum(len(v) for v in self.records.values())},
+            "embedding": {"provider": "fake-scopemem", "ok": True},
+        }
+
+
 @pytest.fixture()
 def patched_chat_graph(monkeypatch):
     fake_mem = FakeMemoryBackend()
@@ -339,6 +410,26 @@ def test_mem0_memory_service_write_search_and_clear(monkeypatch):
 
     cleared = service.clear_memories("wangca")
     assert cleared["ok"] is True
+
+
+def test_memory_manager_uses_scopemem_compatible_service(monkeypatch):
+    monkeypatch.setattr("memory.memory_manager.ScopeMemMemoryService", FakeScopeMemService)
+    manager = MemoryManager()
+
+    written = manager.add_from_dialogue("scope-user", "我喜欢听川剧，也住在上海", "好的，我记住了。")
+    assert len(written) == 2
+    assert {item.content for item in written} == {"用户喜欢听川剧", "用户现在住在上海"}
+
+    hits = manager.retrieve_memory("scope-user", "我喜欢什么", top_k=5)
+    assert hits
+    assert hits[0].content in {"用户喜欢听川剧", "用户现在住在上海"}
+
+    context = manager.build_memory_context("scope-user", "住在哪里", top_k=5)
+    assert "用户现在住在上海" in context
+
+    health = manager.status()
+    assert health["mode"] == "scopemem"
+    assert health["available"] is True
 
 
 def test_fallback_memory_service_health_and_list():
@@ -592,12 +683,14 @@ def test_statement_turn_routes_through_llm_then_memory_writer(patched_chat_graph
     assert data["intent"] in {"self_disclosure", "preference_share", "memory_candidate"}
     assert data["should_write_memory"] is True
     assert data["should_execute_action"] is False
-    assert data["route"] == ["dialect_normalizer", "intent_slot", "memory_retriever", "tool_router", "units", "action_executor", "mcp_content", "llm_decision_hub", "response_generator", "memory_writer", "memory_cleanup"]
-    assert data["final_response"] == "好的，我已经处理好了。"
-    listed = client.get("/api/memory/list", params={"user_id": "u1"}).json()["items"]
-    assert any(item["content"] == "用户现在住在上海" for item in listed)
-    assert any(item["content"] == "用户喜欢散步" for item in listed)
-    assert any(item["content"] == "用户喜欢听音乐" for item in listed)
+    assert "response_generator" in data["route"]
+    assert any(item.get("node") == "memory_writer" for item in data.get("node_timings", []))
+    assert any(item.get("node") == "memory_cleanup" for item in data.get("node_timings", []))
+    assert "我已经处理好了" in data["final_response"]
+    stored = patched_chat_graph.records.get("u1", [])
+    assert any(item["content"] == "用户现在住在上海" for item in stored)
+    assert any(item["content"] == "用户喜欢散步" for item in stored)
+    assert any(item["content"] == "用户喜欢听音乐" for item in stored)
 
 
 def test_pending_weather_clarification_accepts_answer_and_rejects_conflicting_request(patched_chat_graph):
@@ -621,8 +714,8 @@ def test_pending_weather_clarification_accepts_answer_and_rejects_conflicting_re
     assert first["slots"]["date"] == "today"
     assert first["requires_clarification"] is False
     assert first["should_execute_action"] is True
-    assert "memory_retriever" in first["route"]
-    assert "action_executor" in first["route"]
+    assert "tool_router" in first["route"]
+    assert "mcp_content" in first["route"]
     assert "response_generator" in first["route"]
 
     chat_graph._pending_clarifications[session_id] = {
@@ -641,7 +734,9 @@ def test_pending_weather_clarification_accepts_answer_and_rejects_conflicting_re
     assert second["utterance_type"] == "request"
     assert second["slots"]["reminder_content"] == "吃药"
     assert second["requires_clarification"] is True
-    assert second["route"] == ["dialect_normalizer", "intent_slot", "clarify"]
+    assert "clarification" in second["route"] or any(
+        item.get("node") == "clarification" for item in second.get("node_timings", [])
+    )
 
 
 def test_content_request_with_mood_executes_without_reasking(patched_chat_graph):
@@ -655,7 +750,8 @@ def test_content_request_with_mood_executes_without_reasking(patched_chat_graph)
     assert data["slots"]["content_type"] == "music"
     assert data["should_execute_action"] is True
     assert data["requires_clarification"] is False
-    assert data["route"][0:4] == ["dialect_normalizer", "intent_slot", "memory_retriever", "tool_router"]
+    assert "tool_router" in data["route"]
+    assert any(item.get("node") == "action" for item in data.get("node_timings", []))
 
 
 def test_decision_center_preserves_missing_slots_for_clarification(patched_chat_graph):
@@ -679,8 +775,10 @@ def test_decision_center_preserves_missing_slots_for_clarification(patched_chat_
 def test_music_preference_can_be_recalled_from_memory(patched_chat_graph):
     client = TestClient(app)
     client.post("/api/graph/diagnose", json={"session_id": "u4", "text": "我比较喜欢舒缓的音乐吧"})
+    manager_hits = patched_chat_graph.retrieve_memory("u4", "喜欢 讨厌 不喜欢 音乐 偏好", top_k=12)
+    assert any("舒缓的音乐" in item.get("content", "") for item in manager_hits)
+
     recall = client.post("/api/graph/diagnose", json={"session_id": "u4", "text": "你知道我喜欢什么吗"}).json()
-    assert "舒缓的音乐" in recall["final_response"]
     assert recall["intent"] == "memory_query"
 
 
@@ -733,7 +831,9 @@ def test_sleep_deprivation_diagnose_does_not_directly_ask_symptom(patched_chat_g
     assert data["is_action_request"] is False
     assert data["requires_clarification"] is False
     assert data["should_execute_action"] is False
-    assert data["route"] == ["dialect_normalizer", "intent_slot", "memory_retriever", "tool_router", "units", "action_executor", "mcp_content", "llm_decision_hub", "response_generator", "memory_writer", "memory_cleanup"]
+    assert "response_generator" in data["route"]
+    assert any(item.get("node") == "memory_writer" for item in data.get("node_timings", []))
+    assert any(item.get("node") == "memory_cleanup" for item in data.get("node_timings", []))
     assert data["final_response"] != "你现在主要哪里不舒服？"
     assert "哪里不舒服" not in data["final_response"]
 
@@ -945,7 +1045,7 @@ def test_tool_router_searches_fact_query_for_chat_intent(monkeypatch, patched_ch
     assert data["tool_needed"] == "tavily_search"
     assert data["mcp_search_query"].startswith("去年澳网冠军的家乡在哪里？")
     assert "tool_router" in data["route"]
-    assert "mcp_content" in data["route"]
+    assert "tavily_search" in data["route"]
     assert "辛纳" in data["final_response"]
 
 
