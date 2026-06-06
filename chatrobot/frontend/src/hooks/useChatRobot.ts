@@ -66,7 +66,11 @@ function isAbortError(error: unknown): boolean {
   );
 }
 
-export function useChatRobot(videoRef: RefObject<HTMLVideoElement | null>, userId?: string) {
+export function useChatRobot(
+  videoRef: RefObject<HTMLVideoElement | null>,
+  userId?: string,
+  standbyVideoRef?: RefObject<HTMLVideoElement | null>,
+) {
   const [sessionId, setSessionId] = useState(() => getSessionId(userId));
   const [messages, setMessages] = useState<ChatMessage[]>([]);
   const [statuses, setStatuses] = useState<Record<string, StatusCardState>>(defaultStatuses);
@@ -109,7 +113,7 @@ export function useChatRobot(videoRef: RefObject<HTMLVideoElement | null>, userI
   const speakingRef = useRef(false);
   const partialInFlightRef = useRef(false);
   const streamedPcmSegmentIdsRef = useRef(new Set<number>());
-  const avatar = useAvatarQueue(videoRef);
+  const avatar = useAvatarQueue(videoRef, standbyVideoRef);
   const avatarFaceObjectUrlRef = useRef('');
 
   const setStatus = useCallback((key: string, status: StatusKind, badge: string, detail: unknown) => {

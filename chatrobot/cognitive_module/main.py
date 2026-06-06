@@ -486,10 +486,10 @@ except ValueError:
 try:
     DIGITAL_HUMAN_FLASHHEAD_CHUNK_MS = max(
         500,
-        min(15000, int(os.getenv('DIGITAL_HUMAN_FLASHHEAD_CHUNK_MS', '2000'))),
+        min(15000, int(os.getenv('DIGITAL_HUMAN_FLASHHEAD_CHUNK_MS', '3800'))),
     )
 except ValueError:
-    DIGITAL_HUMAN_FLASHHEAD_CHUNK_MS = 2000
+    DIGITAL_HUMAN_FLASHHEAD_CHUNK_MS = 3800
 try:
     DIGITAL_HUMAN_FLASHHEAD_MIN_FLUSH_MS = max(
         100,
@@ -6675,6 +6675,7 @@ class DigitalHumanSegmentEventStreamer:
                             finish_details = resp.json() if resp.headers.get('content-type', '').startswith('application/json') else {}
                         except Exception as exc:
                             finish_details = {'ok': False, 'status': 'error', 'message': str(exc)}
+                    final_video_url = _public_vision_url(str(finish_details.get('final_video_url') or ''))
                     self.event_queue.put(
                         {
                             'type': 'digital_human_segment_done',
@@ -6692,6 +6693,8 @@ class DigitalHumanSegmentEventStreamer:
                             'avatar_fallback': self.avatar_fallback,
                             'avatar_fallback_reason': self.avatar_fallback_reason,
                             'finish': finish_details,
+                            'final_video_url': final_video_url,
+                            'merged': bool(final_video_url or finish_details.get('merged')),
                             'metrics': self._metrics_snapshot(),
                         }
                     )

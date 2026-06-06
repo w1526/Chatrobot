@@ -916,7 +916,7 @@ def test_memory_query_does_not_write_new_preference(patched_chat_graph):
     assert data["intent"] == "memory_query"
     assert data["should_write_memory"] is False
     assert after == before
-    assert data["final_response"] == "我现在还没有记住你的具体爱好，你可以告诉我，我会记下来。"
+    assert data["final_response"] == "我认真找了一下，目前还没有找到你之前说过的相关记忆。你可以再告诉我一次，我会尽量记住。"
 
 
 def test_stream_memory_query_empty_preferences_gets_honest_draft(patched_chat_graph):
@@ -930,29 +930,79 @@ def test_stream_memory_query_empty_preferences_gets_honest_draft(patched_chat_gr
 
     chat_graph._prepare_non_llm_response_draft(state)
 
-    assert state["response_draft"] == "我现在还没有记住你的具体爱好，你可以告诉我，我会记下来。"
+    assert state["response_draft"] == "我认真找了一下，目前还没有找到你之前说过的相关记忆。你可以再告诉我一次，我会尽量记住。"
 
 
-def test_memory_query_answers_only_trusted_preferences(patched_chat_graph):
+def test_memory_query_with_hits_goes_through_llm_with_memory_context(monkeypatch, patched_chat_graph):
     client = TestClient(app)
     session_id = "pref-answer"
+    prompts = []
+
+    def fake_llm(prompt):
+        prompts.append(prompt)
+        return ("我会根据检索到的记忆来回答。", "fake")
+
+    monkeypatch.setattr("cognitive_module.main.call_llm_with_retry", fake_llm)
     client.post("/api/graph/diagnose", json={"session_id": session_id, "text": "我平时喜欢散步，听听音乐，喜欢吃水果"})
     data = client.post("/api/graph/diagnose", json={"session_id": session_id, "text": "你知道我喜欢什么吗"}).json()
     assert data["intent"] == "memory_query"
-    assert data["final_response"] == "我记得你平时喜欢散步、听音乐，也喜欢水果。"
-    assert "不喜欢听音乐" not in data["final_response"]
+    assert "我会根据检索到的记忆来回答" in data["final_response"]
+    memory_prompts = [prompt for prompt in prompts if "记忆检索 (E):" in prompt and "用户喜欢" in prompt]
+    assert memory_prompts
+    assert any("用户喜欢散步" in prompt and "用户喜欢听音乐" in prompt and "用户喜欢水果" in prompt for prompt in memory_prompts)
 
 
-def test_memory_query_answers_doing_preference_phrase(patched_chat_graph):
+def test_memory_shortcut_answer_function_is_removed():
+    assert not hasattr(chat_graph, "_answer_from_memory_if_possible")
+
+
+def test_stream_memory_query_with_hits_does_not_set_shortcut_draft(patched_chat_graph):
     session_id = resolve_session_id("pref-doing-answer")
     patched_chat_graph.records[session_id] = [
         {"id": "like-walk", "user_id": session_id, "content": "用户喜欢散步", "memory_type": "preference", "metadata": {}},
         {"id": "like-music", "user_id": session_id, "content": "用户喜欢听音乐", "memory_type": "preference", "metadata": {}},
     ]
+    state = {
+        "session_id": session_id,
+        "user_text": "你知道我喜欢做什么吗",
+        "normalized_text": "你知道我喜欢做什么吗",
+        "intent": "memory_query",
+        "memory_results": {
+            "ok": True,
+            "query": "你知道我喜欢做什么吗 喜欢 偏好",
+            "items": [
+                {"memory_text": "用户喜欢散步", "type": "preference"},
+                {"memory_text": "用户喜欢听音乐", "type": "preference"},
+            ],
+        },
+    }
 
-    answer = chat_graph._answer_from_memory_if_possible(session_id, "你知道我喜欢做什么吗")
+    chat_graph._prepare_non_llm_response_draft(state)
 
-    assert answer == "我记得你喜欢散步，也喜欢听音乐。"
+    assert state.get("response_draft", "") == ""
+
+
+def test_memory_query_classifier_expands_narrow_and_broad_preference_queries():
+    from memory.query_classifier import classify_memory_query
+
+    fruit = classify_memory_query("那你知道我喜欢吃什么水果吗", intent="memory_query")
+    assert fruit.query_type == "preference"
+    assert fruit.domains == ("fruit",)
+    assert fruit.target_memory_types == ("preference",)
+    assert fruit.strict_domain is True
+    assert "水果" in fruit.expanded_query
+
+    broad = classify_memory_query("你知道我喜欢什么吗", intent="memory_query")
+    assert broad.query_type == "preference"
+    assert broad.domains == ()
+    assert broad.target_memory_types == ("preference",)
+    assert broad.strict_domain is False
+    assert "偏好" in broad.expanded_query
+
+    identity = classify_memory_query("你知道我是谁吗", intent="memory_query")
+    assert identity.query_type == "identity"
+    assert identity.target_memory_types == ("identity", "profile")
+    assert "姓名" in identity.expanded_query
 
 
 def test_memory_query_detects_conflicting_preference(patched_chat_graph):
@@ -978,7 +1028,10 @@ def test_memory_query_detects_conflicting_preference(patched_chat_graph):
         },
     ]
     data = client.post("/api/graph/diagnose", json={"session_id": "pref-conflict", "text": "你知道我喜欢什么吗"}).json()
-    assert data["final_response"] == "我这里的记录有点冲突，我记得你提到过音乐，但不确定是否准确，你可以再告诉我一次。"
+    assert data["intent"] == "memory_query"
+    conflict_items = (data.get("memory_retrieved") or {}).get("conflicts") or []
+    assert conflict_items
+    assert data["final_response"] != "我这里的记录有点冲突，我记得你提到过音乐，但不确定是否准确，你可以再告诉我一次。"
     assert "你喜欢听音乐，不喜欢听音乐" not in data["final_response"]
 
 
@@ -989,7 +1042,9 @@ def test_identity_memory_write_and_query(patched_chat_graph):
     data = client.post("/api/graph/diagnose", json={"session_id": session_id, "text": "你知道我是谁吗"}).json()
     assert data["intent"] == "memory_query"
     assert data["should_write_memory"] is False
-    assert data["final_response"] == "我记得，你是王大爷。"
+    assert "我记得，你是王大爷。" not in data["final_response"]
+    memory_context = (data.get("memory_retrieved") or {}).get("memory_context") or []
+    assert any("王大爷" in (item.get("memory_text") or "") for item in memory_context)
 
 
 def test_reminder_does_not_write_preference_memory(patched_chat_graph):
@@ -1149,6 +1204,28 @@ def test_weather_query_keeps_existing_weather_chain_and_router(monkeypatch, patc
         }
 
     monkeypatch.setattr(chat_graph._weather_cache, "lookup", fake_weather_lookup)
+    monkeypatch.setattr(
+        chat_graph,
+        "_run_iterative_research",
+        lambda state, query: {
+            "payload": {
+                "ok": True,
+                "provider": "tavily",
+                "answer": "今天气温比较平稳，老人可以出门，但建议避开正午暴晒并带水。",
+                "results": [{"title": "老人出门天气建议", "url": "local://test", "content": "今天适合老人短时间出门。"}],
+                "queries": [query],
+            },
+            "answerability": {
+                "can_answer": True,
+                "answer": "今天气温比较平稳，老人可以出门，但建议避开正午暴晒并带水。",
+                "missing_facts": [],
+            },
+            "research_trace": [],
+            "evidence_items": [],
+            "resolved_facts": {},
+            "missing_facts": [],
+        },
+    )
     monkeypatch.setattr("cognitive_module.main.call_llm_with_retry", lambda prompt: ("今天气温比较平稳，老人可以出门，但建议避开正午暴晒并带水。", "fake"))
     data = client.post("/api/graph/diagnose", json={"session_id": "search-weather", "text": "你查一下今天适合老人出门吗？"}).json()
 

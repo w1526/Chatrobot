@@ -263,10 +263,18 @@ h3 {
 .avatar-video {
   opacity: 0;
   transition: opacity 150ms ease;
+  pointer-events: none;
 }
 
-.avatar-stage.has-video .avatar-video {
+.avatar-stage.has-video .avatar-video.is-active {
   opacity: 1;
+  pointer-events: auto;
+  z-index: 2;
+}
+
+.avatar-stage.has-video .avatar-video.is-standby {
+  opacity: 0;
+  z-index: 1;
 }
 
 .avatar-stage.has-video .synthetic-face,

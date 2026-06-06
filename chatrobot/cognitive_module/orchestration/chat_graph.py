@@ -11,6 +11,8 @@ import os
 import re
 from typing import Any
 
+from memory.query_classifier import classify_memory_query
+
 _RUNTIME: Any = None
 _DYNAMIC_RUNTIME_NAMES = {
     'TTS_STREAM_ENABLED',
@@ -90,6 +92,54 @@ def _conversation_model_name(state: dict[str, Any]) -> str:
         if value:
             return value
     return 'unknown'
+
+
+def _retrieved_preference_subject(content: str) -> str:
+    value = str(content or '').strip()
+    value = re.sub(r'^(?:用户|我)(?:最|平时|比较|很|挺|蛮|特别)?(?:不太|不|很不|特别不)?喜欢', '', value)
+    value = re.sub(r'^(?:用户|我)(?:讨厌|很讨厌|特别讨厌)', '', value)
+    value = re.sub(r'^(?:听|吃|喝|看|用|玩|做)', '', value)
+    return value.strip(' ，。；,.!?！？\n')
+
+
+def _retrieved_preference_polarity(content: str) -> str:
+    value = str(content or '')
+    if re.search(r'^(?:用户|我)(?:不太|不|很不|特别不)喜欢', value):
+        return 'negative'
+    if re.search(r'^(?:用户|我)(?:讨厌|很讨厌|特别讨厌)', value):
+        return 'negative'
+    if '不喜欢' in value or '讨厌' in value:
+        return 'negative'
+    if '喜欢' in value or '爱' in value:
+        return 'positive'
+    return 'unknown'
+
+
+def _mark_retrieved_preference_conflicts(memory_context: list[dict[str, Any]]) -> list[dict[str, Any]]:
+    by_subject: dict[str, dict[str, list[int]]] = {}
+    for idx, item in enumerate(memory_context):
+        memory_type = str(item.get('type') or (item.get('metadata') or {}).get('memory_type') or '').strip()
+        if memory_type != 'preference':
+            continue
+        text = str(item.get('memory_text') or item.get('text') or '').strip()
+        subject = _retrieved_preference_subject(text)
+        polarity = _retrieved_preference_polarity(text)
+        if not subject or polarity == 'unknown':
+            continue
+        by_subject.setdefault(subject, {}).setdefault(polarity, []).append(idx)
+    conflict_indexes: set[int] = set()
+    for subject, groups in by_subject.items():
+        if groups.get('positive') and groups.get('negative'):
+            conflict_indexes.update(groups['positive'])
+            conflict_indexes.update(groups['negative'])
+            for idx in groups['positive'] + groups['negative']:
+                metadata = dict(memory_context[idx].get('metadata') or {})
+                metadata['conflict'] = True
+                metadata['conflict_type'] = 'preference_polarity'
+                metadata['conflict_subject'] = subject
+                memory_context[idx]['metadata'] = metadata
+                memory_context[idx]['conflict'] = True
+    return [memory_context[idx] for idx in sorted(conflict_indexes)]
 
 
 class ChatGraph:
@@ -1507,19 +1557,31 @@ class ChatGraph:
         decision signals a personal/history dependent turn.
         """
         session_id = state['session_id']
-        query = state.get('normalized_text') or state.get('user_text', '')
+        raw_query = state.get('normalized_text') or state.get('user_text', '')
+        classifier_text = state.get('user_text') if state.get('intent') == 'memory_query' else raw_query
+        slots = state.get('slots') if isinstance(state.get('slots'), dict) else {}
+        query_spec = classify_memory_query(str(classifier_text or raw_query or ''), intent=str(state.get('intent') or ''), slots=slots)
+        query = query_spec.expanded_query or str(raw_query or '')
         short_memory = self._session_memory.get(session_id, [])
         high_risk_words = ['救命', '胸口剧痛', '胸口很痛', '胸口闷', '呼吸困难', '喘不过气', '喘不上气', '晕倒', '摔倒', '失去意识', '不想活了', '想自杀']
         need_memory = bool(
             state.get('need_memory')
             or state.get('intent') == 'memory_query'
-            or _looks_like_self_memory_lookup(query)
-            or any(k in query for k in ('你还记得', '你记得', '我之前说过', '上次', '按之前', '之前那个', '我的药', '我的习惯', '我喜欢什么音乐'))
+            or _looks_like_self_memory_lookup(raw_query)
+            or any(k in str(raw_query or '') for k in ('你还记得', '你记得', '我之前说过', '上次', '按之前', '之前那个', '我的药', '我的习惯', '我喜欢什么音乐'))
         )
-        if any(k in query for k in high_risk_words):
+        if any(k in str(raw_query or '') for k in high_risk_words):
             need_memory = False
         state['need_memory'] = need_memory
         state['memory_query'] = query if need_memory else ''
+        state['memory_query_spec'] = {
+            'original_query': query_spec.original_query,
+            'query_type': query_spec.query_type,
+            'domains': list(query_spec.domains),
+            'target_memory_types': list(query_spec.target_memory_types),
+            'expanded_query': query_spec.expanded_query,
+            'strict_domain': bool(query_spec.strict_domain),
+        } if need_memory else {}
         if not need_memory:
             state['memory_retrieved'] = {
                 'long_term': [],
@@ -1531,13 +1593,15 @@ class ChatGraph:
             }
             state['memory_context'] = []
             state['memory'] = []
-            logger.info('memory retrieve skipped by ReACT session=%s query=%s', session_id, str(query or '')[:200])
+            logger.info('memory retrieve skipped by ReACT session=%s query=%s', session_id, str(raw_query or '')[:200])
             return state
         logger.info(
-            'memory retrieve request session=%s backend=%s query=%s short_term=%s',
+            'memory retrieve request session=%s backend=%s query=%s type=%s domains=%s short_term=%s',
             session_id,
             self._memory_backend_mode,
             str(query or '')[:300],
+            query_spec.query_type,
+            ','.join(query_spec.domains),
             len(short_memory),
         )
         try:
@@ -1565,7 +1629,6 @@ class ChatGraph:
             self._append_react_trace(state, 'memory_retriever', query=query, status='failed')
             return state
         memory_context = []
-        conflicts = []
         for item in long_term:
             metadata = dict(item.get('metadata') or {})
             context_item = {
@@ -1580,8 +1643,11 @@ class ChatGraph:
                 'conflict': bool(item.get('conflict') or metadata.get('conflict')),
             }
             memory_context.append(context_item)
-            if context_item['conflict']:
-                conflicts.append(context_item)
+        conflicts = [item for item in memory_context if item.get('conflict')]
+        detected_conflicts = _mark_retrieved_preference_conflicts(memory_context)
+        for item in detected_conflicts:
+            if item not in conflicts:
+                conflicts.append(item)
         short_term = list(short_memory[-6:])
         summary_bits = [item['content'] for item in long_term[:3] if item.get('content')]
         if conflicts:
@@ -1953,8 +2019,6 @@ class ChatGraph:
         """J: llm决策中枢 - 融合 memory, 情绪, Units, MCP, action_result 等 (重构自旧 respond)。"""
         # For now, delegate to old prepare + respond logic; will be fully split in next todo
         prep = self._respond_prepare_before_llm(state)
-        if prep[0] == 'memory':
-            return {**_strip_node_timings(dict(state)), 'node_timings': prep[1]}
         _, info = prep
         t0 = time.perf_counter()
         answer, llm_meta = call_llm_with_retry(info['prompt'])
@@ -1967,19 +2031,6 @@ class ChatGraph:
         只有在决策中心判定 respond 或高风险干预后才生成回复；不会在这里再
         触发记忆检索或 Tavily 搜索。
         """
-        if not state.get('response_draft') and state.get('intent') == 'memory_query':
-            try:
-                memory_answer = self._answer_from_memory_if_possible(
-                    str(state.get('session_id') or ''),
-                    str(state.get('user_text') or ''),
-                )
-            except Exception as exc:
-                logger.warning('memory shortcut answer failed session=%s err=%s', state.get('session_id'), exc)
-                state.setdefault('errors', []).append({'step': 'response_generator.memory_shortcut', 'error': str(exc)})
-                memory_answer = ''
-            if memory_answer:
-                state['response_draft'] = memory_answer
-
         if not state.get('response_draft'):
             tool_results = state.get('tool_results') if isinstance(state.get('tool_results'), dict) else {}
             reminder_hint = ''
@@ -2005,7 +2056,10 @@ class ChatGraph:
                     state['response_draft'] = answer
             elif state.get('memory_results') and (state.get('memory_results') or {}).get('ok') is False:
                 state['response_draft'] = '我这边暂时没法读取之前的记忆，所以不能乱猜你以前说过什么。你可以再告诉我一次，我会继续陪你聊。'
-            elif state.get('memory_results') and not (state.get('memory_results') or {}).get('items') and self._should_retrieve_memory(state.get('normalized_text') or state.get('user_text') or ''):
+            elif state.get('memory_results') and not (state.get('memory_results') or {}).get('items') and (
+                state.get('intent') == 'memory_query'
+                or self._should_retrieve_memory(state.get('normalized_text') or state.get('user_text') or '')
+            ):
                 state['response_draft'] = '我认真找了一下，目前还没有找到你之前说过的相关记忆。你可以再告诉我一次，我会尽量记住。'
         if not state.get('response_draft'):
             clock = format_clock_context()
@@ -2226,7 +2280,7 @@ class ChatGraph:
     def _respond_prepare_before_llm(
         self, state: ChatState
     ) -> tuple[str, List[Dict[str, Any]]] | tuple[str, Dict[str, Any]]:
-        """返回 ('memory', timings) 或 ('llm', info)；在后者下 state 已写入 memory，尚未写 response。"""
+        """返回 ('llm', info)；state 已写入 memory，尚未写 response。"""
         session_id = state['session_id']
         short_memory = self._session_memory.setdefault(session_id, [])
 
@@ -2239,10 +2293,9 @@ class ChatGraph:
 
         timing_parts: List[Dict[str, Any]] = []
 
-        memory_answer = ''
         if bool(state.get('need_memory')) or not (isinstance(state.get('memory_retrieved'), dict) and state.get('memory_retrieved', {}).get('skipped')):
             t_par = time.perf_counter()
-            with concurrent.futures.ThreadPoolExecutor(max_workers=2) as pool:
+            with concurrent.futures.ThreadPoolExecutor(max_workers=1) as pool:
                 fut_mem = pool.submit(
                     self._compose_memory_window,
                     session_id,
@@ -2250,24 +2303,11 @@ class ChatGraph:
                     short_memory,
                     trace_phase='respond_parallel',
                 )
-                fut_pref = pool.submit(self._answer_from_memory_if_possible, session_id, user_text)
                 mem_win = fut_mem.result()
-                memory_answer = fut_pref.result()
             timing_parts.extend(timing_chunk('respond.parallel_prefetch', t_par))
             state['memory'] = mem_win
         else:
             state['memory'] = []
-
-        if memory_answer:
-            state['search_context'] = ''
-            state['response'] = memory_answer
-            t0 = time.perf_counter()
-            self._append_short_memory(session_id, short_memory, user_text, memory_answer)
-            if state.get('should_write_memory') or state.get('memory_candidate'):
-                self._write_memory_maybe_async(session_id, effective_user_text, memory_answer)
-            state['memory_written'] = True
-            timing_parts.extend(timing_chunk('respond.persist_shortcut', t0))
-            return 'memory', timing_parts
 
         existing_mcp_context = str(state.get('mcp_context') or '').strip()
         existing_mcp_result = state.get('mcp_result') if isinstance(state.get('mcp_result'), dict) else {}
@@ -2498,126 +2538,6 @@ class ChatGraph:
             '健康问题即使参考了检索内容，也不要给确定诊断；要说明常见可能性、风险提示，并建议症状持续、加重或出现胸痛/呼吸困难等情况时及时就医。\n'
             '请直接回复用户；体现关心；如果高风险，在回复中包含干预说明。不要输出标签。'
         )
-
-    def _answer_from_memory_if_possible(self, session_id: str, user_text: str) -> str:
-        t = (user_text or '').strip()
-        if not t:
-            return ''
-        identity_ask = any(
-            k in t
-            for k in [
-                '你知道我是谁',
-                '我是谁',
-                '我叫什么',
-                '你记得我叫什么',
-                '你还记得我叫什么',
-                '你记得我的名字',
-            ]
-        )
-        if identity_ask:
-            if hasattr(self._mem0, 'search_memory'):
-                memories = self._normalize_memory_hits(self._mem0.search_memory('姓名 名字 我是谁', limit=8, user_id=session_id))
-            else:
-                memories = self._normalize_memory_hits(self._mem0.retrieve_memory(session_id, '姓名 名字 我是谁', top_k=8))
-            for item in memories:
-                line = str(item.get('content') or '').strip()
-                if any(mark in line for mark in ('什么', '吗', '呢', '?', '？')):
-                    continue
-                match = re.search(r'用户(?:姓名是|叫)([A-Za-z\u4e00-\u9fff]{1,12})', line)
-                if match:
-                    return f"我记得，你是{match.group(1)}。"
-            return '我现在还没有记住你的名字，你可以再告诉我一次，我会记下来。'
-        ask_like = any(
-            k in t
-            for k in [
-                '我喜欢什么',
-                '我喜欢做什么',
-                '我最喜欢什么',
-                '我的喜好',
-                '我的爱好是什么',
-                '我有什么爱好',
-                '我喜欢吃什么',
-                '我喜欢什么类型的音乐',
-                '我喜欢什么音乐',
-                '我平时喜欢什么',
-                '我平时喜欢干什么',
-                '我平时喜欢干嘛',
-                '我比较喜欢什么',
-                '你知道我喜欢什么',
-                '你知道我喜欢做什么',
-                '你还记得我的爱好',
-                '你记得我的爱好',
-                '我之前说过我喜欢什么',
-                '你知道我平时喜欢干嘛',
-                '你知道我平时喜欢干什么',
-            ]
-        )
-        if not ask_like:
-            return ''
-
-        if hasattr(self._mem0, 'search_memory'):
-            memories = self._normalize_memory_hits(self._mem0.search_memory('喜欢 讨厌 不喜欢 音乐 偏好', limit=12, user_id=session_id))
-        else:
-            memories = self._normalize_memory_hits(self._mem0.retrieve_memory(session_id, '喜欢 讨厌 不喜欢 音乐 偏好', top_k=12))
-        write_memory_retrieval_log(
-            session_id,
-            'preference_shortcut',
-            '喜欢 讨厌 不喜欢 音乐 偏好',
-            [item.get('content', '') for item in memories],
-        )
-        likes: List[str] = []
-        dislikes: List[str] = []
-
-        def _clean_preference_value(value: str) -> str:
-            cleaned = str(value or '').replace('的水果是', '').replace('是', '').strip()
-            cleaned = re.sub(r'^(?:吃|喝)(?=[A-Za-z\u4e00-\u9fff0-9])', '', cleaned)
-            cleaned = cleaned.strip(' ，。；,.!?！？\n')
-            if cleaned in {'', '什么', '啥', '哪些', '什么东西'}:
-                return ''
-            return cleaned
-
-        def _preference_object(value: str) -> str:
-            raw = str(value or '').strip()
-            raw = re.sub(r'^(?:听|吃|喝|看|用|玩)', '', raw)
-            return raw.strip() or str(value or '').strip()
-
-        for item in memories:
-            memory_type = str(item.get('memory_type') or '').strip()
-            if memory_type and memory_type != 'preference':
-                continue
-            line = str(item.get('content') or '')
-            txt = line.replace('长期记忆:', '').replace('对话记忆:', '').strip()
-            if any(mark in txt for mark in ('什么', '吗', '呢', '?', '？')):
-                continue
-            m_like = re.search(r'^(?:用户|我)(?:最|平时|比较|很|挺|蛮|特别)?喜欢([^，。；,.!?！？\n]{1,30})$', txt)
-            if m_like:
-                v = _clean_preference_value(m_like.group(1))
-                if v and v not in likes:
-                    likes.append(v)
-            m_dislike = re.search(r'^(?:用户|我)(?:不太|不|很不|特别不)喜欢([^，。；,.!?！？\n]{1,30})$', txt)
-            if not m_dislike:
-                m_dislike = re.search(r'^(?:用户|我)(?:讨厌|很讨厌|特别讨厌)(?:吃|听|看|用|玩|喝)?([^，。；,.!?！？\n]{1,30})$', txt)
-            if m_dislike:
-                v = _clean_preference_value(m_dislike.group(1))
-                if v and v not in dislikes:
-                    dislikes.append(v)
-
-        conflicts = sorted({_preference_object(v) for v in likes} & {_preference_object(v) for v in dislikes})
-        if conflicts:
-            subject = conflicts[0]
-            return f"我这里的记录有点冲突，我记得你提到过{subject}，但不确定是否准确，你可以再告诉我一次。"
-        if not likes and not dislikes:
-            return '我现在还没有记住你的具体爱好，你可以告诉我，我会记下来。'
-
-        if likes:
-            if len(likes) == 1:
-                return f"我记得你喜欢{likes[0]}。"
-            if len(likes) == 2:
-                return f"我记得你喜欢{likes[0]}，也喜欢{likes[1]}。"
-            return f"我记得你平时喜欢{'、'.join(likes[:-1])}，也喜欢{likes[-1]}。"
-        if len(dislikes) == 1:
-            return f"我记得你不喜欢{dislikes[0]}。"
-        return f"我记得你不喜欢{'、'.join(dislikes)}。"
 
     def _action_node(self, state: ChatState) -> ChatState:
         """动作执行节点：普通动作 / 高风险干预。"""
@@ -3056,20 +2976,6 @@ class ChatGraph:
     def _prepare_non_llm_response_draft(self, state: ChatState) -> None:
         if state.get('response_draft'):
             return
-        user_text = str(state.get('user_text') or '')
-        if state.get('intent') == 'memory_query' or self._should_retrieve_memory(user_text):
-            try:
-                memory_answer = self._answer_from_memory_if_possible(
-                    str(state.get('session_id') or ''),
-                    user_text,
-                )
-            except Exception as exc:
-                logger.warning('stream memory shortcut answer failed session=%s err=%s', state.get('session_id'), exc)
-                state.setdefault('errors', []).append({'step': 'response_generator.stream_memory_shortcut', 'error': str(exc)})
-                memory_answer = ''
-            if memory_answer:
-                state['response_draft'] = memory_answer
-                return
         tool_results = state.get('tool_results') if isinstance(state.get('tool_results'), dict) else {}
         reminder_hint = ''
         if tool_results.get('action_type') == 'mcp_reminder':
@@ -3094,7 +3000,10 @@ class ChatGraph:
                 state['response_draft'] = answer
         elif state.get('memory_results') and (state.get('memory_results') or {}).get('ok') is False:
             state['response_draft'] = '我这边暂时没法读取之前的记忆，所以不能乱猜你以前说过什么。你可以再告诉我一次，我会继续陪你聊。'
-        elif state.get('memory_results') and not (state.get('memory_results') or {}).get('items') and self._should_retrieve_memory(state.get('normalized_text') or state.get('user_text') or ''):
+        elif state.get('memory_results') and not (state.get('memory_results') or {}).get('items') and (
+            state.get('intent') == 'memory_query'
+            or self._should_retrieve_memory(state.get('normalized_text') or state.get('user_text') or '')
+        ):
             state['response_draft'] = '我认真找了一下，目前还没有找到你之前说过的相关记忆。你可以再告诉我一次，我会尽量记住。'
 
     def _finalize_stream_response_state(self, state: ChatState, answer: str, llm_meta: str = '') -> ChatState:

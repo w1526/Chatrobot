@@ -181,6 +181,207 @@ def test_scopemem_service_rejects_degraded_embedding(monkeypatch, tmp_path):
         scopemem_memory.ScopeMemMemoryService(user_id="default")
 
 
+def test_scopemem_search_filters_preference_domain_for_fruit_queries(monkeypatch, tmp_path):
+    import memory.scopemem_memory as scopemem_memory
+
+    class FakeScopeMemConfig:
+        profile = "balanced"
+
+        @classmethod
+        def for_sample(cls, sample_id, **kwargs):
+            return cls()
+
+    class FakeNativeScopeMemory:
+        def __init__(self, config, *, llm=None, embedder=None):
+            self.records = [
+                {
+                    "id": "music",
+                    "user_id": "scope-user",
+                    "memory": "用户喜欢听音乐",
+                    "metadata": {"memory_kind": "preference", "memory_topic": "preference"},
+                    "score": 0.93,
+                },
+                {
+                    "id": "game",
+                    "user_id": "scope-user",
+                    "memory": "用户喜欢玩游戏",
+                    "metadata": {"memory_kind": "preference", "memory_topic": "preference"},
+                    "score": 0.91,
+                },
+                {
+                    "id": "apple",
+                    "user_id": "scope-user",
+                    "memory": "用户喜欢苹果",
+                    "metadata": {"memory_kind": "preference", "memory_topic": "preference"},
+                    "score": 0.89,
+                },
+            ]
+
+        def search(self, query, *, user_id, top_k=None, filters=None):
+            return {"results": list(self.records)[: top_k or 5]}
+
+        def stats(self):
+            return {"num_memories": len(self.records), "config": {}, "llm_call_counts": {}, "llm_token_counts": {}}
+
+    class HealthyEmbeddingService:
+        ok = True
+        degraded = False
+        reason = ""
+        provider = "fake-bge"
+        vector_dim = 512
+
+        def embed_text(self, text):
+            return [0.1] * self.vector_dim
+
+        def health_check(self):
+            return {"ok": True, "provider": self.provider, "vector_dim": self.vector_dim, "degraded": False, "reason": ""}
+
+    monkeypatch.setattr(scopemem_memory, "ScopeMemConfig", FakeScopeMemConfig)
+    monkeypatch.setattr(scopemem_memory, "ScopeMemory", FakeNativeScopeMemory)
+    monkeypatch.setattr(scopemem_memory, "EmbeddingService", HealthyEmbeddingService)
+    monkeypatch.setenv("SCOPEMEM_RUN_DIR", str(tmp_path))
+
+    service = scopemem_memory.ScopeMemMemoryService(user_id="default")
+
+    hits = service.search_memory("那你知道我喜欢吃什么水果吗", user_id="scope-user", limit=5)
+
+    assert [hit["content"] for hit in hits] == ["用户喜欢苹果"]
+
+
+def test_scopemem_search_filters_preference_domain_for_music_queries(monkeypatch, tmp_path):
+    import memory.scopemem_memory as scopemem_memory
+
+    class FakeScopeMemConfig:
+        profile = "balanced"
+
+        @classmethod
+        def for_sample(cls, sample_id, **kwargs):
+            return cls()
+
+    class FakeNativeScopeMemory:
+        def __init__(self, config, *, llm=None, embedder=None):
+            self.records = [
+                {
+                    "id": "apple",
+                    "user_id": "scope-user",
+                    "memory": "用户喜欢苹果",
+                    "metadata": {"memory_kind": "preference", "memory_topic": "preference"},
+                    "score": 0.94,
+                },
+                {
+                    "id": "music",
+                    "user_id": "scope-user",
+                    "memory": "用户喜欢听音乐",
+                    "metadata": {"memory_kind": "preference", "memory_topic": "preference"},
+                    "score": 0.93,
+                },
+                {
+                    "id": "game",
+                    "user_id": "scope-user",
+                    "memory": "用户喜欢玩游戏",
+                    "metadata": {"memory_kind": "preference", "memory_topic": "preference"},
+                    "score": 0.91,
+                },
+            ]
+
+        def search(self, query, *, user_id, top_k=None, filters=None):
+            return {"results": list(self.records)[: top_k or 5]}
+
+        def stats(self):
+            return {"num_memories": len(self.records), "config": {}, "llm_call_counts": {}, "llm_token_counts": {}}
+
+    class HealthyEmbeddingService:
+        ok = True
+        degraded = False
+        reason = ""
+        provider = "fake-bge"
+        vector_dim = 512
+
+        def embed_text(self, text):
+            return [0.1] * self.vector_dim
+
+        def health_check(self):
+            return {"ok": True, "provider": self.provider, "vector_dim": self.vector_dim, "degraded": False, "reason": ""}
+
+    monkeypatch.setattr(scopemem_memory, "ScopeMemConfig", FakeScopeMemConfig)
+    monkeypatch.setattr(scopemem_memory, "ScopeMemory", FakeNativeScopeMemory)
+    monkeypatch.setattr(scopemem_memory, "EmbeddingService", HealthyEmbeddingService)
+    monkeypatch.setenv("SCOPEMEM_RUN_DIR", str(tmp_path))
+
+    service = scopemem_memory.ScopeMemMemoryService(user_id="default")
+
+    hits = service.search_memory("你知道我喜欢什么音乐吗", user_id="scope-user", limit=5)
+
+    assert [hit["content"] for hit in hits] == ["用户喜欢听音乐"]
+
+
+def test_scopemem_search_keeps_broad_preference_queries_broad(monkeypatch, tmp_path):
+    import memory.scopemem_memory as scopemem_memory
+
+    class FakeScopeMemConfig:
+        profile = "balanced"
+
+        @classmethod
+        def for_sample(cls, sample_id, **kwargs):
+            return cls()
+
+    class FakeNativeScopeMemory:
+        def __init__(self, config, *, llm=None, embedder=None):
+            self.records = [
+                {
+                    "id": "apple",
+                    "user_id": "scope-user",
+                    "memory": "用户喜欢苹果",
+                    "metadata": {"memory_kind": "preference", "memory_topic": "preference"},
+                    "score": 0.94,
+                },
+                {
+                    "id": "music",
+                    "user_id": "scope-user",
+                    "memory": "用户喜欢听音乐",
+                    "metadata": {"memory_kind": "preference", "memory_topic": "preference"},
+                    "score": 0.93,
+                },
+                {
+                    "id": "game",
+                    "user_id": "scope-user",
+                    "memory": "用户喜欢玩游戏",
+                    "metadata": {"memory_kind": "preference", "memory_topic": "preference"},
+                    "score": 0.91,
+                },
+            ]
+
+        def search(self, query, *, user_id, top_k=None, filters=None):
+            return {"results": list(self.records)[: top_k or 5]}
+
+        def stats(self):
+            return {"num_memories": len(self.records), "config": {}, "llm_call_counts": {}, "llm_token_counts": {}}
+
+    class HealthyEmbeddingService:
+        ok = True
+        degraded = False
+        reason = ""
+        provider = "fake-bge"
+        vector_dim = 512
+
+        def embed_text(self, text):
+            return [0.1] * self.vector_dim
+
+        def health_check(self):
+            return {"ok": True, "provider": self.provider, "vector_dim": self.vector_dim, "degraded": False, "reason": ""}
+
+    monkeypatch.setattr(scopemem_memory, "ScopeMemConfig", FakeScopeMemConfig)
+    monkeypatch.setattr(scopemem_memory, "ScopeMemory", FakeNativeScopeMemory)
+    monkeypatch.setattr(scopemem_memory, "EmbeddingService", HealthyEmbeddingService)
+    monkeypatch.setenv("SCOPEMEM_RUN_DIR", str(tmp_path))
+
+    service = scopemem_memory.ScopeMemMemoryService(user_id="default")
+
+    hits = service.search_memory("你知道我喜欢什么吗", user_id="scope-user", limit=5)
+
+    assert [hit["content"] for hit in hits] == ["用户喜欢苹果", "用户喜欢听音乐", "用户喜欢玩游戏"]
+
+
 def test_mem0_migration_conversion_preserves_scope_metadata():
     from tools.migrate_mem0_to_scopemem import convert_mem0_item
 

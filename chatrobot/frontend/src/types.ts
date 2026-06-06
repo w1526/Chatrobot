@@ -126,6 +126,8 @@ export interface StreamEvent {
   segment_index?: number;
   segment_mode?: boolean;
   segment_mode_active?: boolean;
+  final_video_url?: string;
+  merged?: boolean;
   turn_id?: number;
   session_id?: string;
   flashhead_session_id?: string;
@@ -189,4 +191,7 @@ export interface DigitalHumanState {
   queueSize: number;
   currentSegment?: number;
   flashheadSessionId?: string;
+  preloadingSegment?: number;
+  finalVideoUrl?: string;
+  activeVideoSlot?: 'primary' | 'standby';
 }

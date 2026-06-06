@@ -30,7 +30,7 @@
 - Existing chat flow continues to use the same LangGraph routes and does not require API changes.
 
 ## 4. Embedding Provider
-- Priority: local BGE model -> DashScope -> degraded hash fallback.
+- Priority for the current ScopeMem adapter: local BGE model -> DashScope when configured -> fail fast if neither backend is healthy.
 - Configurable via `EMBEDDING_PROVIDER`, `EMBEDDING_MODEL_PATH`, `DASHSCOPE_API_KEY`.
 - Reported in health payload as `provider`, `vector_dim`, `ok`, and `degraded`.
 

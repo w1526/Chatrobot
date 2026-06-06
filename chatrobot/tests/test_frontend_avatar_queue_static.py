@@ -33,6 +33,28 @@ def test_avatar_queue_does_not_report_all_play_failures_as_permission_waits():
     assert "视频片段播放失败" in source
 
 
+def test_avatar_queue_uses_startup_buffer_and_standby_preload():
+    source = AVATAR_QUEUE.read_text(encoding="utf-8")
+
+    assert "AVATAR_STARTUP_BUFFER_MS" in source
+    assert "startupTimerRef" in source
+    assert "standbyVideoRef" in source
+    assert "preloadSegment" in source
+    assert "canplaythrough" in source
+    assert "canplay" in source
+
+
+def test_avatar_queue_tracks_final_video_without_restarting_from_beginning():
+    source = AVATAR_QUEUE.read_text(encoding="utf-8")
+
+    assert "finalVideoUrl" in source
+    assert "finalPlaybackOffsetRef" in source
+    assert "maybeUseFinalVideoFallback" in source
+    assert "const offset = finalPlaybackOffsetRef.current" in source
+    assert "video.currentTime" in source
+    assert "final_video_url" in source
+
+
 def test_frontend_nginx_proxies_digital_human_outputs_to_vision_service():
     source = FRONTEND_NGINX.read_text(encoding="utf-8")
 

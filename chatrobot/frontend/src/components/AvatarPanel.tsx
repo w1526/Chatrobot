@@ -1,15 +1,17 @@
-import { forwardRef } from 'react';
+import { forwardRef, type RefObject } from 'react';
 import { Activity, Film, Image as ImageIcon } from 'lucide-react';
 import type { DigitalHumanState } from '../types';
 import { digitalHumanEngineLabel, modeLabel, publicUrl } from '../services/format';
 
 interface Props {
   state: DigitalHumanState;
+  standbyVideoRef?: RefObject<HTMLVideoElement | null>;
 }
 
-export const AvatarPanel = forwardRef<HTMLVideoElement, Props>(function AvatarPanel({ state }, ref) {
+export const AvatarPanel = forwardRef<HTMLVideoElement, Props>(function AvatarPanel({ state, standbyVideoRef }, ref) {
   const showDefaultFace = !state.faceUrl && !state.videoUrl;
   const facePreviewUrl = publicUrl(state.faceUrl);
+  const activeSlot = state.activeVideoSlot || 'primary';
 
   return (
     <section className="avatar-panel">
@@ -29,7 +31,24 @@ export const AvatarPanel = forwardRef<HTMLVideoElement, Props>(function AvatarPa
             <span className="mouth" />
           </div>
         ) : null}
-        <video ref={ref} className="avatar-video" muted playsInline autoPlay controls />
+        <video
+          ref={ref}
+          className={`avatar-video ${activeSlot === 'primary' ? 'is-active' : 'is-standby'}`}
+          muted
+          playsInline
+          autoPlay
+          controls
+          data-avatar-slot="primary"
+        />
+        <video
+          ref={standbyVideoRef}
+          className={`avatar-video ${activeSlot === 'standby' ? 'is-active' : 'is-standby'}`}
+          muted
+          playsInline
+          autoPlay
+          controls={activeSlot === 'standby'}
+          data-avatar-slot="standby"
+        />
       </div>
       <div className="avatar-metrics">
         <div><Activity size={15} /> {state.status}</div>

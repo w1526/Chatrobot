@@ -23,7 +23,7 @@ ScopeMem 算法包不再复制到 ChatRobot 内部。ChatRobot 只保留适配�
 - 写入时调用 ScopeMem session construction，生成原子记忆、用户 episodic evidence、local contracts/reflection 记录。
 - 检索时调用 ScopeMem retrieval，使用 query variants、contract injection、hybrid rerank。
 - LLM 构造适配为 ChatRobot 的本地 `MemoryExtractor`，避免引入 Ollama 作为运行依赖。
-- embedding 复用 ChatRobot 的 `EmbeddingService`，优先本地 BGE，缺失时用确定性 hash fallback。
+- embedding 复用 ChatRobot 的 `EmbeddingService`，优先本地 BGE；当 `EMBEDDING_PROVIDER=auto` 且配置了 `DASHSCOPE_API_KEY` 时可回退到 DashScope embedding。两者都不可用时，ScopeMem 适配层会启动失败，不走确定性 hash 降级。
 - 对外 `write_memory/list_memories` 默认只返回稳定长期事实，不把 raw episodic chunk 暴露成用户记忆；底层仍保留 evidence 供检索排序使用。
 
 ## 配置
@@ -193,6 +193,6 @@ SCOPEMEM_RUN_DIR=/tmp/chatrobot_scopemem_verify3 python3 -c "..."
 
 ## 当前限制
 
-本地验证环境缺少 `sentence_transformers` 时，embedding 会降级到确定性 hash fallback；这不影响接口可用性，但线上应挂载本地 BGE 模型或安装依赖以获得更好的语义召回。
+ScopeMem 当前要求 embedding 后端健康：上线应挂载 `HOST_EMBEDDING_MODEL_DIR` 对应的本地 BGE 模型并安装 `sentence_transformers`，或设置 `EMBEDDING_PROVIDER=auto` / `dashscope` 且配置 `DASHSCOPE_API_KEY`。如果本地模型和 DashScope 都不可用，`ScopeMemMemoryService` 会启动失败。旧 `memory/embedding.py` 里的 `CHATROBOT_MEMORY_EMBEDDING_MODE=hash` 仅用于旧/离线记忆链路，不代表当前 ScopeMem 适配层会降级到 hash embedding。
 
 全量 `chatrobot/tests/test_memory.py` 在当前环境中会进入较慢的图流程/TTS 资源任务路径；首次不设置 `CHATROBOT_ENGINEERING_DB_PATH` 时还会命中只读 sqlite `engineering.db`。本次针对 ScopeMem 迁移和偏好查询的目标测试已单独通过。

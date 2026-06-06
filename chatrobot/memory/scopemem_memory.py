@@ -19,6 +19,7 @@ from typing import Any, Dict, Iterable, List, Optional
 
 from .embedding_service import EmbeddingService
 from .memory_extractor import MemoryExtractor, is_low_value_text, is_question_like_text, normalize_memory_text
+from .query_classifier import classify_memory_query, memory_matches_query_spec
 
 try:  # Exposed at module level so tests can monkeypatch the native API.
     import scopemem as _scopemem_package
@@ -73,7 +74,6 @@ _SCOPE_KIND_TO_MEMORY_TYPE = {
     "plan": "routine",
     "artifact": "other",
 }
-
 
 def _now_iso() -> str:
     return datetime.now(timezone.utc).isoformat()
@@ -506,9 +506,15 @@ class ScopeMemMemoryService:
         q = str(query or "").strip()
         if not q:
             return []
-        result = self._scope.search(q, user_id=uid, top_k=max(1, int(limit or 5)))
+        final_limit = max(1, int(limit or 5))
+        search_limit = max(final_limit, min(50, final_limit * 3), 12)
+        spec = classify_memory_query(q)
+        search_query = spec.expanded_query or q
+        result = self._scope.search(search_query, user_id=uid, top_k=search_limit)
         rows = result.get("results", []) if isinstance(result, dict) else []
-        return self._mark_conflicts([self._convert_record(row) for row in rows])
+        converted = [self._convert_record(row) for row in rows]
+        filtered = [row for row in converted if memory_matches_query_spec(spec, row)]
+        return self._mark_conflicts(filtered[:final_limit])
 
     def retrieve_memory(self, user_id: str, query: str, top_k: int = 5, limit: Optional[int] = None) -> List[Dict[str, Any]]:
         return self.search_memory(query, limit=max(1, int(limit or top_k or 5)), user_id=user_id)

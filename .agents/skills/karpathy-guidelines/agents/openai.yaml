@@ -1,0 +1,3 @@
+display_name: Karpathy Guidelines
+short_description: Always keep work simple, explicit, surgical, and verified.
+default_prompt: Use the Karpathy Guidelines skill before acting on this request. Keep assumptions visible, edits small, and verification concrete.

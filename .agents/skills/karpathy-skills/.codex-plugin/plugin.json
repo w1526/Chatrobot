@@ -1,0 +1,35 @@
+{
+  "name": "karpathy-skills",
+  "version": "1.0.0",
+  "description": "Mandatory coding discipline guidelines adapted from multica-ai/andrej-karpathy-skills.",
+  "author": {
+    "name": "multica-ai"
+  },
+  "homepage": "https://github.com/multica-ai/andrej-karpathy-skills",
+  "repository": "https://github.com/multica-ai/andrej-karpathy-skills",
+  "license": "MIT",
+  "keywords": [
+    "skills",
+    "coding",
+    "guidelines",
+    "karpathy",
+    "verification"
+  ],
+  "skills": "./skills/",
+  "interface": {
+    "displayName": "Karpathy Skills",
+    "shortDescription": "Always keep coding work simple, explicit, surgical, and verified.",
+    "longDescription": "Use Karpathy Skills to reduce common LLM coding mistakes by making assumptions explicit, keeping changes small, avoiding drive-by edits, and verifying outcomes.",
+    "developerName": "multica-ai",
+    "category": "Developer Tools",
+    "capabilities": [
+      "Read",
+      "Write"
+    ],
+    "defaultPrompt": [
+      "Use Karpathy Guidelines before acting on this request.",
+      "Apply Karpathy Guidelines to this coding task."
+    ],
+    "websiteURL": "https://github.com/multica-ai/andrej-karpathy-skills"
+  }
+}

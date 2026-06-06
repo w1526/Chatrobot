@@ -86,6 +86,9 @@ class FakeFlashHeadFinishResponse:
     status_code = 200
     headers = {"content-type": "application/json"}
 
+    def __init__(self, final_video_url=""):
+        self.final_video_url = final_video_url
+
     def json(self):
         return {
             "ok": True,
@@ -93,6 +96,8 @@ class FakeFlashHeadFinishResponse:
             "message": "finished",
             "mode": "soulx_flashhead_2d",
             "session_id": "u1_turn0001",
+            "merged": bool(self.final_video_url),
+            "final_video_url": self.final_video_url,
         }
 
 
@@ -519,6 +524,54 @@ class DigitalHumanIntegrationTest(unittest.TestCase):
         self.assertEqual(done.get("total_segments"), 2)
         self.assertEqual(done.get("success_segments"), 2)
         self.assertEqual(done.get("metrics", {}).get("pcm_micro_chunk_count"), 2)
+
+    def test_flashhead_segment_done_exposes_final_video_url(self):
+        old_enabled = main.DIGITAL_HUMAN_CLIENT_ENABLED
+        old_2d_enabled = main.DIGITAL_HUMAN_2D_ENABLED
+        old_segment_mode = main.DIGITAL_HUMAN_2D_SEGMENT_MODE
+        old_pcm = main.DIGITAL_HUMAN_FLASHHEAD_PCM_STREAM
+        old_first_ms = main.DIGITAL_HUMAN_FLASHHEAD_FIRST_CHUNK_MS
+        old_post = main.requests.post
+
+        def fake_post(url, json, timeout):
+            if url.endswith("/flashhead/session/start"):
+                return FakeFlashHeadStartResponse()
+            if url.endswith("/flashhead/session/push_audio_chunk"):
+                return FakeFlashHeadChunkResponse(segment_index=int(json.get("chunk_index") or 0), ok=True)
+            if url.endswith("/flashhead/session/finish"):
+                return FakeFlashHeadFinishResponse(final_video_url="/outputs/final.mp4")
+            self.fail(f"unexpected url: {url}")
+
+        try:
+            main.DIGITAL_HUMAN_CLIENT_ENABLED = True
+            main.DIGITAL_HUMAN_2D_ENABLED = True
+            main.DIGITAL_HUMAN_2D_SEGMENT_MODE = True
+            main.DIGITAL_HUMAN_FLASHHEAD_PCM_STREAM = True
+            main.DIGITAL_HUMAN_FLASHHEAD_FIRST_CHUNK_MS = 100
+            main.requests.post = fake_post
+            streamer = main.DigitalHumanSegmentEventStreamer("u1", 1, "neutral", "flashhead_2d")
+            evt, meta = self._pcm_event(0, 200 * 2)
+            streamer.enqueue_from_tts_event(evt, meta)
+            streamer.finish()
+            events = list(streamer.iter_until_done())
+        finally:
+            main.requests.post = old_post
+            main.DIGITAL_HUMAN_CLIENT_ENABLED = old_enabled
+            main.DIGITAL_HUMAN_2D_ENABLED = old_2d_enabled
+            main.DIGITAL_HUMAN_2D_SEGMENT_MODE = old_segment_mode
+            main.DIGITAL_HUMAN_FLASHHEAD_PCM_STREAM = old_pcm
+            main.DIGITAL_HUMAN_FLASHHEAD_FIRST_CHUNK_MS = old_first_ms
+
+        done = [evt for evt in events if evt.get("type") == "digital_human_segment_done"][-1]
+        self.assertEqual(done.get("final_video_url"), "/outputs/final.mp4")
+        self.assertTrue(done.get("merged"))
+        self.assertEqual(done.get("finish", {}).get("final_video_url"), "/outputs/final.mp4")
+
+    def test_flashhead_default_chunk_ms_keeps_short_first_and_longer_followups(self):
+        self.assertEqual(main.DIGITAL_HUMAN_FLASHHEAD_FIRST_CHUNK_MS, 1200)
+        self.assertGreaterEqual(main.DIGITAL_HUMAN_FLASHHEAD_CHUNK_MS, 3500)
+        self.assertLessEqual(main.DIGITAL_HUMAN_FLASHHEAD_CHUNK_MS, 4000)
+        self.assertEqual(main.DIGITAL_HUMAN_FLASHHEAD_MIN_FLUSH_MS, 700)
 
     def test_flashhead_pcm_stream_ignores_quick_ack(self):
         old_enabled = main.DIGITAL_HUMAN_CLIENT_ENABLED

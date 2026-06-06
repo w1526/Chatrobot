@@ -133,6 +133,20 @@ FRONTEND_PORT=8080
 
 容器内部服务名和端口通常不要改，例如 `LLM_SERVICE_URL=http://llm_service:8000`。
 
+## ScopeMem embedding 上线检查
+
+长期记忆默认使用 ScopeMem：
+
+```env
+MEMORY_BACKEND=scopemem
+SCOPEMEM_PROFILE=balanced
+EMBEDDING_PROVIDER=auto
+EMBEDDING_MODEL_PATH=/models/embedding/bge-small-zh-v1.5
+HOST_EMBEDDING_MODEL_DIR=./models/embedding
+```
+
+`EMBEDDING_PROVIDER=auto` 会优先加载本地 BGE；如果本地模型不可用且设置了 `DASHSCOPE_API_KEY`，会改用 DashScope embedding。两者都不可用时，ScopeMem 记忆服务会启动失败，不会降级到 hash embedding。
+
 ## 什么时候看 `.env.full.example`
 
 只有下面情况才建议看完整模板：

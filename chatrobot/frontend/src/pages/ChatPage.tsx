@@ -20,7 +20,8 @@ interface Props {
 }
 
 export function ChatPage({ videoRef, currentUser, onLogout }: Props) {
-  const robot = useChatRobot(videoRef, currentUser?.id);
+  const standbyVideoRef = useRef<HTMLVideoElement | null>(null);
+  const robot = useChatRobot(videoRef, currentUser?.id, standbyVideoRef);
   const [logOpen, setLogOpen] = useState(false);
   const voiceUploadRef = useRef<HTMLInputElement | null>(null);
   const avatarUploadRef = useRef<HTMLInputElement | null>(null);
@@ -75,7 +76,7 @@ export function ChatPage({ videoRef, currentUser, onLogout }: Props) {
 
       <section className="workspace-grid">
         <aside className="left-rail">
-          <AvatarPanel ref={videoRef} state={robot.avatarState} />
+          <AvatarPanel ref={videoRef} standbyVideoRef={standbyVideoRef} state={robot.avatarState} />
           <FaceControls onUpload={robot.uploadDigitalHumanFace} onReset={robot.resetDigitalHumanFace} />
           <VoiceCloneControls
             voiceStatus={robot.voiceStatus}
