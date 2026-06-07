@@ -134,6 +134,9 @@ export interface StreamEvent {
   mode?: string;
   stream_url?: string;
   stream_mode?: string;
+  offer_url?: string;
+  speak_url?: string;
+  webrtc?: Record<string, unknown>;
   task_id?: string;
   poll_url?: string;
   video_url?: string;
@@ -185,6 +188,7 @@ export interface DigitalHumanState {
   faceUrl: string;
   videoUrl: string;
   streamConnected: boolean;
+  webrtcConnected?: boolean;
   segmentMode: boolean;
   expectedIndex: number;
   playing: boolean;

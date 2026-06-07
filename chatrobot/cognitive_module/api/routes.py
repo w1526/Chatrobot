@@ -539,7 +539,7 @@ def health() -> dict:
     """聚合本服务与 LLM/ASR 探活、检索配置、时钟与日志路径，并刷新 status 文件。"""
     memory_health = chat_graph.memory_health()
     data = {
-        'chat_api': {'ok': True},
+        'chat_api': {'ok': True, 'voice_upload': voice_reference_audio_runtime_status()},
         'llm': check_service(LLM_URL, 'llm'),
         'asr': check_service(ASR_URL, 'asr'),
         'sensevoice_emotion': check_service(SENSEVOICE_EMOTION_URL, 'sensevoice_emotion'),

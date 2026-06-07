@@ -2,7 +2,7 @@ import { useCallback, useMemo, useRef, useState, type RefObject } from 'react';
 import type { AvatarSegment, DigitalHumanState, StreamEvent } from '../types';
 import { buildWsUrl } from '../config';
 import { digitalHumanEngineLabel, isFlashHeadMode, publicUrl } from '../services/format';
-import { pollVisionTask } from '../services/api';
+import { pollVisionTask, postAvatarOffer } from '../services/api';
 
 const AVATAR_STARTUP_BUFFER_MS = 450;
 const AVATAR_NEAR_END_SWITCH_SECONDS = 0.12;
@@ -22,6 +22,7 @@ const initialState: DigitalHumanState = {
   faceUrl: '',
   videoUrl: '',
   streamConnected: false,
+  webrtcConnected: false,
   segmentMode: false,
   expectedIndex: 0,
   playing: false,
@@ -50,8 +51,26 @@ function clearVideo(video: HTMLVideoElement | null): void {
   video.oncanplay = null;
   video.oncanplaythrough = null;
   video.onloadedmetadata = null;
+  video.srcObject = null;
   video.removeAttribute('src');
   video.load();
+}
+
+function waitForIceGatheringComplete(peer: RTCPeerConnection): Promise<void> {
+  if (peer.iceGatheringState === 'complete') return Promise.resolve();
+  return new Promise((resolve) => {
+    const timeout = window.setTimeout(() => {
+      peer.removeEventListener('icegatheringstatechange', onStateChange);
+      resolve();
+    }, 1500);
+    function onStateChange() {
+      if (peer.iceGatheringState !== 'complete') return;
+      window.clearTimeout(timeout);
+      peer.removeEventListener('icegatheringstatechange', onStateChange);
+      resolve();
+    }
+    peer.addEventListener('icegatheringstatechange', onStateChange);
+  });
 }
 
 function segmentDurationSeconds(segment: AvatarSegment | null, video: HTMLVideoElement): number {
@@ -73,6 +92,8 @@ export function useAvatarQueue(
   const awaitingPlaybackPermissionRef = useRef(false);
   const expectedRef = useRef(0);
   const socketRef = useRef<WebSocket | null>(null);
+  const peerRef = useRef<RTCPeerConnection | null>(null);
+  const remoteStreamRef = useRef<MediaStream | null>(null);
   const startupTimerRef = useRef<number | null>(null);
   const activeSlotRef = useRef<VideoSlot>('primary');
   const preloadedRef = useRef<PreloadedSegment | null>(null);
@@ -95,6 +116,24 @@ export function useAvatarQueue(
       startupTimerRef.current = null;
     }
   }, []);
+
+  const closeWebrtc = useCallback(() => {
+    if (peerRef.current) {
+      peerRef.current.ontrack = null;
+      peerRef.current.onconnectionstatechange = null;
+      peerRef.current.close();
+      peerRef.current = null;
+    }
+    if (remoteStreamRef.current) {
+      remoteStreamRef.current.getTracks().forEach((track) => track.stop());
+      remoteStreamRef.current = null;
+    }
+    if (videoRef.current?.srcObject) {
+      videoRef.current.pause();
+      videoRef.current.srcObject = null;
+    }
+    setState((prev) => ({ ...prev, webrtcConnected: false }));
+  }, [videoRef]);
 
   const flush = useCallback(() => {
     while (mapRef.current.has(expectedRef.current)) {
@@ -178,6 +217,7 @@ export function useAvatarQueue(
 
   const resetQueue = useCallback((keepVideo = false) => {
     clearStartupTimer();
+    closeWebrtc();
     queueRef.current = [];
     mapRef.current = new Map();
     playingRef.current = false;
@@ -205,6 +245,8 @@ export function useAvatarQueue(
       ...prev,
       videoUrl: keepVideo ? prev.videoUrl : '',
       finalVideoUrl: '',
+      streamConnected: false,
+      webrtcConnected: false,
       segmentMode: false,
       expectedIndex: 0,
       playing: false,
@@ -213,7 +255,7 @@ export function useAvatarQueue(
       preloadingSegment: undefined,
       activeVideoSlot: 'primary',
     }));
-  }, [clearStartupTimer, standbyVideoRef, videoRef]);
+  }, [clearStartupTimer, closeWebrtc, standbyVideoRef, videoRef]);
 
   const playNext = useCallback(async () => {
     if (!videoRef.current || playingRef.current || awaitingPlaybackPermissionRef.current) return;
@@ -359,7 +401,118 @@ export function useAvatarQueue(
     schedulePlayback();
   }, [flush, preloadSegment, schedulePlayback]);
 
+  const startWebrtc = useCallback(async (event: StreamEvent) => {
+    const webrtc = event.webrtc && typeof event.webrtc === 'object' ? event.webrtc as Record<string, unknown> : {};
+    const offerUrl = String(event.offer_url || webrtc.offer_url || '');
+    if (!offerUrl || !videoRef.current) {
+      setState((prev) => ({
+        ...prev,
+        streamConnected: false,
+        webrtcConnected: false,
+        status: '实时流不可用',
+        detail: 'LiveTalking WebRTC 缺少 offer_url 或视频容器，等待 fallback。',
+      }));
+      return;
+    }
+
+    closeWebrtc();
+    const video = videoRef.current;
+    configureVideo(video, true);
+    video.muted = false;
+    video.defaultMuted = false;
+
+    const peer = new RTCPeerConnection();
+    const remoteStream = new MediaStream();
+    peerRef.current = peer;
+    remoteStreamRef.current = remoteStream;
+    peer.addTransceiver('video', { direction: 'recvonly' });
+    peer.addTransceiver('audio', { direction: 'recvonly' });
+    peer.ontrack = (trackEvent) => {
+      const incoming = trackEvent.streams[0];
+      if (incoming) {
+        incoming.getTracks().forEach((track) => {
+          if (!remoteStream.getTracks().some((item) => item.id === track.id)) remoteStream.addTrack(track);
+        });
+      } else if (!remoteStream.getTracks().some((item) => item.id === trackEvent.track.id)) {
+        remoteStream.addTrack(trackEvent.track);
+      }
+      video.srcObject = remoteStream;
+      void video.play().catch(() => {
+        setState((prev) => ({
+          ...prev,
+          status: '等待播放',
+          detail: 'LiveTalking WebRTC 媒体流已连接，等待浏览器播放许可。',
+        }));
+      });
+      setState((prev) => ({
+        ...prev,
+        mode: String(event.mode || 'livetalking_musetalk'),
+        streamConnected: true,
+        webrtcConnected: true,
+        videoUrl: '',
+        segmentMode: false,
+        status: '实时播放中',
+        detail: 'LiveTalking WebRTC 远端媒体流已接入。',
+      }));
+    };
+    peer.onconnectionstatechange = () => {
+      if (peer.connectionState === 'failed' || peer.connectionState === 'closed' || peer.connectionState === 'disconnected') {
+        setState((prev) => ({
+          ...prev,
+          streamConnected: false,
+          webrtcConnected: false,
+          status: '实时流断开',
+          detail: `LiveTalking WebRTC 连接状态：${peer.connectionState}`,
+        }));
+      }
+    };
+
+    setState((prev) => ({
+      ...prev,
+      mode: String(event.mode || 'livetalking_musetalk'),
+      streamConnected: true,
+      webrtcConnected: false,
+      segmentMode: false,
+      status: '实时流连接中',
+      detail: '正在和 LiveTalking 建立 WebRTC 连接。',
+    }));
+
+    try {
+      const offer = await peer.createOffer();
+      await peer.setLocalDescription(offer);
+      await waitForIceGatheringComplete(peer);
+      const local = peer.localDescription || offer;
+      const answerPayload = await postAvatarOffer(offerUrl, {
+        type: local.type,
+        sdp: local.sdp,
+        session_id: event.session_id || webrtc.session_id || '',
+        task_id: event.task_id || '',
+      });
+      const answer = answerPayload.answer && typeof answerPayload.answer === 'object'
+        ? answerPayload.answer as Record<string, unknown>
+        : answerPayload;
+      const sdp = String(answer.sdp || '');
+      const type = String(answer.type || 'answer') as RTCSdpType;
+      if (!sdp) throw new Error(String(answerPayload.message || 'missing_webrtc_answer_sdp'));
+      await peer.setRemoteDescription({ type, sdp });
+    } catch (error) {
+      closeWebrtc();
+      const message = error instanceof Error ? error.message : String(error || 'webrtc_failed');
+      setState((prev) => ({
+        ...prev,
+        streamConnected: false,
+        webrtcConnected: false,
+        status: '实时流失败',
+        detail: `LiveTalking WebRTC 建立失败：${message}`,
+      }));
+    }
+  }, [closeWebrtc, videoRef]);
+
   const startStream = useCallback((event: StreamEvent) => {
+    if (String(event.stream_mode || '').toLowerCase() === 'webrtc' || event.offer_url || event.webrtc?.offer_url) {
+      void startWebrtc(event);
+      return;
+    }
     const streamUrl = publicUrl(event.stream_url);
     if (!streamUrl) return;
     if (socketRef.current) socketRef.current.close();
@@ -386,7 +539,7 @@ export function useAvatarQueue(
       }
     };
     socket.onclose = () => setState((prev) => ({ ...prev, streamConnected: false }));
-  }, [enqueueSegment]);
+  }, [enqueueSegment, startWebrtc]);
 
   const handleDigitalHumanEvent = useCallback((event: StreamEvent) => {
     if (event.type === 'digital_human_start') {

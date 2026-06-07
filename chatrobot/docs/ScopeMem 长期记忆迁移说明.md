@@ -58,9 +58,15 @@ ${HOST_SCOPEMEM_DIR:-../memory/ScopeMem}:/opt/scopemem:ro
 
 可选 profile：
 
-- `balanced`：默认，开启 episodic chunks、主要 reflection、local contracts、query variants、hybrid rerank。
+- `full`：默认，开启完整 reflection、search-ready reflection、answer contract、contradiction guard、local contracts、query variants、hybrid rerank。
+- `balanced`：较轻量，开启 episodic chunks、主要 reflection、local contracts、query variants、hybrid rerank，但不启用 search-ready reflection / answer contract / contradiction guard。
 - `longmemeval_s`：更轻量。
-- `full`：开启更完整的 search-ready reflection / answer contract / contradiction guard。
+
+当前生产接入的 memory bank 是 ScopeMem 原生 `JSONL + local Qdrant`：
+
+- JSONL 保存统一 memory records。
+- local Qdrant 保存向量索引和 payload。
+- `/api/memory/health.redis` 字段保留给旧前端兼容展示，不代表 ScopeMem 继续使用 Redis 作为 memory bank。
 
 ## 迁移
 
@@ -128,6 +134,10 @@ python3 tools/migrate_mem0_to_scopemem.py --user-id <user_id> --limit 1000
 - `scopemem.config`
 - `scopemem.llm_call_counts`
 - `scopemem.llm_token_counts`
+- `scopemem.llm_adapter`
+- `scopemem.llm_adapter.provider`
+- `scopemem.llm_adapter.model`
+- `scopemem.llm_adapter.api_key_configured`
 
 用于确认当前运行时是否真正落在 ScopeMem，而不是只改了前端显示。
 

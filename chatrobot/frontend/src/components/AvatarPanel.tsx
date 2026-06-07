@@ -9,7 +9,8 @@ interface Props {
 }
 
 export const AvatarPanel = forwardRef<HTMLVideoElement, Props>(function AvatarPanel({ state, standbyVideoRef }, ref) {
-  const showDefaultFace = !state.faceUrl && !state.videoUrl;
+  const hasLiveVideo = !!state.videoUrl || !!state.webrtcConnected;
+  const showDefaultFace = !state.faceUrl && !hasLiveVideo;
   const facePreviewUrl = publicUrl(state.faceUrl);
   const activeSlot = state.activeVideoSlot || 'primary';
 
@@ -22,7 +23,7 @@ export const AvatarPanel = forwardRef<HTMLVideoElement, Props>(function AvatarPa
         </div>
         <span className="engine-pill">{modeLabel(state.mode || 'flashhead_2d')}</span>
       </div>
-      <div className={`avatar-stage ${state.videoUrl ? 'has-video' : ''}`}>
+      <div className={`avatar-stage ${hasLiveVideo ? 'has-video' : ''}`}>
         {facePreviewUrl && !state.videoUrl ? <img className="face-preview" src={facePreviewUrl} alt="数字人参考头像" /> : null}
         {showDefaultFace ? (
           <div className="synthetic-face" aria-hidden="true">
@@ -51,7 +52,7 @@ export const AvatarPanel = forwardRef<HTMLVideoElement, Props>(function AvatarPa
         />
       </div>
       <div className="avatar-metrics">
-        <div><Activity size={15} /> {state.status}</div>
+        <div><Activity size={15} /> {state.webrtcConnected ? 'WebRTC 实时' : state.status}</div>
         <div><Film size={15} /> 队列 {state.queueSize}</div>
         <div><ImageIcon size={15} /> {state.currentSegment != null ? `第 ${state.currentSegment + 1} 段` : '待命'}</div>
       </div>

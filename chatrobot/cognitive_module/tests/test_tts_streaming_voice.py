@@ -11,6 +11,9 @@ from pathlib import Path
 from unittest.mock import patch
 
 from cognitive_module.streaming_text_queue import TextSegmentQueue, iter_segments
+
+os.environ.setdefault("SCOPEMEM_PROFILE", "balanced")
+
 import cognitive_module.main as main
 
 
@@ -102,6 +105,39 @@ class TextSegmentQueueTest(unittest.TestCase):
         self.assertTrue(all(segment for segment in segments))
 
 
+class QuickAckDefaultTest(unittest.TestCase):
+    def test_quick_ack_is_disabled_by_default(self):
+        self.assertFalse(main.ENABLE_TTS_QUICK_ACK)
+
+    def test_default_quick_ack_does_not_queue_fixed_reply(self):
+        old_tts = main._post_tts_segment_pcm
+        calls = []
+
+        def fake_tts(text, emotion, voice_profile, persona_voice=None, cache_enabled=True):
+            calls.append(text)
+            return {
+                "ok": True,
+                "sample_rate": 24000,
+                "channels": 1,
+                "format": "pcm_s16le",
+                "pcm_b64": base64.b64encode(b"\x00\x00" * 64).decode("ascii"),
+                "audio_url": "/audio/quick-ack.wav",
+            }
+
+        try:
+            main._post_tts_segment_pcm = fake_tts
+            streamer = main.TTSAudioEventStreamer("unit-session", "neutral", None)
+            streamer.push_quick_ack("我在听。")
+            streamer.finish_text()
+            events = list(streamer.iter_until_done())
+            self.assertEqual(calls, [])
+            self.assertEqual(streamer.segments, [])
+            self.assertNotIn("tts_segment_queued", [event["type"] for event in events])
+            self.assertEqual(streamer.snapshot_metrics()["quick_ack_text"], "")
+        finally:
+            main._post_tts_segment_pcm = old_tts
+
+
 class VoiceProfileTest(unittest.TestCase):
     def test_reference_audio_validation_and_session_status(self):
         with tempfile.TemporaryDirectory() as tmp:
@@ -173,6 +209,51 @@ class VoiceProfileTest(unittest.TestCase):
                 main.VOICE_PROFILES_PATH = old_path
                 main.VOICE_PROFILES = old_profiles
                 main.SESSION_VOICE_IDS = old_sessions
+
+    def test_reference_audio_transcode_uses_explicit_ffmpeg_path(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            ffmpeg_path = Path(tmp) / "bin" / "ffmpeg"
+            ffmpeg_path.parent.mkdir(parents=True)
+            ffmpeg_path.write_text("#!/bin/sh\n", encoding="utf-8")
+            source = Path(tmp) / "input.webm"
+            output = Path(tmp) / "output.wav"
+            source.write_bytes(b"fake-webm-bytes")
+
+            def fake_run(args, capture_output=True, timeout=30):
+                self.assertEqual(args[0], str(ffmpeg_path))
+                Path(args[-1]).write_bytes(tiny_wav_bytes())
+                return SimpleNamespace(returncode=0, stdout=b"", stderr=b"")
+
+            with patch.dict(os.environ, {"FFMPEG_PATH": str(ffmpeg_path)}, clear=False):
+                with patch.object(main._profile_store.shutil, "which", lambda name: None):
+                    with patch.object(main._profile_store.subprocess, "run", fake_run):
+                        main._profile_store._transcode_reference_audio(source, output)
+
+            self.assertTrue(output.exists())
+
+    def test_health_reports_voice_upload_transcode_dependencies(self):
+        import cognitive_module.api.routes as routes
+
+        fake_graph = SimpleNamespace(
+            memory_health=lambda: {"ok": True},
+            weather_cache_status=lambda: {"enabled": False},
+        )
+        with patch.object(routes, "chat_graph", fake_graph):
+            with patch.object(routes, "check_service", lambda url, name: {"name": name, "ok": True}):
+                with patch.object(routes, "write_status", lambda payload: None):
+                    with patch.object(main._profile_store.shutil, "which", lambda name: f"/usr/bin/{name}"):
+                        data = main.health()
+
+        deps = data["chat_api"]["voice_upload"]["dependencies"]
+        self.assertTrue(deps["ffmpeg"]["ok"])
+        self.assertEqual(deps["ffmpeg"]["path"], "/usr/bin/ffmpeg")
+        self.assertTrue(deps["ffprobe"]["ok"])
+        self.assertEqual(deps["ffprobe"]["path"], "/usr/bin/ffprobe")
+
+    def test_cognitive_dockerfile_installs_ffmpeg_for_voice_upload_transcoding(self):
+        dockerfile = Path(__file__).resolve().parents[1] / "Dockerfile"
+        content = dockerfile.read_text(encoding="utf-8")
+        self.assertIn("ffmpeg", content)
 
     def test_voice_http_upload_status_reset(self):
         class FakeUploadFile:
@@ -312,6 +393,7 @@ class TTSAudioEventStreamerTest(unittest.TestCase):
     def test_quick_ack_bypasses_realtime_tts_by_default(self):
         old_stream = main._iter_tts_segment_stream_events
         old_tts = main._post_tts_segment_pcm
+        old_enabled = main.ENABLE_TTS_QUICK_ACK
         old_realtime = main.TTS_REALTIME_STREAM_ENABLED
         old_quick_realtime = getattr(main, "TTS_QUICK_ACK_REALTIME_ENABLED", False)
         pcm = b"\x04\x00" * 256
@@ -336,6 +418,7 @@ class TTSAudioEventStreamerTest(unittest.TestCase):
         try:
             main._iter_tts_segment_stream_events = fake_stream
             main._post_tts_segment_pcm = fake_tts
+            main.ENABLE_TTS_QUICK_ACK = True
             main.TTS_REALTIME_STREAM_ENABLED = True
             main.TTS_QUICK_ACK_REALTIME_ENABLED = False
             streamer = main.TTSAudioEventStreamer("unit-session", "neutral", None)
@@ -349,6 +432,7 @@ class TTSAudioEventStreamerTest(unittest.TestCase):
         finally:
             main._iter_tts_segment_stream_events = old_stream
             main._post_tts_segment_pcm = old_tts
+            main.ENABLE_TTS_QUICK_ACK = old_enabled
             main.TTS_REALTIME_STREAM_ENABLED = old_realtime
             main.TTS_QUICK_ACK_REALTIME_ENABLED = old_quick_realtime
 

@@ -65,10 +65,22 @@
       "uploaded_at": "2026-06-01T17:45:58.771766+08:00",
       "enabled": true,
       "image_url": "/api/digital-human/face/file/user_d1ae86ed96434a5bbe4051ebefb1a6df_1780307158_4a67707c4d"
+    },
+    "user_d19db04e614d42a0a6e616cb6b18eac2_1780841617_74706f40c8": {
+      "face_id": "user_d19db04e614d42a0a6e616cb6b18eac2_1780841617_74706f40c8",
+      "session_id": "user_d19db04e614d42a0a6e616cb6b18eac2",
+      "reference_image_path": "/app/digital_human_faces/user_d19db04e614d42a0a6e616cb6b18eac2_1780841617_74706f40c8.png",
+      "filename": "Snipaste_2025-04-02_13-19-31.png",
+      "content_type": "image/png",
+      "size_bytes": 731313,
+      "uploaded_at": "2026-06-07T22:13:37.064200+08:00",
+      "enabled": true,
+      "image_url": "/api/digital-human/face/file/user_d19db04e614d42a0a6e616cb6b18eac2_1780841617_74706f40c8"
     }
   },
   "sessions": {
     "wangca": "wangca_1778909591_b1a830e273",
-    "user_d1ae86ed96434a5bbe4051ebefb1a6df": "user_d1ae86ed96434a5bbe4051ebefb1a6df_1780307158_4a67707c4d"
+    "user_d1ae86ed96434a5bbe4051ebefb1a6df": "user_d1ae86ed96434a5bbe4051ebefb1a6df_1780307158_4a67707c4d",
+    "user_d19db04e614d42a0a6e616cb6b18eac2": "user_d19db04e614d42a0a6e616cb6b18eac2_1780841617_74706f40c8"
   }
 }

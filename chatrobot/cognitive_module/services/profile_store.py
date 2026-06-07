@@ -10,6 +10,7 @@ import logging
 import os
 import shutil
 import subprocess
+import sys
 import threading
 import time
 import wave
@@ -87,6 +88,39 @@ def _persist_voice_profiles() -> None:
         logger.warning('voice profile metadata persist failed: %s', exc)
 
 
+def _resolve_executable(binary_name: str, env_var: str) -> Optional[str]:
+    explicit = os.getenv(env_var, '').strip()
+    if explicit:
+        candidate = Path(explicit).expanduser()
+        if candidate.is_file():
+            return str(candidate)
+    try:
+        py_bin = Path(sys.executable).resolve().parent
+        sibling = py_bin / binary_name
+        if sibling.is_file():
+            return str(sibling)
+    except Exception:
+        pass
+    return shutil.which(binary_name)
+
+
+def _ffmpeg_ffprobe_paths() -> tuple[Optional[str], Optional[str]]:
+    return _resolve_executable('ffmpeg', 'FFMPEG_PATH'), _resolve_executable('ffprobe', 'FFPROBE_PATH')
+
+
+def voice_reference_audio_runtime_status() -> Dict[str, Any]:
+    ffmpeg, ffprobe = _ffmpeg_ffprobe_paths()
+    return {
+        'enabled': VOICE_CLONE_ENABLED,
+        'supported_exts': sorted(VOICE_CLONE_EXTS),
+        'transcode_exts': sorted(VOICE_CLONE_TRANSCODE_EXTS),
+        'dependencies': {
+            'ffmpeg': {'ok': bool(ffmpeg), 'path': ffmpeg or ''},
+            'ffprobe': {'ok': bool(ffprobe), 'path': ffprobe or ''},
+        },
+    }
+
+
 def _ffprobe_duration_sec(path: Path) -> Optional[float]:
     try:
         with wave.open(str(path), 'rb') as wav:
@@ -96,7 +130,7 @@ def _ffprobe_duration_sec(path: Path) -> Optional[float]:
                 return round(frames / float(rate), 3)
     except Exception:
         pass
-    ffprobe = shutil.which('ffprobe')
+    _, ffprobe = _ffmpeg_ffprobe_paths()
     if not ffprobe:
         return None
     try:
@@ -127,7 +161,7 @@ def validate_reference_audio(filename: str, size_bytes: int, duration_sec: Optio
 
 
 def _transcode_reference_audio(source_path: Path, output_path: Path) -> None:
-    ffmpeg = shutil.which('ffmpeg')
+    ffmpeg, _ = _ffmpeg_ffprobe_paths()
     if not ffmpeg:
         raise RuntimeError('reference_audio_transcode_unavailable: ffmpeg not found')
     output_path.parent.mkdir(parents=True, exist_ok=True)

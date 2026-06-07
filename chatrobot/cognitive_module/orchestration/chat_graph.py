@@ -199,6 +199,11 @@ class ChatGraph:
                 MEM0_WRITE_ASYNC,
             )
         except Exception as e:
+            memory_backend = os.getenv('MEMORY_BACKEND', 'scopemem').strip().lower()
+            scopemem_profile = os.getenv('SCOPEMEM_PROFILE', 'full').strip().replace('-', '_').lower()
+            if memory_backend == 'scopemem' and scopemem_profile == 'full':
+                logger.exception('ScopeMem full profile init failed; refusing fallback: %s', e)
+                raise
             logger.exception('local Mem0 init failed; falling back to in-process memory: %s', e)
             self._mem0 = FallbackMemoryService()
             self._memory_backend_mode = 'fallback_in_memory'
@@ -622,6 +627,30 @@ class ChatGraph:
             'deleted_items': [],
             'errors': [],
         }
+
+    @staticmethod
+    def _scope_memory_answer_draft(state: ChatState) -> str:
+        if state.get('intent') != 'memory_query':
+            return ''
+        conflicts = state.get('memory_conflicts') or ((state.get('memory_retrieved') or {}).get('conflicts') if isinstance(state.get('memory_retrieved'), dict) else [])
+        if conflicts:
+            texts = []
+            for item in conflicts:
+                if isinstance(item, dict):
+                    text = str(item.get('memory_text') or item.get('content') or item.get('text') or '').strip()
+                    if text and text not in texts:
+                        texts.append(text)
+            detail = '；'.join(texts[:3])
+            if detail:
+                return f'我查到的记忆存在冲突，需要您帮我确认一下：{detail}。您现在更准确的是哪一个？'
+            return '我查到的记忆存在冲突，需要您帮我确认一下，免得我记错。'
+        scope_answer = state.get('scope_memory_answer') if isinstance(state.get('scope_memory_answer'), dict) else {}
+        if not scope_answer or scope_answer.get('ok') is False:
+            return ''
+        response = str(scope_answer.get('response') or '').strip()
+        if not response or response.upper() == 'N/A':
+            return ''
+        return response
 
     def _cleanup_memory_maybe_async(self, session_id: str) -> Dict[str, Any]:
         """Start memory cleanup in the background so TTS first audio is not delayed."""
@@ -1655,14 +1684,25 @@ class ChatGraph:
         if short_term:
             summary_bits.append(f"最近对话共有{len(short_term)}条短期记忆。")
         summary = '；'.join(summary_bits) if summary_bits else '暂无长期记忆命中。'
+        scope_memory_answer = {}
+        if state.get('intent') == 'memory_query' and hasattr(self._mem0, 'answer_memory_query'):
+            answer_question = str(classifier_text or raw_query or query or '').strip()
+            try:
+                scope_memory_answer = dict(self._mem0.answer_memory_query(session_id, answer_question))
+            except Exception as exc:
+                logger.exception('scope memory answer failed session=%s query=%s err=%s', session_id, answer_question, exc)
+                scope_memory_answer = {'ok': False, 'response': 'N/A', 'error': str(exc), 'retrieval_debug': {}}
+                state.setdefault('errors', []).append({'step': 'scope_memory_answer', 'error': str(exc)})
         memory_retrieved = {
             'long_term': long_term,
             'short_term': short_term,
             'memory_context': memory_context,
             'conflicts': conflicts,
             'summary': summary,
+            'scope_memory_answer': scope_memory_answer,
         }
         state['memory_retrieved'] = memory_retrieved
+        state['scope_memory_answer'] = scope_memory_answer
         state['memory_context'] = memory_context
         state['memory_conflicts'] = conflicts
         state['memory'] = self._flatten_memory_text(memory_retrieved)
@@ -2054,6 +2094,8 @@ class ChatGraph:
                 answer = str(tool_results.get('answer') or ((tool_results.get('data') or {}) if isinstance(tool_results.get('data'), dict) else {}).get('answer') or '').strip()
                 if answer:
                     state['response_draft'] = answer
+            elif self._scope_memory_answer_draft(state):
+                state['response_draft'] = self._scope_memory_answer_draft(state)
             elif state.get('memory_results') and (state.get('memory_results') or {}).get('ok') is False:
                 state['response_draft'] = '我这边暂时没法读取之前的记忆，所以不能乱猜你以前说过什么。你可以再告诉我一次，我会继续陪你聊。'
             elif state.get('memory_results') and not (state.get('memory_results') or {}).get('items') and (
@@ -2640,6 +2682,7 @@ class ChatGraph:
             'notification_result': {},
             'high_risk_notification': {},
             'memory_retrieved': {},
+            'scope_memory_answer': {},
             'memory_results': {},
             'need_memory': False,
             'memory_query': '',
@@ -2782,6 +2825,7 @@ class ChatGraph:
             'mcp_tool_name': state.get('mcp_tool_name', ''),
             'search_preview_text': str(((state.get('decision_result') or {}).get('search_preview_text') or '')),
             'memory_retrieved': state.get('memory_retrieved', {}),
+            'scope_memory_answer': state.get('scope_memory_answer', {}),
             'memory_used': bool(int(state.get('memory_rounds') or 0) > 0 and not bool((state.get('memory_retrieved') or {}).get('skipped'))),
             'memory_rounds': int(state.get('memory_rounds') or 0),
             'memory_query': state.get('memory_query', ''),
@@ -2998,6 +3042,8 @@ class ChatGraph:
             answer = str(tool_results.get('answer') or ((tool_results.get('data') or {}) if isinstance(tool_results.get('data'), dict) else {}).get('answer') or '').strip()
             if answer:
                 state['response_draft'] = answer
+        elif self._scope_memory_answer_draft(state):
+            state['response_draft'] = self._scope_memory_answer_draft(state)
         elif state.get('memory_results') and (state.get('memory_results') or {}).get('ok') is False:
             state['response_draft'] = '我这边暂时没法读取之前的记忆，所以不能乱猜你以前说过什么。你可以再告诉我一次，我会继续陪你聊。'
         elif state.get('memory_results') and not (state.get('memory_results') or {}).get('items') and (
@@ -3730,6 +3776,7 @@ class ChatGraph:
             'tool_needed': result.get('tool_needed', 'none'),
             'external_search_failed': result.get('external_search_failed', False),
             'memory_retrieved': result.get('memory_retrieved', {}),
+            'scope_memory_answer': result.get('scope_memory_answer', {}),
             'memory_used': bool(int(result.get('memory_rounds') or 0) > 0 and not bool((result.get('memory_retrieved') or {}).get('skipped'))),
             'memory_rounds': int(result.get('memory_rounds') or 0),
             'memory_query': result.get('memory_query', ''),

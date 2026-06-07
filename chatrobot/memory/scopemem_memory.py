@@ -13,9 +13,12 @@ import json
 import os
 import re
 import threading
+import time
 from datetime import datetime, timezone
 from pathlib import Path
 from typing import Any, Dict, Iterable, List, Optional
+
+import requests
 
 from .embedding_service import EmbeddingService
 from .memory_extractor import MemoryExtractor, is_low_value_text, is_question_like_text, normalize_memory_text
@@ -24,11 +27,20 @@ from .query_classifier import classify_memory_query, memory_matches_query_spec
 try:  # Exposed at module level so tests can monkeypatch the native API.
     import scopemem as _scopemem_package
     from scopemem import ScopeMemConfig, ScopeMemory
+    from scopemem.memory.prompts import ANSWER_PROMPT, REFLECTION_PROMPT, REVIEW_PROMPT, SESSION_EXTRACT_PROMPT
+    from scopemem.memory.text import normalize_text as _scope_normalize_text
+    from scopemem.memory.text import safe_json_loads as _scope_safe_json_loads
     _SCOPEMEM_IMPORT_ERROR = ""
 except Exception as exc:  # pragma: no cover - exercised only if the native package is missing.
     _scopemem_package = None  # type: ignore
     ScopeMemConfig = None  # type: ignore
     ScopeMemory = None  # type: ignore
+    ANSWER_PROMPT = ""  # type: ignore
+    REFLECTION_PROMPT = ""  # type: ignore
+    REVIEW_PROMPT = ""  # type: ignore
+    SESSION_EXTRACT_PROMPT = ""  # type: ignore
+    _scope_normalize_text = lambda value: str(value or "").strip()  # type: ignore
+    _scope_safe_json_loads = lambda value: {}  # type: ignore
     _SCOPEMEM_IMPORT_ERROR = str(exc)
 
 
@@ -106,7 +118,34 @@ def _preference_polarity(content: str) -> str:
 
 
 def _scope_profile() -> str:
-    return os.getenv("SCOPEMEM_PROFILE", "balanced").strip().replace("-", "_").lower() or "balanced"
+    return os.getenv("SCOPEMEM_PROFILE", "full").strip().replace("-", "_").lower() or "full"
+
+
+def _scope_llm_model() -> str:
+    return (
+        os.getenv("SCOPEMEM_DASHSCOPE_MODEL")
+        or os.getenv("SCOPEMEM_MODEL")
+        or os.getenv("INTENT_LLM_MODEL")
+        or "qwen-turbo"
+    ).strip()
+
+
+def _scope_llm_timeout() -> float:
+    try:
+        return max(3.0, float(os.getenv("SCOPEMEM_LLM_TIMEOUT", os.getenv("SCOPEMEM_TIMEOUT", "60"))))
+    except ValueError:
+        return 60.0
+
+
+def _scope_llm_max_retries() -> int:
+    try:
+        return max(1, min(5, int(os.getenv("SCOPEMEM_LLM_MAX_RETRIES", "2"))))
+    except ValueError:
+        return 2
+
+
+def _scope_llm_base_url() -> str:
+    return os.getenv("DASHSCOPE_BASE_URL", "https://dashscope.aliyuncs.com/compatible-mode/v1").strip().rstrip("/")
 
 
 def _scope_run_dir() -> Path:
@@ -135,73 +174,133 @@ class _ScopeMemEmbedderAdapter:
 
 
 class ChatRobotScopeMemLLM:
-    """Local construction/reflection adapter for ScopeMem.
+    """DashScope-backed construction/reflection/answer adapter for ScopeMem."""
 
-    ScopeMem's native default LLM client targets Ollama/OpenAI. ChatRobot already
-    has a memory extractor and its own LLM service, so this adapter keeps memory
-    construction available even when external construction calls fail.
-    """
-
-    def __init__(self, extractor: MemoryExtractor):
+    def __init__(self, extractor: MemoryExtractor, *, require_remote: bool = True):
         self.extractor = extractor
+        self.api_key = os.getenv("DASHSCOPE_API_KEY", "").strip()
+        if require_remote and not self.api_key:
+            raise RuntimeError("DASHSCOPE_API_KEY is required for full ScopeMem construction/reflection/answer")
+        self.base_url = _scope_llm_base_url()
+        self.model = _scope_llm_model()
+        self.timeout = _scope_llm_timeout()
+        self.max_retries = _scope_llm_max_retries()
         self.call_counts: Dict[str, int] = {}
         self.token_counts: Dict[str, Dict[str, int]] = {}
+        self.last_error = ""
 
     def _count(self, stage: str) -> None:
         self.call_counts[stage] = self.call_counts.get(stage, 0) + 1
 
+    def _add_usage(self, stage: str, usage: Dict[str, Any]) -> None:
+        counts = self.token_counts.setdefault(stage, {"prompt_tokens": 0, "completion_tokens": 0, "total_tokens": 0})
+        for key in counts:
+            counts[key] += int(usage.get(key, 0) or 0)
+
+    def _chat_json(self, stage: str, messages: List[Dict[str, str]], *, timeout: Optional[float] = None) -> Dict[str, Any]:
+        if not self.api_key:
+            raise RuntimeError("DASHSCOPE_API_KEY is required for ScopeMem LLM calls")
+        payload: Dict[str, Any] = {
+            "model": self.model,
+            "messages": messages,
+            "temperature": 0,
+            "response_format": {"type": "json_object"},
+        }
+        headers = {"Authorization": f"Bearer {self.api_key}", "Content-Type": "application/json"}
+        last_error = ""
+        for attempt in range(self.max_retries):
+            try:
+                response = requests.post(
+                    f"{self.base_url}/chat/completions",
+                    headers=headers,
+                    json=payload,
+                    timeout=timeout or self.timeout,
+                )
+                response.raise_for_status()
+                data = response.json()
+                choices = data.get("choices") or []
+                content = ""
+                if choices:
+                    content = str(((choices[0] or {}).get("message") or {}).get("content") or "").strip()
+                parsed = _scope_safe_json_loads(content)
+                if not isinstance(parsed, dict):
+                    raise RuntimeError(f"DashScope ScopeMem {stage} returned non-object JSON")
+                self._count(stage)
+                self._add_usage(stage, dict(data.get("usage") or {}))
+                self.last_error = ""
+                return parsed
+            except Exception as exc:
+                last_error = str(exc)
+                self.last_error = last_error
+                if attempt + 1 < self.max_retries:
+                    time.sleep(0.2 * (attempt + 1))
+        raise RuntimeError(f"DashScope ScopeMem {stage} failed: {last_error}")
+
     def extract_session_memories(self, *, speaker_a, speaker_b, timestamp, session_key, chats):
-        self._count("joint_session_extract")
-        memories: List[Dict[str, Any]] = []
+        lines = []
         for chat in chats or []:
-            role = str(chat.get("role") or "").strip().lower()
-            speaker = str(chat.get("speaker") or speaker_a or "User").strip() or "User"
-            if role == "assistant" or speaker == speaker_b:
-                continue
-            text = str(chat.get("text") or chat.get("content") or "").strip()
+            speaker = _scope_normalize_text(chat.get("speaker"))
+            text = _scope_normalize_text(chat.get("text") or chat.get("content"))
+            dia_id = _scope_normalize_text(chat.get("dia_id"))
             if not text:
                 continue
-            dia_id = str(chat.get("dia_id") or chat.get("id") or "").strip()
-            evidence_line = f"{speaker} said: {text}"
-            for item in self.extractor.extract(text, ""):
-                content = str(item.get("content") or "").strip()
-                memory_type = str(item.get("memory_type") or "other")
-                metadata = dict(item.get("metadata") or {})
-                memories.append(
-                    {
-                        "speaker": speaker,
-                        "text": content,
-                        "kind": _MEMORY_TYPE_TO_SCOPE_KIND.get(memory_type, "episode"),
-                        "topic": memory_type,
-                        "time_anchor": timestamp,
-                        "dia_ids": [dia_id] if dia_id else [],
-                        "confidence": float(metadata.get("confidence") or 0.85),
-                        "evidence_turns": [evidence_line],
-                        "evidence_line": evidence_line,
-                        "dimension": "preference" if memory_type == "preference" else memory_type,
-                        "intent_tags": [memory_type],
-                    }
-                )
-        return memories
+            lines.append({"speaker": speaker, "text": text, "dia_id": dia_id})
+        payload = {
+            "speaker_a": speaker_a,
+            "speaker_b": speaker_b,
+            "timestamp": timestamp,
+            "session_key": session_key,
+            "conversation_lines": lines,
+        }
+        response = self._chat_json(
+            "joint_session_extract",
+            [
+                {"role": "system", "content": SESSION_EXTRACT_PROMPT},
+                {"role": "user", "content": json.dumps(payload, ensure_ascii=False)},
+            ],
+        )
+        memories = response.get("memories", [])
+        return memories if isinstance(memories, list) else []
 
     def reflect(self, *, stage, speaker_a, speaker_b, source_memories):
-        self._count(str(stage or "reflection"))
-        # Deterministic safe default: keep reflection optional. ScopeMem still
-        # builds episodic chunks and local contracts around extracted memories.
-        return []
+        if not source_memories:
+            return []
+        stage_name = str(stage or "reflection")
+        payload = {
+            "stage": stage_name,
+            "speaker_a": speaker_a,
+            "speaker_b": speaker_b,
+            "source_memories": source_memories,
+        }
+        response = self._chat_json(
+            stage_name,
+            [
+                {"role": "system", "content": REFLECTION_PROMPT},
+                {"role": "user", "content": json.dumps(payload, ensure_ascii=False)},
+            ],
+        )
+        memories = response.get("memories", [])
+        return memories if isinstance(memories, list) else []
 
     def answer(self, *, question, speaker_1_memories, speaker_2_memories, context=None):
-        self._count("answer")
-        memories = list(speaker_1_memories or []) + list(speaker_2_memories or [])
-        for memory in memories:
-            text = _strip_scope_speaker_prefix(str(memory.get("memory") or memory.get("content") or ""))
-            if text:
-                return text
-        return "N/A"
+        prompt = ANSWER_PROMPT.replace("{{ speaker_1 }}", "Speaker 1")
+        prompt = prompt.replace("{{ speaker_2 }}", "Speaker 2")
+        prompt = prompt.replace("{{ speaker_1_memories }}", json.dumps(speaker_1_memories, ensure_ascii=False, indent=2))
+        prompt = prompt.replace("{{ speaker_2_memories }}", json.dumps(speaker_2_memories, ensure_ascii=False, indent=2))
+        prompt = prompt.replace("{{ question }}", str(question or ""))
+        response = self._chat_json("answer", [{"role": "system", "content": prompt}])
+        answer = _scope_normalize_text(response.get("answer"))
+        return answer or "N/A"
 
     def review(self, *, question, draft_answer, speaker_1_memories, speaker_2_memories):
-        self._count("review")
-        return draft_answer, "local_review_passthrough"
+        memories = list(speaker_1_memories or []) + list(speaker_2_memories or [])
+        prompt = REVIEW_PROMPT.replace("{{ question }}", str(question or ""))
+        prompt = prompt.replace("{{ draft_answer }}", str(draft_answer or ""))
+        prompt = prompt.replace("{{ memories }}", json.dumps(memories, ensure_ascii=False, indent=2))
+        response = self._chat_json("review", [{"role": "system", "content": prompt}])
+        answer = _scope_normalize_text(response.get("answer")) or str(draft_answer or "")
+        reason = _scope_normalize_text(response.get("reason")) or "reviewed"
+        return answer, reason
 
 
 class ScopeMemMemoryService:
@@ -240,9 +339,13 @@ class ScopeMemMemoryService:
             replace_similar_on_add=True,
             replace_similarity_threshold=float(os.getenv("SCOPEMEM_REPLACE_SIMILARITY", "0.95")),
         )
+        self.llm = ChatRobotScopeMemLLM(
+            self.extractor,
+            require_remote=str(getattr(self.config, "profile", _scope_profile()) or "").replace("-", "_").lower() == "full",
+        )
         self._scope = ScopeMemory(
             self.config,
-            llm=ChatRobotScopeMemLLM(self.extractor),
+            llm=self.llm,
             embedder=_ScopeMemEmbedderAdapter(self.embedding),
         )
 
@@ -519,6 +622,40 @@ class ScopeMemMemoryService:
     def retrieve_memory(self, user_id: str, query: str, top_k: int = 5, limit: Optional[int] = None) -> List[Dict[str, Any]]:
         return self.search_memory(query, limit=max(1, int(limit or top_k or 5)), user_id=user_id)
 
+    def answer_memory_query(self, user_id: str, question: str) -> Dict[str, Any]:
+        uid = self._uid(user_id)
+        q = str(question or "").strip()
+        if not q:
+            return {"ok": True, "backend": self.mode, "response": "N/A", "speaker_1_memories": [], "speaker_2_memories": [], "retrieval_debug": {}}
+        try:
+            result = self._scope.answer(q, speaker_1_user_id=uid, speaker_2_user_id=f"assistant_{uid}")
+        except Exception as exc:
+            self.last_error = str(exc)
+            return {
+                "ok": False,
+                "backend": self.mode,
+                "response": "N/A",
+                "error": str(exc),
+                "speaker_1_memories": [],
+                "speaker_2_memories": [],
+                "retrieval_debug": {},
+                "llm_call_counts": dict(getattr(self.llm, "call_counts", {}) or {}),
+                "llm_token_counts": dict(getattr(self.llm, "token_counts", {}) or {}),
+            }
+        speaker_1 = [self._convert_record(row) for row in list(result.get("speaker_1_memories") or [])]
+        speaker_2 = [self._convert_record(row) for row in list(result.get("speaker_2_memories") or [])]
+        return {
+            "ok": True,
+            "backend": self.mode,
+            "response": str(result.get("response") or "N/A").strip() or "N/A",
+            "speaker_1_memories": speaker_1,
+            "speaker_2_memories": speaker_2,
+            "retrieval_debug": dict(result.get("retrieval_debug") or {}),
+            "llm_call_counts": dict(result.get("llm_call_counts") or getattr(self.llm, "call_counts", {}) or {}),
+            "llm_token_counts": dict(result.get("llm_token_counts") or getattr(self.llm, "token_counts", {}) or {}),
+            "raw": result,
+        }
+
     def list_memories(self, user_id: str, limit: int = 50) -> List[Dict[str, Any]]:
         rows = [row for row in self._all_records(self._uid(user_id)) if self._is_public_record(row)][: max(1, int(limit or 50))]
         return [self._convert_record(row) for row in rows]
@@ -575,6 +712,9 @@ class ScopeMemMemoryService:
                 "enable_query_variants": bool(getattr(self.config, "enable_query_variants", True)),
                 "enable_hybrid_rerank": bool(getattr(self.config, "enable_hybrid_rerank", True)),
                 "replace_similar_on_add": bool(getattr(self.config, "replace_similar_on_add", True)),
+                "enable_search_ready_reflection": bool(getattr(self.config, "enable_search_ready_reflection", False)),
+                "enable_answer_contract_reflection": bool(getattr(self.config, "enable_answer_contract_reflection", False)),
+                "enable_contradiction_guard_reflection": bool(getattr(self.config, "enable_contradiction_guard_reflection", False)),
             },
             "redis": {
                 "connected": False,
@@ -590,6 +730,13 @@ class ScopeMemMemoryService:
                 "config": config,
                 "llm_call_counts": dict((stats or {}).get("llm_call_counts") or {}),
                 "llm_token_counts": dict((stats or {}).get("llm_token_counts") or {}),
+                "llm_adapter": {
+                    "provider": "dashscope",
+                    "model": getattr(self.llm, "model", ""),
+                    "base_url": getattr(self.llm, "base_url", ""),
+                    "last_error": getattr(self.llm, "last_error", "") or self.last_error,
+                    "api_key_configured": bool(getattr(self.llm, "api_key", "")),
+                },
             },
         }
 

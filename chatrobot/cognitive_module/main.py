@@ -356,7 +356,7 @@ ENABLE_TTS_CACHE = os.getenv('ENABLE_TTS_CACHE', '1').strip().lower() in ('1', '
 TTS_CACHE_MAX_ITEMS = max(8, min(1024, int(os.getenv('TTS_CACHE_MAX_ITEMS', '128'))))
 TTS_SPEAK_SUMMARY_ONLY = os.getenv('TTS_SPEAK_SUMMARY_ONLY', '0').strip().lower() in ('1', 'true', 'yes', 'on')
 TTS_SPEAK_MAX_CHARS = max(80, min(1200, int(os.getenv('TTS_SPEAK_MAX_CHARS', '1000'))))
-ENABLE_TTS_QUICK_ACK = TTS_ENABLED and os.getenv('ENABLE_TTS_QUICK_ACK', '1').strip().lower() in ('1', 'true', 'yes', 'on', '开')
+ENABLE_TTS_QUICK_ACK = TTS_ENABLED and os.getenv('ENABLE_TTS_QUICK_ACK', '0').strip().lower() in ('1', 'true', 'yes', 'on', '开')
 TTS_QUICK_ACK_USE_CACHE = os.getenv('TTS_QUICK_ACK_USE_CACHE', '1').strip().lower() in ('1', 'true', 'yes', 'on')
 TTS_QUICK_ACK_REALTIME_ENABLED = os.getenv('TTS_QUICK_ACK_REALTIME_ENABLED', '0').strip().lower() in ('1', 'true', 'yes', 'on')
 TTS_QUICK_ACK_MAX_CHARS = max(4, min(20, int(os.getenv('TTS_QUICK_ACK_MAX_CHARS', '20'))))
@@ -913,6 +913,11 @@ def save_voice_profile(*args: Any, **kwargs: Any) -> Dict[str, Any]:
 def validate_reference_audio(*args: Any, **kwargs: Any) -> None:
     _sync_profile_store_compat()
     return _profile_store.validate_reference_audio(*args, **kwargs)
+
+
+def voice_reference_audio_runtime_status() -> Dict[str, Any]:
+    _sync_profile_store_compat()
+    return _profile_store.voice_reference_audio_runtime_status()
 
 
 def reset_voice_profile(*args: Any, **kwargs: Any) -> Dict[str, Any]:
@@ -6459,6 +6464,71 @@ class DigitalHumanSegmentEventStreamer:
             raise RuntimeError(str(data.get('message') or data.get('status') or f'http_{resp.status_code}'))
         self.flashhead_session_started = True
 
+    def _register_segment_video(self, video_url: str, data: Mapping[str, Any], mode: str) -> Tuple[str, str]:
+        public_url = _public_vision_url(video_url)
+        if not public_url:
+            return '', ''
+        resource = register_remote_resource(
+            owner_user_id=self.session_id,
+            session_id=self.session_id,
+            resource_type='digital_human_video',
+            upstream_url=_internal_service_url(VISION_SERVICE_URL, public_url),
+            content_type='video/mp4',
+            metadata={
+                'remote_task_id': str(data.get('task_id') or ''),
+                'mode': mode,
+                'turn_id': self.turn_id,
+            },
+        )
+        resource_id = str(resource.get('resource_id') or '')
+        return (resource_access_url(resource_id), resource_id) if resource_id else (public_url, '')
+
+    def _request_realtime_fallback_segment(self, item: Mapping[str, Any], reason: str) -> Dict[str, Any]:
+        payload = self._segment_payload(item)
+        fallback_mode = 'flashhead_2d'
+        payload['mode'] = fallback_mode
+        segment_index = int(item.get('segment_index') or 0)
+        audio_url = str(item.get('audio_url') or '')
+        resp = requests.post(
+            f'{VISION_SERVICE_URL}/vision/clone2d',
+            json=payload,
+            timeout=DIGITAL_HUMAN_CLIENT_TIMEOUT,
+        )
+        data = resp.json() if resp.headers.get('content-type', '').startswith('application/json') else {}
+        video_url, resource_id = self._register_segment_video(
+            str(data.get('video_url') or ''),
+            data,
+            str(data.get('mode') or fallback_mode),
+        )
+        if resp.status_code < 400 and str(data.get('status') or '') == 'success' and video_url:
+            self.success_count += 1
+            return {
+                'type': 'digital_human_segment',
+                'session_id': self.session_id,
+                'turn_id': self.turn_id,
+                'segment_index': segment_index,
+                'text': str(item.get('text') or ''),
+                'audio_url': audio_url,
+                'video_url': video_url,
+                'resource_id': resource_id,
+                'mode': data.get('mode') or fallback_mode,
+                'avatar_id_requested': str((self.persona_avatar_requested or {}).get('avatar_id') or ''),
+                'avatar_provider_requested': str((self.persona_avatar_requested or {}).get('avatar_provider') or 'default'),
+                'avatar_id': str((self.persona_avatar or {}).get('avatar_id') or ''),
+                'avatar_provider': str((self.persona_avatar or {}).get('avatar_provider') or 'default'),
+                'avatar_fallback': self.avatar_fallback,
+                'avatar_fallback_reason': self.avatar_fallback_reason,
+                'realtime_fallback': True,
+                'fallback_from_mode': self.mode,
+                'fallback_reason': reason,
+                'message': data.get('message') or 'LiveTalking 实时流不可用，已回退到 FlashHead 分片。',
+                'details': data.get('details') or {},
+                'video_includes_audio': True,
+                'is_final': False,
+            }
+        status = str(data.get('status') or f'http_{resp.status_code}')
+        raise RuntimeError(str(data.get('message') or status or 'digital_human_realtime_fallback_failed'))
+
     def _request_segment(self, item: Mapping[str, Any]) -> Dict[str, Any]:
         payload = self._segment_payload(item)
         segment_index = int(item.get('segment_index') or 0)
@@ -6523,7 +6593,16 @@ class DigitalHumanSegmentEventStreamer:
             data = resp.json() if resp.headers.get('content-type', '').startswith('application/json') else {}
             video_url = _public_vision_url(str(data.get('video_url') or ''))
             stream_url = _public_vision_url(str(data.get('stream_url') or ''))
-            if resp.status_code < 400 and _is_realtime_2d_mode(self.mode) and str(data.get('status') or '') in {'streaming', 'queued', 'success'} and stream_url:
+            stream_mode = str(data.get('stream_mode') or '').strip().lower()
+            webrtc = data.get('webrtc') if isinstance(data.get('webrtc'), Mapping) else {}
+            offer_url = str(webrtc.get('offer_url') or data.get('offer_url') or '')
+            speak_url = str(webrtc.get('speak_url') or data.get('speak_url') or '')
+            if (
+                resp.status_code < 400
+                and _is_realtime_2d_mode(self.mode)
+                and str(data.get('status') or '') in {'streaming', 'queued', 'success'}
+                and (stream_url or (stream_mode == 'webrtc' and offer_url))
+            ):
                 self.success_count += 1
                 return {
                     'type': 'digital_human_stream',
@@ -6533,7 +6612,10 @@ class DigitalHumanSegmentEventStreamer:
                     'text': str(item.get('text') or ''),
                     'audio_url': audio_url,
                     'stream_url': stream_url,
-                    'stream_mode': data.get('stream_mode') or 'websocket',
+                    'stream_mode': stream_mode or 'websocket',
+                    'offer_url': offer_url,
+                    'speak_url': speak_url,
+                    'webrtc': dict(webrtc or {}),
                     'task_id': data.get('task_id') or '',
                     'poll_url': data.get('poll_url') or '',
                     'mode': data.get('mode') or self.mode,
@@ -6574,6 +6656,28 @@ class DigitalHumanSegmentEventStreamer:
             message = str(data.get('message') or status or 'digital_human_segment_failed')
             raise RuntimeError(message)
         except Exception as exc:
+            if _is_realtime_2d_mode(self.mode):
+                try:
+                    fallback_event = self._request_realtime_fallback_segment(item, str(exc))
+                    logger.warning(
+                        'digital human realtime fallback session=%s turn=%s segment=%s mode=%s err=%s',
+                        self.session_id,
+                        self.turn_id,
+                        segment_index,
+                        self.mode,
+                        exc,
+                    )
+                    return fallback_event
+                except Exception as fallback_exc:
+                    logger.warning(
+                        'digital human realtime fallback failed session=%s turn=%s segment=%s mode=%s err=%s fallback_err=%s',
+                        self.session_id,
+                        self.turn_id,
+                        segment_index,
+                        self.mode,
+                        exc,
+                        fallback_exc,
+                    )
             if self.persona_avatar and not self.avatar_fallback:
                 self.avatar_fallback = True
                 self.avatar_fallback_reason = str(exc)

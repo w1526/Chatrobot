@@ -196,6 +196,15 @@ export async function pollVisionTask(taskId: string, pollUrl?: string): Promise<
   return resp.json().catch(() => ({}));
 }
 
+export async function postAvatarOffer(offerUrl: string, payload: Record<string, unknown>): Promise<Record<string, unknown>> {
+  const resp = await fetch(apiUrl(offerUrl || '/avatar/offer'), {
+    method: 'POST',
+    headers: authHeaders({ 'Content-Type': 'application/json' }),
+    body: JSON.stringify(payload),
+  });
+  return readJson<Record<string, unknown>>(resp);
+}
+
 export interface AuthUser {
   id: string;
   username: string;

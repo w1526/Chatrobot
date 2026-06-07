@@ -286,6 +286,24 @@ def _livetalking_url_ready() -> bool:
         return False
 
 
+def _livetalking_webrtc_ready(livetalking_url_ready: bool | None = None) -> bool:
+    ready = _livetalking_url_ready() if livetalking_url_ready is None else bool(livetalking_url_ready)
+    return bool(ready and (DIGITAL_HUMAN_STREAM_MODE or '').strip().lower() == 'webrtc')
+
+
+def _webrtc_contract(session_id: str = '') -> Dict[str, Any]:
+    sid = _sanitize_output_token(session_id or '')
+    return {
+        'offer_url': '/avatar/offer',
+        'speak_url': '/avatar/speak',
+        'session_id': sid,
+        'realtime_backend': 'livetalking',
+        'livetalking_url_configured': bool(LIVETALKING_URL),
+        'livetalking_url_ready': _livetalking_url_ready(),
+        'webrtc_ready': _livetalking_webrtc_ready(),
+    }
+
+
 def _is_realtime_2d_mode(mode: str = '') -> bool:
     raw = (mode or DIGITAL_HUMAN_BACKEND or '').strip().lower()
     return raw in {'musetalk', 'musetalk_v15', 'livetalking_musetalk', 'livetalking', 'realtime_2d'}
@@ -527,6 +545,9 @@ def _component_status() -> Dict[str, Any]:
     dependency_modules = ['torch', 'torchvision', 'xformers', 'xfuser', 'diffusers', 'transformers', 'cv2', 'librosa', 'mediapipe', 'decord', 'omegaconf', 'ffmpeg', 'moviepy']
     gpu = _torch_gpu_status()
     musetalk_aux = _musetalk_aux_status()
+    livetalking_ready = _livetalking_url_ready()
+    webrtc_ready = _livetalking_webrtc_ready(livetalking_ready)
+    webrtc = _webrtc_contract()
     return {
         'enabled': DIGITAL_HUMAN_ENABLED,
         'async_enabled': DIGITAL_HUMAN_ASYNC_ENABLED,
@@ -544,6 +565,10 @@ def _component_status() -> Dict[str, Any]:
         'backend': DIGITAL_HUMAN_BACKEND,
         'stream_mode': DIGITAL_HUMAN_STREAM_MODE,
         'default_mode': DIGITAL_HUMAN_DEFAULT_MODE,
+        'realtime_backend': 'livetalking' if webrtc_ready else '',
+        'livetalking_url_ready': livetalking_ready,
+        'webrtc_ready': webrtc_ready,
+        'webrtc': {**webrtc, 'livetalking_url_ready': livetalking_ready, 'webrtc_ready': webrtc_ready},
         'output_dir': str(OUTPUT_DIR),
         'tts_audio_dir': str(TTS_AUDIO_DIR),
         'dependencies': {name: importlib.util.find_spec(name) is not None for name in dependency_modules},
@@ -554,7 +579,10 @@ def _component_status() -> Dict[str, Any]:
                 'livetalking_dir': str(LIVETALKING_DIR),
                 'livetalking_repo_found': _livetalking_repo_ready(),
                 'livetalking_url': LIVETALKING_URL,
-                'livetalking_url_ready': _livetalking_url_ready(),
+                'livetalking_url_ready': livetalking_ready,
+                'realtime_backend': 'livetalking' if webrtc_ready else '',
+                'webrtc_ready': webrtc_ready,
+                'webrtc': {**webrtc, 'livetalking_url_ready': livetalking_ready, 'webrtc_ready': webrtc_ready},
                 'musetalk_root': str(MUSETALK_ROOT),
                 'musetalk_repo_found': _musetalk_repo_ready(),
                 'musetalk_model_dir': str(MUSETALK_MODEL_DIR),
@@ -2029,6 +2057,9 @@ async def health() -> Dict[str, Any]:
         'enabled': DIGITAL_HUMAN_ENABLED,
         'backend': DIGITAL_HUMAN_BACKEND,
         'stream_mode': DIGITAL_HUMAN_STREAM_MODE,
+        'realtime_backend': components.get('realtime_backend', ''),
+        'livetalking_url_ready': bool(components.get('livetalking_url_ready')),
+        'webrtc_ready': bool(components.get('webrtc_ready')),
         'models': ['LiveTalking+MuseTalk1.5', 'SoulX-FlashHead', 'IDOL', 'Emotalk'],
         'components': components,
     }
@@ -2195,6 +2226,13 @@ def _submit_avatar_speak(req: AvatarSpeakRequest, audio_path: Path) -> VisionRes
     session_id = _sanitize_output_token(req.session_id or uuid.uuid4().hex)
     avatar_id = _avatar_id(req.avatar_id)
     _avatar_record(session_id, avatar_id)
+    stream_mode = (req.stream_mode or DIGITAL_HUMAN_STREAM_MODE or 'websocket').strip().lower()
+    if stream_mode == 'webrtc' and not _livetalking_url_ready():
+        return _unavailable_response(
+            'livetalking_musetalk',
+            'LiveTalking WebRTC 实时后端未就绪；请配置可访问的 LIVETALKING_URL。',
+            {'webrtc': _webrtc_contract(session_id), 'realtime_backend': 'livetalking'},
+        )
 
     task_id = uuid.uuid4().hex
     _set_avatar_record(
@@ -2221,7 +2259,6 @@ def _submit_avatar_speak(req: AvatarSpeakRequest, audio_path: Path) -> VisionRes
         },
     )
     _EXECUTOR.submit(_run_musetalk_stream_task, task_id, req.copy(update={'session_id': session_id, 'avatar_id': avatar_id}), audio_path)
-    stream_mode = (req.stream_mode or DIGITAL_HUMAN_STREAM_MODE or 'websocket').strip().lower()
     response = VisionResponse(
         status='streaming',
         message='MuseTalk 2D 数字人任务已接收，前端可连接流并等待真实视频帧或生成后的视频片段。',
@@ -2242,16 +2279,13 @@ def _submit_avatar_speak(req: AvatarSpeakRequest, audio_path: Path) -> VisionRes
             'segment_index': int(req.segment_index if req.segment_index is not None else -1),
             'musetalk_official_ready': _musetalk_official_ready(),
             'livetalking_url_configured': bool(LIVETALKING_URL),
+            'livetalking_url_ready': _livetalking_url_ready(),
+            'realtime_backend': 'livetalking' if stream_mode == 'webrtc' else '',
             'command_template_configured': bool(MUSETALK_COMMAND_TEMPLATE),
         },
     )
     if stream_mode == 'webrtc':
-        response.webrtc = {
-            'offer_url': '/avatar/offer',
-            'speak_url': '/avatar/speak',
-            'session_id': session_id,
-            'livetalking_url_configured': bool(LIVETALKING_URL),
-        }
+        response.webrtc = _webrtc_contract(session_id)
     return response
 
 

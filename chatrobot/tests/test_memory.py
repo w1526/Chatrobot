@@ -1,5 +1,6 @@
 from __future__ import annotations
 
+import os
 import sys
 from pathlib import Path
 
@@ -10,6 +11,8 @@ from fastapi.testclient import TestClient
 ROOT = Path(__file__).resolve().parents[1]
 if str(ROOT) not in sys.path:
     sys.path.insert(0, str(ROOT))
+
+os.environ.setdefault("SCOPEMEM_PROFILE", "balanced")
 
 
 from memory.memory_extractor import MemoryExtractor  # noqa: E402
@@ -187,6 +190,20 @@ class FakeMemoryBackend:
             }
             for row in bucket[: max(1, top_k)]
         ]
+
+    def answer_memory_query(self, user_id, question):
+        hits = self.retrieve_memory(user_id, question, top_k=5)
+        if not hits:
+            return {"ok": True, "response": "N/A", "speaker_1_memories": [], "speaker_2_memories": [], "retrieval_debug": {}}
+        return {
+            "ok": True,
+            "response": "ScopeMem直接回答：用户喜欢散步、听音乐和水果。",
+            "speaker_1_memories": [{"content": item["content"], "metadata": dict(item.get("metadata") or {})} for item in hits],
+            "speaker_2_memories": [],
+            "retrieval_debug": {"strategy": "fake_scope_answer"},
+            "llm_call_counts": {"answer": 1},
+            "llm_token_counts": {},
+        }
 
     def list_memories(self, user_id, limit=50):
         return list(self.records.get(str(user_id), []))[:limit]
@@ -934,7 +951,6 @@ def test_stream_memory_query_empty_preferences_gets_honest_draft(patched_chat_gr
 
 
 def test_memory_query_with_hits_goes_through_llm_with_memory_context(monkeypatch, patched_chat_graph):
-    client = TestClient(app)
     session_id = "pref-answer"
     prompts = []
 
@@ -943,13 +959,83 @@ def test_memory_query_with_hits_goes_through_llm_with_memory_context(monkeypatch
         return ("我会根据检索到的记忆来回答。", "fake")
 
     monkeypatch.setattr("cognitive_module.main.call_llm_with_retry", fake_llm)
-    client.post("/api/graph/diagnose", json={"session_id": session_id, "text": "我平时喜欢散步，听听音乐，喜欢吃水果"})
-    data = client.post("/api/graph/diagnose", json={"session_id": session_id, "text": "你知道我喜欢什么吗"}).json()
-    assert data["intent"] == "memory_query"
-    assert "我会根据检索到的记忆来回答" in data["final_response"]
+    monkeypatch.setattr("cognitive_module.orchestration.chat_graph.call_llm_with_retry", fake_llm)
+    monkeypatch.setattr(
+        patched_chat_graph,
+        "answer_memory_query",
+        lambda user_id, question: {"ok": True, "response": "N/A", "speaker_1_memories": [], "speaker_2_memories": [], "retrieval_debug": {}},
+    )
+    patched_chat_graph.write_memory(session_id, "我平时喜欢散步，听听音乐，喜欢吃水果", "好的")
+    state = {
+        "session_id": session_id,
+        "user_text": "你知道我喜欢什么吗",
+        "normalized_text": "你知道我喜欢什么吗",
+        "intent": "memory_query",
+        "slots": {},
+        "need_memory": True,
+        "memory_rounds": 0,
+        "memory_results": {},
+        "memory_retrieved": {},
+        "memory_context": [],
+        "memory_conflicts": [],
+        "react_trace": [],
+        "route": [],
+        "errors": [],
+        "tool_results": {},
+        "risk_level": "low",
+        "high_risk_intervention": False,
+        "response_draft": "",
+        "response": "",
+        "node_timings": [],
+    }
+
+    state = chat_graph._memory_retriever_node(state)
+    state = chat_graph._response_generator_node(state)
+
+    assert "我会根据检索到的记忆来回答" in state["final_response"]
     memory_prompts = [prompt for prompt in prompts if "记忆检索 (E):" in prompt and "用户喜欢" in prompt]
     assert memory_prompts
     assert any("用户喜欢散步" in prompt and "用户喜欢听音乐" in prompt and "用户喜欢水果" in prompt for prompt in memory_prompts)
+
+
+def test_memory_query_with_scope_answer_uses_scope_answer_before_main_llm(monkeypatch, patched_chat_graph):
+    session_id = "scope-answer-priority"
+
+    def fake_llm(prompt):
+        raise AssertionError("main LLM should not be called when ScopeMem answer is available")
+
+    monkeypatch.setattr("cognitive_module.main.call_llm_with_retry", fake_llm)
+    monkeypatch.setattr("cognitive_module.orchestration.chat_graph.call_llm_with_retry", fake_llm)
+
+    patched_chat_graph.write_memory(session_id, "我平时喜欢散步，听听音乐，喜欢吃水果", "好的")
+    state = {
+        "session_id": session_id,
+        "user_text": "你知道我喜欢什么吗",
+        "normalized_text": "你知道我喜欢什么吗",
+        "intent": "memory_query",
+        "slots": {},
+        "need_memory": True,
+        "memory_rounds": 0,
+        "memory_results": {},
+        "memory_retrieved": {},
+        "memory_context": [],
+        "memory_conflicts": [],
+        "react_trace": [],
+        "route": [],
+        "errors": [],
+        "tool_results": {},
+        "risk_level": "low",
+        "high_risk_intervention": False,
+        "response_draft": "",
+        "response": "",
+        "node_timings": [],
+    }
+
+    state = chat_graph._memory_retriever_node(state)
+    state = chat_graph._response_generator_node(state)
+
+    assert state["response"] == "ScopeMem直接回答：用户喜欢散步、听音乐和水果。"
+    assert state["scope_memory_answer"]["retrieval_debug"]["strategy"] == "fake_scope_answer"
 
 
 def test_memory_shortcut_answer_function_is_removed():
