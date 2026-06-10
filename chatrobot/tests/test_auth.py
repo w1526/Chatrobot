@@ -17,6 +17,7 @@ def _install_temp_auth(monkeypatch, tmp_path):
     monkeypatch.setenv("AUTH_ENABLED", "1")
     monkeypatch.setenv("AUTH_ALLOW_ANONYMOUS", "0")
     monkeypatch.setenv("PERSONA_ASSET_ROOT", str(tmp_path / "asset_data"))
+    monkeypatch.setenv("SCOPEMEM_PROFILE", "balanced")
 
     from cognitive_module.auth import AuthService
     import cognitive_module.api.routes as routes
@@ -147,22 +148,22 @@ def test_register_login_me_and_minimum_password(monkeypatch, tmp_path):
 def test_auth_required_and_business_routes_use_authenticated_user(monkeypatch, tmp_path):
     client = _install_temp_auth(monkeypatch, tmp_path)
 
-    unauthorized = client.get("/api/reminders/list?session_id=spoofed")
+    unauthorized = client.get("/api/reminders/list?person_id=spoofed")
     assert unauthorized.status_code == 401
-    unauthorized_chat = client.post("/api/chat/text", json={"session_id": "spoofed", "text": "你好"})
+    unauthorized_chat = client.post("/api/chat/text", json={"person_id": "spoofed", "text": "你好"})
     assert unauthorized_chat.status_code == 401
-    unauthorized_diagnose = client.post("/api/graph/diagnose", json={"session_id": "spoofed", "text": "你好"})
+    unauthorized_diagnose = client.post("/api/graph/diagnose", json={"person_id": "spoofed", "text": "你好"})
     assert unauthorized_diagnose.status_code == 401
 
     first = client.post("/api/auth/register", json={"username": "first", "password": "123456"}).json()
     second = client.post("/api/auth/register", json={"username": "second", "password": "123456"}).json()
 
     first_reminders = client.get(
-        "/api/reminders/list?session_id=spoofed",
+        f"/api/reminders/list?person_id={first['user']['id']}",
         headers={"Authorization": f"Bearer {first['access_token']}"},
     )
     second_reminders = client.get(
-        "/api/reminders/list?session_id=spoofed",
+        f"/api/reminders/list?person_id={second['user']['id']}",
         headers={"Authorization": f"Bearer {second['access_token']}"},
     )
 
@@ -173,14 +174,14 @@ def test_auth_required_and_business_routes_use_authenticated_user(monkeypatch, t
     assert first_reminders.json()["user_id"] != second_reminders.json()["user_id"]
 
 
-def test_session_token_binds_business_session_id_to_runtime_owner(monkeypatch, tmp_path):
+def test_session_token_binds_business_person_id_to_runtime_owner(monkeypatch, tmp_path):
     monkeypatch.setenv("CHATROBOT_SERVICE_TOKEN", "service-secret")
     client = _install_temp_auth(monkeypatch, tmp_path)
 
     issued = client.post(
-        "/api/auth/session-token",
+        "/api/auth/person-token",
         headers={"X-ChatRobot-Service-Token": "service-secret"},
-        json={"session_id": "10086:elder_001", "display_name": "张阿姨", "ttl_seconds": 3600},
+        json={"person_id": "10086:elder_001", "display_name": "张阿姨", "ttl_seconds": 3600},
     )
 
     assert issued.status_code == 200
@@ -194,66 +195,231 @@ def test_session_token_binds_business_session_id_to_runtime_owner(monkeypatch, t
     sensor = client.post(
         "/api/sensors/units/ingest",
         headers={"Authorization": f"Bearer {token}"},
-        json={"session_id": "spoofed", "units": {"heart_rate": 80, "respiration": 16}},
+        json={"person_id": "spoofed", "units": {"heart_rate": 80, "respiration": 16}},
     )
     assert sensor.status_code == 200
-    assert sensor.json()["session_id"] == "10086:elder_001"
+    assert sensor.json()["person_id"] == "10086:elder_001"
 
     import cognitive_module.api.routes as routes
 
-    def fake_iter_stream_events(session_id, text, units=None, persona=None):
-        yield {"type": "done", "session_id": session_id, "user_text": text, "response": "ok"}
+    def fake_iter_stream_events(person_id, text, units=None, persona=None):
+        yield {"type": "done", "person_id": person_id, "user_text": text, "response": "ok"}
 
     monkeypatch.setattr(routes.chat_graph, "iter_stream_events", fake_iter_stream_events)
     chat = client.post(
         "/api/chat/text/stream",
         headers={"Authorization": f"Bearer {token}"},
-        json={"session_id": "spoofed", "text": "你好"},
+        json={"person_id": "spoofed", "text": "你好"},
     )
     assert chat.status_code == 200
     done = [line for line in chat.text.splitlines() if '"type": "done"' in line][-1]
-    assert '"session_id": "10086:elder_001"' in done
+    assert '"person_id": "10086:elder_001"' in done
 
 
 def test_session_token_rejects_missing_or_invalid_service_secret(monkeypatch, tmp_path):
     monkeypatch.setenv("CHATROBOT_SERVICE_TOKEN", "service-secret")
     client = _install_temp_auth(monkeypatch, tmp_path)
 
-    missing = client.post("/api/auth/session-token", json={"session_id": "10086:elder_001"})
+    missing = client.post("/api/auth/person-token", json={"person_id": "10086:elder_001"})
     assert missing.status_code == 401
     assert missing.json()["detail"] == "chatrobot_service_token_invalid"
 
     invalid_session = client.post(
-        "/api/auth/session-token",
+        "/api/auth/person-token",
         headers={"X-ChatRobot-Service-Token": "service-secret"},
-        json={"session_id": "tenant/elder"},
+        json={"person_id": "tenant/elder"},
     )
     assert invalid_session.status_code == 400
-    assert invalid_session.json()["detail"] == "session_id_invalid"
+    assert invalid_session.json()["detail"] == "person_id_invalid"
 
     invalid_ttl = client.post(
-        "/api/auth/session-token",
+        "/api/auth/person-token",
         headers={"X-ChatRobot-Service-Token": "service-secret"},
-        json={"session_id": "10086:elder_001", "ttl_seconds": "soon"},
+        json={"person_id": "10086:elder_001", "ttl_seconds": "soon"},
     )
     assert invalid_ttl.status_code == 400
     assert invalid_ttl.json()["detail"] == "ttl_seconds_invalid"
 
 
-def test_session_token_allows_long_business_session_id(monkeypatch, tmp_path):
+def test_device_session_init_validates_secret_person_id_and_rebinds_active_device(monkeypatch, tmp_path):
+    client = _install_temp_auth(monkeypatch, tmp_path)
+
+    not_configured = client.post(
+        "/api/device/session/init",
+        json={
+            "deviceSn": "LXZB-SPEAKER-000001",
+            "secretKey": "configured-secret-key",
+            "person_id": "10086:elder_001",
+        },
+    )
+    assert not_configured.status_code == 500
+    assert not_configured.json()["detail"] == "device_secret_not_configured"
+
+    monkeypatch.setenv("DEVICE_SECRET_KEY", "configured-secret-key")
+
+    invalid_secret = client.post(
+        "/api/device/session/init",
+        json={
+            "deviceSn": "LXZB-SPEAKER-000001",
+            "secretKey": "wrong",
+            "person_id": "10086:elder_001",
+        },
+    )
+    assert invalid_secret.status_code == 401
+    assert invalid_secret.json()["detail"] == "invalid_secret_key"
+
+    created = client.post(
+        "/api/device/session/init",
+        json={
+            "deviceSn": "LXZB-SPEAKER-000001",
+            "secretKey": "configured-secret-key",
+            "person_id": "10086:elder_001",
+            "elderInfo": {"name": "张三", "age": 78, "gender": "male"},
+        },
+    )
+    assert created.status_code == 200
+    data = created.json()
+    assert data["success"] is True
+    assert data["deviceSn"] == "LXZB-SPEAKER-000001"
+    assert data["person_id"] == "10086:elder_001"
+    assert data["session_id"] == "10086:elder_001"
+    assert data["token_type"] == "bearer"
+    assert data["access_token"] == "configured-secret-key"
+    assert data["expires_at"] == 0
+
+    header_created = client.post(
+        "/api/device/session/init",
+        headers={"secretKey": "configured-secret-key"},
+        json={
+            "deviceSn": "LXZB-SPEAKER-000001-H",
+            "person_id": "10086:elder_001",
+        },
+    )
+    assert header_created.status_code == 200
+    assert header_created.json()["access_token"] == "configured-secret-key"
+
+    sensor = client.post(
+        "/api/sensors/units/ingest",
+        headers={"secretKey": data["access_token"], "X-Device-Sn": "LXZB-SPEAKER-000001"},
+        json={"person_id": "10086:elder_001", "units": {"heart_rate": 80}},
+    )
+    assert sensor.status_code == 200
+    assert sensor.json()["person_id"] == "10086:elder_001"
+
+    body_secret_sensor = client.post(
+        "/api/sensors/units/ingest",
+        json={"secretKey": data["access_token"], "deviceSn": "LXZB-SPEAKER-000001", "person_id": "10086:elder_001", "units": {"heart_rate": 80}},
+    )
+    assert body_secret_sensor.status_code == 200
+    assert body_secret_sensor.json()["person_id"] == "10086:elder_001"
+
+    import cognitive_module.api.routes as routes
+
+    def fake_iter_stream_events(person_id, text, units=None, persona=None):
+        yield {"type": "done", "person_id": person_id, "user_text": text, "response": "ok"}
+
+    monkeypatch.setattr(routes.chat_graph, "iter_stream_events", fake_iter_stream_events)
+    chat = client.post(
+        "/api/chat/text/stream",
+        json={"secretKey": data["access_token"], "deviceSn": "LXZB-SPEAKER-000001", "person_id": "10086:elder_001", "text": "你好"},
+    )
+    assert chat.status_code == 200
+    assert '"person_id": "10086:elder_001"' in chat.text
+
+    spoofed_sensor = client.post(
+        "/api/sensors/units/ingest",
+        headers={"secretKey": data["access_token"], "X-Device-Sn": "LXZB-SPEAKER-000001"},
+        json={"person_id": "10086:elder_999", "units": {"heart_rate": 80}},
+    )
+    assert spoofed_sensor.status_code == 200
+    assert spoofed_sensor.json()["person_id"] == "10086:elder_999"
+
+    invalid_secret_sensor = client.post(
+        "/api/sensors/units/ingest",
+        json={"secretKey": "wrong", "person_id": "10086:elder_001", "units": {"heart_rate": 80}},
+    )
+    assert invalid_secret_sensor.status_code == 401
+    assert invalid_secret_sensor.json()["detail"] == "authentication_required"
+
+    bearer_only_sensor = client.post(
+        "/api/sensors/units/ingest",
+        headers={"Authorization": f"Bearer {data['access_token']}", "X-Device-Sn": "LXZB-SPEAKER-000001"},
+        json={"person_id": "10086:elder_001", "units": {"heart_rate": 81}},
+    )
+    assert bearer_only_sensor.status_code == 401
+    assert bearer_only_sensor.json()["detail"] == "authentication_required"
+
+    missing_device = client.post(
+        "/api/device/session/init",
+        json={"deviceSn": " ", "secretKey": "configured-secret-key", "person_id": "10086:elder_001"},
+    )
+    assert missing_device.status_code == 400
+    assert missing_device.json()["detail"] == "device_sn_required"
+
+    missing_person = client.post(
+        "/api/device/session/init",
+        json={"deviceSn": "LXZB-SPEAKER-000002", "secretKey": "configured-secret-key"},
+    )
+    assert missing_person.status_code == 400
+    assert missing_person.json()["detail"] == "person_id_required"
+
+    invalid_person = client.post(
+        "/api/device/session/init",
+        json={"deviceSn": "LXZB-SPEAKER-000002", "secretKey": "configured-secret-key", "person_id": "tenant/elder"},
+    )
+    assert invalid_person.status_code == 400
+    assert invalid_person.json()["detail"] == "person_id_invalid"
+
+    repeated = client.post(
+        "/api/device/session/init",
+        json={
+            "deviceSn": "LXZB-SPEAKER-000001",
+            "secretKey": "configured-secret-key",
+            "person_id": "10086:elder_001",
+            "elderInfo": {"name": "张三"},
+        },
+    )
+    assert repeated.status_code == 200
+    assert repeated.json()["person_id"] == data["person_id"]
+    assert repeated.json()["access_token"] == "configured-secret-key"
+
+    rebound = client.post(
+        "/api/device/session/init",
+        json={
+            "deviceSn": "LXZB-SPEAKER-000001",
+            "secretKey": "configured-secret-key",
+            "person_id": "10086:elder_002",
+            "elderInfo": {"name": "李四"},
+        },
+    )
+    assert rebound.status_code == 200
+    assert rebound.json()["person_id"] == "10086:elder_002"
+    assert rebound.json()["session_id"] == "10086:elder_002"
+    assert rebound.json()["token_type"] == "bearer"
+    assert rebound.json()["access_token"] == "configured-secret-key"
+
+    user = routes.auth_service.store.get_user("10086:elder_001")
+    assert user["display_name"] == "张三"
+    rebound_user = routes.auth_service.store.get_user("10086:elder_002")
+    assert rebound_user["display_name"] == "李四"
+    binding = routes.auth_service.store.get_device_binding("LXZB-SPEAKER-000001")
+    assert binding["person_id"] == "10086:elder_002"
+
+
+def test_session_token_allows_long_business_person_id(monkeypatch, tmp_path):
     monkeypatch.setenv("CHATROBOT_SERVICE_TOKEN", "service-secret")
     client = _install_temp_auth(monkeypatch, tmp_path)
-    session_id = "10086:" + ("elder_" * 20) + "01"
-    assert len(session_id) == 128
+    person_id = "10086:" + ("elder_" * 20) + "01"
+    assert len(person_id) == 128
 
     issued = client.post(
-        "/api/auth/session-token",
+        "/api/auth/person-token",
         headers={"X-ChatRobot-Service-Token": "service-secret"},
-        json={"session_id": session_id},
+        json={"person_id": person_id},
     )
 
     assert issued.status_code == 200
-    assert issued.json()["user"]["id"] == session_id
+    assert issued.json()["user"]["id"] == person_id
 
 
 def test_memory_viewer_can_list_and_select_registered_users(monkeypatch, tmp_path):
@@ -302,16 +468,16 @@ def test_memory_viewer_can_select_registered_user_reminders(monkeypatch, tmp_pat
 
     def fake_list_reminders(user_id):
         seen_user_ids.append(user_id)
-        return {"ok": True, "user_id": user_id, "session_id": user_id, "items": [], "count": 0}
+        return {"ok": True, "user_id": user_id, "person_id": user_id, "items": [], "count": 0}
 
     monkeypatch.setattr(routes.chat_graph, "list_reminders", fake_list_reminders)
 
     own = client.get(
-        "/api/reminders/list?session_id=spoofed",
+        f"/api/reminders/list?person_id={first['user']['id']}",
         headers={"Authorization": f"Bearer {first['access_token']}"},
     )
     selected = client.get(
-        f"/api/reminders/list?user_id={second['user']['id']}",
+        f"/api/reminders/list?person_id={second['user']['id']}",
         headers={"Authorization": f"Bearer {first['access_token']}"},
     )
 

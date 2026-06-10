@@ -76,11 +76,90 @@
       "uploaded_at": "2026-06-07T22:13:37.064200+08:00",
       "enabled": true,
       "image_url": "/api/digital-human/face/file/user_d19db04e614d42a0a6e616cb6b18eac2_1780841617_74706f40c8"
+    },
+    "debug:local_device_001_1781086452_2ea1705923": {
+      "face_id": "debug:local_device_001_1781086452_2ea1705923",
+      "session_id": "debug:local_device_001",
+      "reference_image_path": "/app/digital_human_faces/debug:local_device_001_1781086452_2ea1705923.jpg",
+      "filename": "wangca_1778909591_b1a830e273_crop768_9f94d026d459.jpg",
+      "content_type": "image/jpeg",
+      "size_bytes": 193491,
+      "uploaded_at": "2026-06-10T18:14:12.651132+08:00",
+      "enabled": true,
+      "image_url": "/api/digital-human/face/file/debug:local_device_001_1781086452_2ea1705923"
+    },
+    "debug:local_device_001_1781087093_bcd01fbae4": {
+      "face_id": "debug:local_device_001_1781087093_bcd01fbae4",
+      "session_id": "debug:local_device_001",
+      "reference_image_path": "/app/digital_human_faces/debug:local_device_001_1781087093_bcd01fbae4.jpg",
+      "filename": "wangca_1778909591_b1a830e273_crop768_9f94d026d459.jpg",
+      "content_type": "image/jpeg",
+      "size_bytes": 193491,
+      "uploaded_at": "2026-06-10T18:24:53.959005+08:00",
+      "enabled": true,
+      "image_url": "/api/digital-human/face/file/debug:local_device_001_1781087093_bcd01fbae4"
+    },
+    "debug:local_device_001_1781089641_f29759004f": {
+      "face_id": "debug:local_device_001_1781089641_f29759004f",
+      "session_id": "debug:local_device_001",
+      "reference_image_path": "/app/digital_human_faces/debug:local_device_001_1781089641_f29759004f.jpg",
+      "filename": "wangca_1778909591_b1a830e273_crop768_9f94d026d459.jpg",
+      "content_type": "image/jpeg",
+      "size_bytes": 193491,
+      "uploaded_at": "2026-06-10T19:07:21.855090+08:00",
+      "enabled": true,
+      "image_url": "/api/digital-human/face/file/debug:local_device_001_1781089641_f29759004f"
+    },
+    "elder_9_1781091843_441f47ebf2": {
+      "face_id": "elder_9_1781091843_441f47ebf2",
+      "session_id": "elder_9",
+      "reference_image_path": "/app/digital_human_faces/elder_9_1781091843_441f47ebf2.png",
+      "filename": "FVSxdgVIy98f6879b717082714b759e476895d5c8450_1781029021786.png",
+      "content_type": "image/png",
+      "size_bytes": 786748,
+      "uploaded_at": "2026-06-10T19:44:03.916605+08:00",
+      "enabled": true,
+      "image_url": "/api/digital-human/face/file/elder_9_1781091843_441f47ebf2"
+    },
+    "elder_9_1781091907_5219633824": {
+      "face_id": "elder_9_1781091907_5219633824",
+      "session_id": "elder_9",
+      "reference_image_path": "/app/digital_human_faces/elder_9_1781091907_5219633824.png",
+      "filename": "FVSxdgVIy98f6879b717082714b759e476895d5c8450_1781029021786.png",
+      "content_type": "image/png",
+      "size_bytes": 786748,
+      "uploaded_at": "2026-06-10T19:45:07.797797+08:00",
+      "enabled": true,
+      "image_url": "/api/digital-human/face/file/elder_9_1781091907_5219633824"
+    },
+    "elder_9_1781091957_9e098deca8": {
+      "face_id": "elder_9_1781091957_9e098deca8",
+      "session_id": "elder_9",
+      "reference_image_path": "/app/digital_human_faces/elder_9_1781091957_9e098deca8.png",
+      "filename": "FVSxdgVIy98f6879b717082714b759e476895d5c8450_1781029021786.png",
+      "content_type": "image/png",
+      "size_bytes": 786748,
+      "uploaded_at": "2026-06-10T19:45:57.467708+08:00",
+      "enabled": true,
+      "image_url": "/api/digital-human/face/file/elder_9_1781091957_9e098deca8"
+    },
+    "elder_9_1781091972_e0588365f4": {
+      "face_id": "elder_9_1781091972_e0588365f4",
+      "session_id": "elder_9",
+      "reference_image_path": "/app/digital_human_faces/elder_9_1781091972_e0588365f4.png",
+      "filename": "FVSxdgVIy98f6879b717082714b759e476895d5c8450_1781029021786.png",
+      "content_type": "image/png",
+      "size_bytes": 786748,
+      "uploaded_at": "2026-06-10T19:46:12.115541+08:00",
+      "enabled": true,
+      "image_url": "/api/digital-human/face/file/elder_9_1781091972_e0588365f4"
     }
   },
   "sessions": {
     "wangca": "wangca_1778909591_b1a830e273",
     "user_d1ae86ed96434a5bbe4051ebefb1a6df": "user_d1ae86ed96434a5bbe4051ebefb1a6df_1780307158_4a67707c4d",
-    "user_d19db04e614d42a0a6e616cb6b18eac2": "user_d19db04e614d42a0a6e616cb6b18eac2_1780841617_74706f40c8"
+    "user_d19db04e614d42a0a6e616cb6b18eac2": "user_d19db04e614d42a0a6e616cb6b18eac2_1780841617_74706f40c8",
+    "debug:local_device_001": "debug:local_device_001_1781089641_f29759004f",
+    "elder_9": "elder_9_1781091972_e0588365f4"
   }
 }

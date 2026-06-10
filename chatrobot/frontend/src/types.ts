@@ -32,6 +32,7 @@ export interface ReminderItem {
 
 export interface Persona {
   id: string;
+  role_id: string;
   persona_id: string;
   user_id: string;
   name: string;
@@ -129,14 +130,16 @@ export interface StreamEvent {
   final_video_url?: string;
   merged?: boolean;
   turn_id?: number;
-  session_id?: string;
+  person_id?: string;
   flashhead_session_id?: string;
   mode?: string;
   stream_url?: string;
   stream_mode?: string;
-  offer_url?: string;
-  speak_url?: string;
-  webrtc?: Record<string, unknown>;
+  frame_stream_primary?: boolean;
+  frame_index?: number;
+  fps?: number;
+  mime?: string;
+  data?: string;
   task_id?: string;
   poll_url?: string;
   video_url?: string;
@@ -188,7 +191,7 @@ export interface DigitalHumanState {
   faceUrl: string;
   videoUrl: string;
   streamConnected: boolean;
-  webrtcConnected?: boolean;
+  frameStreamActive?: boolean;
   segmentMode: boolean;
   expectedIndex: number;
   playing: boolean;

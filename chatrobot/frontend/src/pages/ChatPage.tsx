@@ -15,13 +15,14 @@ import { assetStatusLabel, providerLabel, runtimeStateLabel } from '../services/
 
 interface Props {
   videoRef: RefObject<HTMLVideoElement | null>;
+  canvasRef: RefObject<HTMLCanvasElement | null>;
   currentUser?: { id: string; username: string; display_name?: string } | null;
   onLogout?: () => void;
 }
 
-export function ChatPage({ videoRef, currentUser, onLogout }: Props) {
+export function ChatPage({ videoRef, canvasRef, currentUser, onLogout }: Props) {
   const standbyVideoRef = useRef<HTMLVideoElement | null>(null);
-  const robot = useChatRobot(videoRef, currentUser?.id, standbyVideoRef);
+  const robot = useChatRobot(videoRef, currentUser?.id, standbyVideoRef, canvasRef);
   const [logOpen, setLogOpen] = useState(false);
   const voiceUploadRef = useRef<HTMLInputElement | null>(null);
   const avatarUploadRef = useRef<HTMLInputElement | null>(null);
@@ -41,17 +42,17 @@ export function ChatPage({ videoRef, currentUser, onLogout }: Props) {
             {robot.runtimeState === 'error' ? <WifiOff size={15} /> : <Wifi size={15} />}
             {runtimeStateLabel(robot.runtimeState)}
           </span>
-          <span className="session-id">会话：{robot.sessionId}</span>
+          <span className="session-id">人员：{robot.personId}</span>
           {currentUser ? (
             <span className="session-id user-chip">
               <UserRound size={14} />
               {currentUser.display_name || currentUser.username}
             </span>
           ) : null}
-          <label className="persona-picker" title={robot.selectedPersona?.prompt_style || '当前聊天角色'}>
-            <span>角色</span>
-            <select value={robot.selectedPersonaId} onChange={(event) => robot.setSelectedPersonaId(event.target.value)}>
-              <option value="">{robot.fallbackPersona?.display_name || '普通助手（系统默认）'}</option>
+          <label className="persona-picker" title={robot.selectedPersona?.prompt_style || '当前家属角色'}>
+            <span>家属角色</span>
+            <select value={robot.selectedRoleId} onChange={(event) => robot.setSelectedRoleId(event.target.value)}>
+              <option value="">{robot.fallbackPersona?.display_name || '家属陪伴（系统默认）'}</option>
               {robot.personas.map((persona) => (
                 <option key={persona.id} value={persona.id}>
                   {persona.display_name || persona.name}
@@ -76,7 +77,7 @@ export function ChatPage({ videoRef, currentUser, onLogout }: Props) {
 
       <section className="workspace-grid">
         <aside className="left-rail">
-          <AvatarPanel ref={videoRef} standbyVideoRef={standbyVideoRef} state={robot.avatarState} />
+          <AvatarPanel ref={videoRef} canvasRef={canvasRef} standbyVideoRef={standbyVideoRef} state={robot.avatarState} />
           <FaceControls onUpload={robot.uploadDigitalHumanFace} onReset={robot.resetDigitalHumanFace} />
           <VoiceCloneControls
             voiceStatus={robot.voiceStatus}
@@ -94,8 +95,8 @@ export function ChatPage({ videoRef, currentUser, onLogout }: Props) {
           </div>
           <div className="persona-voice-panel">
             <div className="persona-voice-head">
-              <strong>角色音色</strong>
-              <span>{robot.selectedPersona ? `${robot.selectedPersona.display_name || robot.selectedPersona.name}` : '系统默认普通助手'}</span>
+              <strong>家属音色</strong>
+              <span>{robot.selectedPersona ? `${robot.selectedPersona.display_name || robot.selectedPersona.name}` : '系统默认家属陪伴'}</span>
             </div>
             {robot.selectedPersona && !robot.selectedPersona.is_builtin ? (
               <div className="persona-voice-body">
@@ -120,12 +121,12 @@ export function ChatPage({ videoRef, currentUser, onLogout }: Props) {
                 </div>
               </div>
             ) : (
-              <p className="persona-voice-empty">未选择自定义角色，当前将使用系统默认音色。</p>
+              <p className="persona-voice-empty">未选择自定义家属角色，当前将使用系统默认音色。</p>
             )}
           </div>
           <div className="persona-voice-panel">
             <div className="persona-voice-head">
-              <strong>角色形象</strong>
+              <strong>家属形象</strong>
               <span>{robot.selectedPersona ? `${robot.selectedPersona.display_name || robot.selectedPersona.name}` : '系统默认数字人'}</span>
             </div>
             {robot.selectedPersona && !robot.selectedPersona.is_builtin ? (
@@ -138,7 +139,7 @@ export function ChatPage({ videoRef, currentUser, onLogout }: Props) {
                 </p>
                 {robot.selectedPersona.avatar_preview_url ? (
                   <div className="persona-avatar-preview">
-                    <img src={robot.selectedPersona.avatar_preview_url} alt={robot.selectedPersona.avatar_name || robot.selectedPersona.avatar_id || '角色形象预览'} />
+                    <img src={robot.selectedPersona.avatar_preview_url} alt={robot.selectedPersona.avatar_name || robot.selectedPersona.avatar_id || '家属形象预览'} />
                   </div>
                 ) : null}
                 <div className="persona-voice-actions">
@@ -161,13 +162,13 @@ export function ChatPage({ videoRef, currentUser, onLogout }: Props) {
                 </div>
               </div>
             ) : (
-              <p className="persona-voice-empty">未选择自定义角色，当前将使用系统默认数字人形象。</p>
+              <p className="persona-voice-empty">未选择自定义家属角色，当前将使用系统默认数字人形象。</p>
             )}
           </div>
           <div className="persona-voice-panel">
             <div className="persona-voice-head">
               <strong>上传素材与任务</strong>
-              <span>{robot.selectedPersona ? '支持当前角色' : '请先选择角色'}</span>
+              <span>{robot.selectedPersona ? '支持当前家属角色' : '请先选择家属角色'}</span>
             </div>
             {robot.selectedPersona && !robot.selectedPersona.is_builtin ? (
               <div className="persona-voice-body">
@@ -245,7 +246,7 @@ export function ChatPage({ videoRef, currentUser, onLogout }: Props) {
                 </div>
               </div>
             ) : (
-              <p className="persona-voice-empty">请选择自定义角色后再上传素材。</p>
+              <p className="persona-voice-empty">请选择自定义家属角色后再上传素材。</p>
             )}
           </div>
           <ChatWindow messages={robot.messages} />

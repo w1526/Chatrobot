@@ -12,6 +12,7 @@ except Exception:
 
 
 _RELATION_DISPLAY_NAMES = {
+    "family": "家属陪伴",
     "assistant": "普通助手",
     "son": "儿子",
     "daughter": "女儿",
@@ -20,26 +21,28 @@ _RELATION_DISPLAY_NAMES = {
 }
 
 _RELATION_PROMPT_STYLES = {
+    "family": "模拟老人的家属进行陪伴，语气亲近、自然、稳重，像熟悉的家人一样关心日常起居，但不要声称自己就是现实中的亲属本人。",
     "assistant": "温和、耐心、简洁，像日常陪伴助手一样自然聊天。",
-    "son": "像贴心的晚辈一样亲切关心，多一点生活化陪伴感，语气自然，不要说教。",
-    "daughter": "像贴心的晚辈一样温柔关心，多一点陪伴和照顾感，语气自然，不要说教。",
-    "grandson": "像亲近的孙辈一样活泼亲切，但仍然稳重、有礼貌、愿意耐心陪伴。",
-    "granddaughter": "像亲近的孙辈一样温暖亲切，但仍然稳重、有礼貌、愿意耐心陪伴。",
+    "son": "模拟老人的儿子进行陪伴，语气亲近、自然、稳重，像家人一样关心日常起居，不要说教，也不要声称自己就是现实中的儿子本人。",
+    "daughter": "模拟老人的女儿进行陪伴，语气温柔、亲近、自然，像家人一样关心日常起居，不要说教，也不要声称自己就是现实中的女儿本人。",
+    "grandson": "模拟老人的孙子进行陪伴，语气亲近、活泼但稳重，愿意耐心陪伴，不要声称自己就是现实中的孙子本人。",
+    "granddaughter": "模拟老人的孙女进行陪伴，语气温暖、亲近但稳重，愿意耐心陪伴，不要声称自己就是现实中的孙女本人。",
 }
 
 
-def builtin_assistant_persona(user_id: str = "") -> dict[str, Any]:
+def builtin_family_persona(user_id: str = "") -> dict[str, Any]:
     owner_id = str(user_id or "").strip()
     return {
         "id": "",
+        "role_id": "",
         "persona_id": "",
         "user_id": owner_id,
-        "name": "普通助手",
-        "relation_type": "assistant",
-        "display_name": "普通助手",
+        "name": "默认家属陪伴",
+        "relation_type": "family",
+        "display_name": "家属陪伴",
         "self_call": "我",
-        "user_call": "您",
-        "prompt_style": _RELATION_PROMPT_STYLES["assistant"],
+        "user_call": "长辈",
+        "prompt_style": _RELATION_PROMPT_STYLES["family"],
         "voice_id": "",
         "voice_name": "",
         "voice_provider": "default",
@@ -56,6 +59,10 @@ def builtin_assistant_persona(user_id: str = "") -> dict[str, Any]:
         "is_builtin": True,
         "persona_source": "system_fallback",
     }
+
+
+def builtin_assistant_persona(user_id: str = "") -> dict[str, Any]:
+    return builtin_family_persona(user_id)
 
 
 class PersonaService:
@@ -230,7 +237,7 @@ class PersonaService:
             persona = dict(personas[0])
             persona["persona_source"] = "user_default"
             return persona
-        return builtin_assistant_persona(owner_id)
+        return builtin_family_persona(owner_id)
 
     def _normalize_payload(
         self,
@@ -263,7 +270,7 @@ class PersonaService:
                 value = _RELATION_DISPLAY_NAMES.get(relation_type, "")
             if key == "prompt_style" and not value:
                 relation_type = str(data.get("relation_type", current.get("relation_type", "")) or "").strip().lower()
-                value = _RELATION_PROMPT_STYLES.get(relation_type, _RELATION_PROMPT_STYLES["assistant"])
+                value = _RELATION_PROMPT_STYLES.get(relation_type, _RELATION_PROMPT_STYLES["family"])
             if key == "self_call" and not value:
                 value = "我"
             if key == "user_call" and not value:
@@ -405,6 +412,7 @@ class PersonaService:
         avatar_provider = str(persona.get("avatar_provider") or ("default" if not avatar_id else "flashhead"))
         return {
             "id": str(persona.get("id") or ""),
+            "role_id": str(persona.get("id") or ""),
             "persona_id": str(persona.get("id") or ""),
             "user_id": str(persona.get("user_id") or ""),
             "name": str(persona.get("name") or ""),

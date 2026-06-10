@@ -74,6 +74,17 @@ class AuthStore:
                     FOREIGN KEY(grantee_user_id) REFERENCES users(id) ON DELETE CASCADE
                 );
 
+                CREATE TABLE IF NOT EXISTS device_bindings (
+                    device_sn TEXT PRIMARY KEY,
+                    person_id TEXT NOT NULL,
+                    elder_info_json TEXT NOT NULL DEFAULT '{}',
+                    status TEXT NOT NULL DEFAULT 'active',
+                    created_at TEXT NOT NULL,
+                    updated_at TEXT NOT NULL,
+                    last_seen_at TEXT NOT NULL,
+                    FOREIGN KEY(person_id) REFERENCES users(id) ON DELETE CASCADE
+                );
+
                 CREATE TABLE IF NOT EXISTS personas (
                     id TEXT PRIMARY KEY,
                     user_id TEXT NOT NULL,
@@ -269,6 +280,66 @@ class AuthStore:
         except sqlite3.IntegrityError as exc:
             raise UserAlreadyExists("session_id_conflicts_with_existing_user") from exc
         return self.get_user(clean_session_id) or {}
+
+    def get_device_binding(self, device_sn: str) -> dict[str, Any] | None:
+        clean_device_sn = str(device_sn or "").strip()
+        if not clean_device_sn:
+            return None
+        with self._lock, self._connect() as conn:
+            row = conn.execute(
+                "SELECT * FROM device_bindings WHERE device_sn = ?",
+                (clean_device_sn,),
+            ).fetchone()
+        return row_to_dict(row)
+
+    def upsert_device_binding(
+        self,
+        device_sn: str,
+        person_id: str,
+        elder_info: dict[str, Any] | None = None,
+        *,
+        status: str = "active",
+    ) -> dict[str, Any]:
+        clean_device_sn = str(device_sn or "").strip()
+        clean_person_id = str(person_id or "").strip()
+        status_value = str(status or "active").strip() or "active"
+        if not clean_device_sn:
+            raise ValueError("device_sn_required")
+        if not clean_person_id:
+            raise ValueError("person_id_required")
+        now = utc_now_iso()
+        elder_info_json = json.dumps(elder_info or {}, ensure_ascii=False, sort_keys=True)
+        with self._lock, self._connect() as conn:
+            conn.execute(
+                """
+                INSERT INTO device_bindings (
+                    device_sn, person_id, elder_info_json, status,
+                    created_at, updated_at, last_seen_at
+                ) VALUES (?, ?, ?, ?, ?, ?, ?)
+                ON CONFLICT(device_sn) DO UPDATE SET
+                    person_id = excluded.person_id,
+                    elder_info_json = excluded.elder_info_json,
+                    status = excluded.status,
+                    updated_at = excluded.updated_at,
+                    last_seen_at = excluded.last_seen_at
+                """,
+                (clean_device_sn, clean_person_id, elder_info_json, status_value, now, now, now),
+            )
+            conn.commit()
+        return self.get_device_binding(clean_device_sn) or {}
+
+    def mark_device_binding_seen(self, device_sn: str) -> dict[str, Any] | None:
+        clean_device_sn = str(device_sn or "").strip()
+        if not clean_device_sn:
+            return None
+        now = utc_now_iso()
+        with self._lock, self._connect() as conn:
+            conn.execute(
+                "UPDATE device_bindings SET last_seen_at = ? WHERE device_sn = ?",
+                (now, clean_device_sn),
+            )
+            conn.commit()
+        return self.get_device_binding(clean_device_sn)
 
     def get_user(self, user_id: str) -> dict[str, Any] | None:
         with self._lock, self._connect() as conn:

@@ -70,8 +70,6 @@ const modeLabels: Record<string, string> = {
   '2d_clone': '2D 克隆模式',
   musetalk: 'MuseTalk',
   musetalk_v15: 'MuseTalk V1.5',
-  livetalking: 'LiveTalking',
-  livetalking_musetalk: 'MuseTalk 实时模式',
   realtime_2d: '2D 实时模式',
 };
 
@@ -105,7 +103,7 @@ const displayKeyLabels: Record<string, string> = {
   detail: '详情',
   state: '运行状态',
   type: '事件类型',
-  session_id: '会话编号',
+  person_id: '人员编号',
   flashhead_session_id: 'FlashHead 会话编号',
   segment_index: '片段序号',
   chunk_index: '分块序号',
@@ -229,7 +227,7 @@ export function isFlashHeadMode(mode: unknown): boolean {
 }
 
 export function isRealtimeMode(mode: unknown): boolean {
-  return ['musetalk', 'musetalk_v15', 'livetalking', 'livetalking_musetalk', 'realtime_2d'].includes(String(mode || '').toLowerCase());
+  return ['musetalk', 'musetalk_v15', 'realtime_2d'].includes(String(mode || '').toLowerCase());
 }
 
 export function runtimeStateLabel(state: unknown): string {

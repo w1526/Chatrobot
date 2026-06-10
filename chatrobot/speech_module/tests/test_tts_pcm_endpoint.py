@@ -43,11 +43,71 @@ class TTSPCMEndpointTest(unittest.TestCase):
             return payload
 
         main._dashscope_synthesize_audio = fake_synthesize_audio
-        main._dashscope_create_voice = lambda audio_path, preferred_name: {
-            'voice': 'voice-unit-test',
-            'target_model': main.DASHSCOPE_TTS_CLONE_MODEL,
-            'request_id': 'req-unit-test',
-        }
+        self.created_voice_calls = []
+
+        def fake_create_voice(audio_path, preferred_name, target_model=None):
+            self.created_voice_calls.append({
+                'audio_path': str(audio_path),
+                'preferred_name': preferred_name,
+                'target_model': target_model or main.DASHSCOPE_TTS_CLONE_MODEL,
+            })
+            return {
+                'voice': 'voice-unit-test',
+                'target_model': target_model or main.DASHSCOPE_TTS_CLONE_MODEL,
+                'request_id': 'req-unit-test',
+            }
+
+        main._dashscope_create_voice = fake_create_voice
+
+        class FakeAudioFormat:
+            PCM_24000HZ_MONO_16BIT = 'pcm_24k'
+
+        self.realtime_updates = []
+
+        class FakeRealtimeCallback:
+            def on_open(self):
+                pass
+
+            def on_close(self, close_status_code, close_msg):
+                pass
+
+            def on_event(self, response):
+                pass
+
+        test_self = self
+
+        class FakeRealtimeSynthesizer:
+            def __init__(self, model, callback, url):
+                test_self.realtime_updates.append({'model': model, 'url': url, 'updates': []})
+                self.callback = callback
+
+            def connect(self):
+                self.callback.on_open()
+                self.callback.on_event({'type': 'session.created', 'session': {'id': 'rt-session'}})
+
+            def update_session(self, **kwargs):
+                test_self.realtime_updates[-1]['updates'].append(kwargs)
+
+            def append_text(self, text):
+                pcm_b64 = base64.b64encode(b'\x00\x00\x10\x00').decode('ascii')
+                self.callback.on_event({'type': 'response.audio.delta', 'delta': pcm_b64})
+
+            def finish(self):
+                self.callback.on_event({'type': 'response.done'})
+                self.callback.on_event({'type': 'session.finished'})
+
+        self.orig_realtime_import_error = main.DASHSCOPE_REALTIME_IMPORT_ERROR
+        self.orig_dashscope = main.dashscope
+        self.orig_qwen_realtime = main.QwenTtsRealtime
+        self.orig_realtime_callback = main.QwenTtsRealtimeCallback
+        self.orig_audio_format = main.AudioFormat
+        self.orig_api_key = main.DASHSCOPE_API_KEY
+        main.DASHSCOPE_REALTIME_IMPORT_ERROR = None
+        main.dashscope = type('FakeDashscope', (), {'api_key': '', 'base_websocket_api_url': ''})()
+        main.QwenTtsRealtime = FakeRealtimeSynthesizer
+        main.QwenTtsRealtimeCallback = FakeRealtimeCallback
+        main.AudioFormat = FakeAudioFormat
+        main.DASHSCOPE_API_KEY = 'unit-test-key'
 
         async def direct_to_thread(func, /, *args, **kwargs):
             return func(*args, **kwargs)
@@ -58,6 +118,12 @@ class TTSPCMEndpointTest(unittest.TestCase):
         main._dashscope_synthesize_audio = self.orig_synthesize
         main._dashscope_create_voice = self.orig_create_voice
         main.asyncio.to_thread = self.orig_to_thread
+        main.DASHSCOPE_REALTIME_IMPORT_ERROR = self.orig_realtime_import_error
+        main.dashscope = self.orig_dashscope
+        main.QwenTtsRealtime = self.orig_qwen_realtime
+        main.QwenTtsRealtimeCallback = self.orig_realtime_callback
+        main.AudioFormat = self.orig_audio_format
+        main.DASHSCOPE_API_KEY = self.orig_api_key
         main.VOICE_PROFILE_CACHE.clear()
         main.VOICE_PROFILE_CACHE.update(self.orig_cache)
         main.VOICE_PROFILE_CACHE_ORDER[:] = self.orig_cache_order
@@ -116,6 +182,50 @@ class TTSPCMEndpointTest(unittest.TestCase):
         self.assertEqual(data['channels'], 1)
         self.assertEqual(data['format'], 'pcm_s16le')
         self.assertGreater(len(base64.b64decode(data['pcm_b64'])), 0)
+
+    def test_prepare_voice_profile_accepts_realtime_target_model(self):
+        ref = main.QWEN_TTS_OUTPUT_DIR / 'fake-realtime-ref.wav'
+        ref.parent.mkdir(parents=True, exist_ok=True)
+        ref.write_bytes(b'RIFF0000WAVE')
+        try:
+            data = main._prepare_voice_profile(
+                ref,
+                'voice-profile-realtime',
+                '',
+                'Chinese',
+                True,
+                target_model='qwen3-tts-vc-realtime-2026-01-15',
+            )
+        finally:
+            ref.unlink(missing_ok=True)
+
+        self.assertTrue(data['ok'])
+        self.assertEqual(data['voice_profile_id'], 'voice-profile-realtime')
+        self.assertEqual(data['voice'], 'voice-unit-test')
+        self.assertEqual(data['target_model'], 'qwen3-tts-vc-realtime-2026-01-15')
+        self.assertEqual(self.created_voice_calls[-1]['target_model'], 'qwen3-tts-vc-realtime-2026-01-15')
+
+    def test_realtime_voice_clone_stream_uses_vc_realtime_model(self):
+        req = main.TTSRequest(
+            text='你好。',
+            speaker='default',
+            emotion='neutral',
+            voice_id='dashscope-realtime-clone-voice',
+            voice_provider='qwen3_tts_vc_realtime',
+        )
+
+        events = list(main._dashscope_realtime_stream_events(req))
+
+        self.assertEqual(self.realtime_updates[-1]['model'], main.DASHSCOPE_TTS_VC_REALTIME_MODEL)
+        update = self.realtime_updates[-1]['updates'][0]
+        self.assertEqual(update['voice'], 'dashscope-realtime-clone-voice')
+        self.assertNotIn('instructions', update)
+        self.assertNotIn('optimize_instructions', update)
+        self.assertIn('audio_meta', [event['type'] for event in events])
+        self.assertIn('audio_chunk', [event['type'] for event in events])
+        end = [event for event in events if event['type'] == 'tts_segment_end'][-1]
+        self.assertEqual(end['voice_provider_used'], 'qwen3_tts_vc_realtime')
+        self.assertEqual(end['model'], main.DASHSCOPE_TTS_VC_REALTIME_MODEL)
 
 
 if __name__ == '__main__':

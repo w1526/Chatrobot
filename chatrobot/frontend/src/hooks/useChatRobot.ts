@@ -2,7 +2,7 @@ import { useCallback, useEffect, useMemo, useRef, useState, type RefObject } fro
 import type { ChatMessage, Persona, PersonaAvatarAsset, PersonaVoiceAsset, ReminderItem, StatusCardState, StatusKind, StreamEvent } from '../types';
 import { bindPersonaAvatar, bindPersonaVoice, clearPersonaAvatar, clearPersonaVoice, consumeNdjsonStream, fetchAuthenticatedObjectUrl, getFaceStatus, getMemoryHealth, getPersonaAssets, getPersonas, getReminders, getVoiceStatus, pollReminders, resetFace, resetVoiceReference, sendAudioChunk, sendAudioStream, sendTextStream, uploadFace, uploadPersonaAvatarAsset, uploadPersonaVoiceAsset, uploadVoiceReference } from '../services/api';
 import { asDisplay, assetStatusLabel, digitalHumanEngineLabel, publicUrl } from '../services/format';
-import { getSessionId } from '../config';
+import { getPersonId } from '../config';
 import { useTtsPlayer } from './useTtsPlayer';
 import { useAvatarQueue } from './useAvatarQueue';
 
@@ -70,8 +70,9 @@ export function useChatRobot(
   videoRef: RefObject<HTMLVideoElement | null>,
   userId?: string,
   standbyVideoRef?: RefObject<HTMLVideoElement | null>,
+  canvasRef?: RefObject<HTMLCanvasElement | null>,
 ) {
-  const [sessionId, setSessionId] = useState(() => getSessionId(userId));
+  const [personId, setPersonId] = useState(() => getPersonId(userId));
   const [messages, setMessages] = useState<ChatMessage[]>([]);
   const [statuses, setStatuses] = useState<Record<string, StatusCardState>>(defaultStatuses);
   const [debugLog, setDebugLog] = useState<StreamEvent[]>([]);
@@ -86,7 +87,7 @@ export function useChatRobot(
   const [personas, setPersonas] = useState<Persona[]>([]);
   const [fallbackPersona, setFallbackPersona] = useState<Persona | null>(null);
   const [sessionFaceUrl, setSessionFaceUrl] = useState('');
-  const [selectedPersonaId, setSelectedPersonaId] = useState('');
+  const [selectedRoleId, setSelectedRoleId] = useState('');
   const [personaVoiceDraft, setPersonaVoiceDraft] = useState('');
   const [personaVoiceBusy, setPersonaVoiceBusy] = useState(false);
   const [personaAvatarDraft, setPersonaAvatarDraft] = useState('');
@@ -113,7 +114,7 @@ export function useChatRobot(
   const speakingRef = useRef(false);
   const partialInFlightRef = useRef(false);
   const streamedPcmSegmentIdsRef = useRef(new Set<number>());
-  const avatar = useAvatarQueue(videoRef, standbyVideoRef);
+  const avatar = useAvatarQueue(videoRef, standbyVideoRef, canvasRef);
   const avatarFaceObjectUrlRef = useRef('');
 
   const setStatus = useCallback((key: string, status: StatusKind, badge: string, detail: unknown) => {
@@ -158,26 +159,26 @@ export function useChatRobot(
   }, [avatar, tts]);
 
   const refreshReminders = useCallback(async () => {
-    const data = await getReminders(sessionId).catch(() => ({ items: [] }));
+    const data = await getReminders(personId).catch(() => ({ items: [] }));
     const items = Array.isArray(data.items) ? data.items as ReminderItem[] : [];
     setReminders(items);
-  }, [sessionId]);
+  }, [personId]);
 
   const refreshPersonas = useCallback(async () => {
     const data = await getPersonas(false).catch(() => null);
     if (!data) {
       setPersonas([]);
       setFallbackPersona(null);
-      setSelectedPersonaId('');
+      setSelectedRoleId('');
       return;
     }
     const items = Array.isArray(data.items) ? data.items.filter((item) => item?.is_active) : [];
     const nextFallback = data.fallback_persona || null;
     setPersonas(items);
     setFallbackPersona(nextFallback);
-    setSelectedPersonaId((prev) => {
+    setSelectedRoleId((prev) => {
       if (prev && items.some((item) => item.id === prev)) return prev;
-      const activeId = String(data.active_persona?.id || data.default_persona_id || '');
+      const activeId = String(data.active_persona?.role_id || data.active_persona?.id || data.default_role_id || data.default_persona_id || '');
       return items.some((item) => item.id === activeId) ? activeId : '';
     });
   }, []);
@@ -284,6 +285,7 @@ export function useChatRobot(
 
   const sendText = useCallback(async (text: string) => {
     const clean = text.trim();
+    if (busy) return;
     if (!clean) return;
     const turnId = await beginTurn();
     resetPanels();
@@ -296,7 +298,7 @@ export function useChatRobot(
     const controller = new AbortController();
     abortRef.current = controller;
     try {
-      const resp = await sendTextStream(sessionId, clean, controller.signal, selectedPersonaId || undefined);
+      const resp = await sendTextStream(personId, clean, controller.signal, selectedRoleId || undefined);
       if (!resp.ok) throw new Error(`服务状态码 ${resp.status}`);
       await consumeNdjsonStream(resp, async (event) => {
         if (currentTurnRef.current !== turnId) return;
@@ -314,7 +316,7 @@ export function useChatRobot(
         setRuntimeState('idle');
       }
     }
-  }, [appendMessage, beginTurn, handleEvent, resetPanels, selectedPersonaId, sessionId, setStatus]);
+  }, [appendMessage, beginTurn, busy, handleEvent, resetPanels, selectedRoleId, personId, setStatus]);
 
   const sendAudioBlob = useCallback(async (blob: Blob) => {
     const turnId = await beginTurn();
@@ -326,7 +328,7 @@ export function useChatRobot(
     const controller = new AbortController();
     abortRef.current = controller;
     try {
-      const resp = await sendAudioStream(sessionId, blob, controller.signal, selectedPersonaId || undefined);
+      const resp = await sendAudioStream(personId, blob, controller.signal, selectedRoleId || undefined);
       if (!resp.ok) throw new Error(`服务状态码 ${resp.status}`);
       await consumeNdjsonStream(resp, async (event) => {
         if (currentTurnRef.current !== turnId) return;
@@ -344,7 +346,7 @@ export function useChatRobot(
         setRuntimeState('idle');
       }
     }
-  }, [appendMessage, beginTurn, handleEvent, resetPanels, selectedPersonaId, sessionId, setStatus]);
+  }, [appendMessage, beginTurn, handleEvent, resetPanels, selectedRoleId, personId, setStatus]);
 
   const currentRms = useCallback(() => {
     const analyser = analyserRef.current;
@@ -375,13 +377,13 @@ export function useChatRobot(
     }
     try {
       const resp = await sendAudioChunk(
-        sessionId,
+        personId,
         blob,
         chunkId,
         isFinal,
         true,
         isFinal ? controller?.signal : undefined,
-        selectedPersonaId || undefined,
+        selectedRoleId || undefined,
       );
       if (!resp.ok) throw new Error(`服务状态码 ${resp.status}`);
       if (isFinal) {
@@ -403,7 +405,7 @@ export function useChatRobot(
         setRuntimeState('idle');
       }
     }
-  }, [appendMessage, beginTurn, handleEvent, selectedPersonaId, sessionId, setStatus]);
+  }, [appendMessage, beginTurn, handleEvent, selectedRoleId, personId, setStatus]);
 
   const stopSpeechSegment = useCallback(() => {
     const recorder = mediaRecorderRef.current;
@@ -514,19 +516,19 @@ export function useChatRobot(
   }, [recording, setStatus, startRecording, stopRecording]);
 
   const uploadDigitalHumanFace = useCallback(async (file: File) => {
-    const data = await uploadFace(sessionId, file);
+    const data = await uploadFace(personId, file);
     const imageUrl = String(data.image_url || (data.profile as Record<string, unknown> | undefined)?.image_url || '');
     setSessionFaceUrl(imageUrl);
     setStatus('avatar', 'success', '头像已启用', '下一轮 FlashHead 会话会使用该参考照片。');
-  }, [sessionId, setStatus]);
+  }, [personId, setStatus]);
 
   const resetDigitalHumanFace = useCallback(async () => {
-    await resetFace(sessionId);
+    await resetFace(personId);
     setSessionFaceUrl('');
-  }, [sessionId]);
+  }, [personId]);
 
   const refreshVoiceStatus = useCallback(async () => {
-    const data = await getVoiceStatus(sessionId).catch(() => null);
+    const data = await getVoiceStatus(personId).catch(() => null);
     if (!data) {
       setVoiceCloneEnabled(false);
       setVoiceStatus('状态未知');
@@ -535,11 +537,11 @@ export function useChatRobot(
     const enabled = !!data.voice_clone_enabled;
     setVoiceCloneEnabled(enabled);
     setVoiceStatus(enabled ? '克隆音色已启用' : '默认音色');
-  }, [sessionId]);
+  }, [personId]);
 
   const uploadVoiceCloneReference = useCallback(async (file: Blob, filename: string, refText: string) => {
     try {
-      const data = await uploadVoiceReference(sessionId, file, refText, filename);
+      const data = await uploadVoiceReference(personId, file, refText, filename);
       const voiceId = data.voice_id || String(data.profile?.voice_id || '');
       setVoiceCloneEnabled(true);
       setVoiceStatus('克隆音色已启用');
@@ -549,11 +551,11 @@ export function useChatRobot(
       setStatus('tts', 'error', '语音克隆失败', error instanceof Error ? error.message : String(error));
       throw error;
     }
-  }, [refreshVoiceStatus, sessionId, setStatus]);
+  }, [refreshVoiceStatus, personId, setStatus]);
 
   const resetVoiceCloneReference = useCallback(async () => {
     try {
-      await resetVoiceReference(sessionId);
+      await resetVoiceReference(personId);
       setVoiceCloneEnabled(false);
       setVoiceStatus('默认音色');
       setStatus('tts', 'success', '已恢复默认音色', '当前会话已切回系统默认音色。');
@@ -562,14 +564,14 @@ export function useChatRobot(
       setStatus('tts', 'error', '恢复默认音色失败', error instanceof Error ? error.message : String(error));
       throw error;
     }
-  }, [refreshVoiceStatus, sessionId, setStatus]);
+  }, [refreshVoiceStatus, personId, setStatus]);
 
   const refreshFace = useCallback(async () => {
-    const data = await getFaceStatus(sessionId).catch(() => ({}));
+    const data = await getFaceStatus(personId).catch(() => ({}));
     const faceData = data as Record<string, unknown>;
     const profile = faceData.custom_face_enabled ? faceData.profile as Record<string, unknown> : null;
     setSessionFaceUrl(String(profile?.image_url || ''));
-  }, [sessionId]);
+  }, [personId]);
 
   const refreshMemoryHealth = useCallback(async () => {
     const data = await getMemoryHealth().catch((error) => ({ error: error instanceof Error ? error.message : String(error) }));
@@ -577,12 +579,12 @@ export function useChatRobot(
   }, []);
 
   const updateSelectedPersonaVoice = useCallback(async () => {
-    if (!selectedPersonaId) return;
+    if (!selectedRoleId) return;
     const voiceId = personaVoiceDraft.trim();
     if (!voiceId) {
-      await clearPersonaVoice(selectedPersonaId);
+      await clearPersonaVoice(selectedRoleId);
     } else {
-      await bindPersonaVoice(selectedPersonaId, {
+      await bindPersonaVoice(selectedRoleId, {
         voice_id: voiceId,
         voice_name: voiceId,
         voice_provider: 'qwen3_tts',
@@ -590,22 +592,22 @@ export function useChatRobot(
       });
     }
     await refreshPersonas();
-  }, [personaVoiceDraft, refreshPersonas, selectedPersonaId]);
+  }, [personaVoiceDraft, refreshPersonas, selectedRoleId]);
 
   const clearSelectedPersonaVoice = useCallback(async () => {
-    if (!selectedPersonaId) return;
-    await clearPersonaVoice(selectedPersonaId);
+    if (!selectedRoleId) return;
+    await clearPersonaVoice(selectedRoleId);
     await refreshPersonas();
-  }, [refreshPersonas, selectedPersonaId]);
+  }, [refreshPersonas, selectedRoleId]);
 
   const updateSelectedPersonaAvatar = useCallback(async () => {
-    if (!selectedPersonaId) return;
+    if (!selectedRoleId) return;
     const avatarId = personaAvatarDraft.trim();
-    const currentAvatarProvider = personas.find((item) => item.id === selectedPersonaId)?.avatar_provider || 'flashhead';
+    const currentAvatarProvider = personas.find((item) => item.id === selectedRoleId)?.avatar_provider || 'flashhead';
     if (!avatarId) {
-      await clearPersonaAvatar(selectedPersonaId);
+      await clearPersonaAvatar(selectedRoleId);
     } else {
-      await bindPersonaAvatar(selectedPersonaId, {
+      await bindPersonaAvatar(selectedRoleId, {
         avatar_id: avatarId,
         avatar_name: avatarId,
         avatar_provider: currentAvatarProvider,
@@ -614,25 +616,25 @@ export function useChatRobot(
       });
     }
     await refreshPersonas();
-  }, [personaAvatarDraft, personaAvatarPreviewDraft, personas, refreshPersonas, selectedPersonaId]);
+  }, [personaAvatarDraft, personaAvatarPreviewDraft, personas, refreshPersonas, selectedRoleId]);
 
   const clearSelectedPersonaAvatar = useCallback(async () => {
-    if (!selectedPersonaId) return;
-    await clearPersonaAvatar(selectedPersonaId);
+    if (!selectedRoleId) return;
+    await clearPersonaAvatar(selectedRoleId);
     await refreshPersonas();
-  }, [refreshPersonas, selectedPersonaId]);
+  }, [refreshPersonas, selectedRoleId]);
 
   const refreshPersonaAssets = useCallback(async () => {
-    if (!selectedPersonaId) {
+    if (!selectedRoleId) {
       setPersonaAssets({ voices: [], avatars: [] });
       return;
     }
-    const data = await getPersonaAssets(selectedPersonaId).catch(() => ({ voices: [], avatars: [] }));
+    const data = await getPersonaAssets(selectedRoleId).catch(() => ({ voices: [], avatars: [] }));
     setPersonaAssets({
       voices: Array.isArray(data.voices) ? data.voices : [],
       avatars: Array.isArray(data.avatars) ? data.avatars : [],
     });
-  }, [selectedPersonaId]);
+  }, [selectedRoleId]);
 
   const interrupt = useCallback(() => {
     currentTurnRef.current += 1;
@@ -650,13 +652,13 @@ export function useChatRobot(
   }, [avatar, setStatus, tts]);
 
   useEffect(() => {
-    const nextSessionId = getSessionId(userId);
-    setSessionId((prev) => (prev === nextSessionId ? prev : nextSessionId));
+    const nextPersonId = getPersonId(userId);
+    setPersonId((prev) => (prev === nextPersonId ? prev : nextPersonId));
   }, [userId]);
 
   const selectedPersona = useMemo(
-    () => personas.find((item) => item.id === selectedPersonaId) || (selectedPersonaId ? null : fallbackPersona),
-    [fallbackPersona, personas, selectedPersonaId],
+    () => personas.find((item) => item.id === selectedRoleId) || (selectedRoleId ? null : fallbackPersona),
+    [fallbackPersona, personas, selectedRoleId],
   );
   const selectedPersonaAvatarPreview = selectedPersona?.avatar_preview_url || '';
 
@@ -726,7 +728,7 @@ export function useChatRobot(
 
   useEffect(() => {
     const timer = window.setInterval(() => {
-      void pollReminders(sessionId).then((data) => {
+      void pollReminders(personId).then((data) => {
         const items = Array.isArray(data.reminders) ? data.reminders as ReminderItem[] : [];
         if (items.length) setReminders(items);
         if (data.should_speak && data.message_hint) {
@@ -737,10 +739,10 @@ export function useChatRobot(
       }).catch(() => undefined);
     }, 15000);
     return () => window.clearInterval(timer);
-  }, [appendMessage, refreshReminders, sessionId, setStatus]);
+  }, [appendMessage, refreshReminders, personId, setStatus]);
 
   useEffect(() => {
-    if (!selectedPersonaId) {
+    if (!selectedRoleId) {
       setPersonaAssets({ voices: [], avatars: [] });
       return undefined;
     }
@@ -749,26 +751,26 @@ export function useChatRobot(
       void refreshPersonaAssets();
     }, 2500);
     return () => window.clearInterval(timer);
-  }, [refreshPersonaAssets, selectedPersonaId]);
+  }, [refreshPersonaAssets, selectedRoleId]);
 
   const saveSelectedPersonaVoice = useCallback(async () => {
     try {
       setPersonaVoiceBusy(true);
       await updateSelectedPersonaVoice();
-      setStatus('tts', 'success', '音色已更新', selectedPersonaId ? `角色音色绑定已保存：${personaVoiceDraft.trim() || '默认音色'}` : '未选择角色');
+      setStatus('tts', 'success', '音色已更新', selectedRoleId ? `家属音色绑定已保存：${personaVoiceDraft.trim() || '默认音色'}` : '未选择家属角色');
     } catch (error) {
       setStatus('tts', 'error', '音色保存失败', error instanceof Error ? error.message : String(error));
     } finally {
       setPersonaVoiceBusy(false);
     }
-  }, [personaVoiceDraft, selectedPersonaId, setStatus, updateSelectedPersonaVoice]);
+  }, [personaVoiceDraft, selectedRoleId, setStatus, updateSelectedPersonaVoice]);
 
   const resetSelectedPersonaVoice = useCallback(async () => {
     try {
       setPersonaVoiceBusy(true);
       await clearSelectedPersonaVoice();
       setPersonaVoiceDraft('');
-      setStatus('tts', 'success', '已恢复默认', '当前角色已恢复系统默认音色');
+      setStatus('tts', 'success', '已恢复默认', '当前家属角色已恢复系统默认音色');
     } catch (error) {
       setStatus('tts', 'error', '恢复默认失败', error instanceof Error ? error.message : String(error));
     } finally {
@@ -780,13 +782,13 @@ export function useChatRobot(
     try {
       setPersonaAvatarBusy(true);
       await updateSelectedPersonaAvatar();
-      setStatus('avatar', 'success', '形象已更新', selectedPersonaId ? `角色形象绑定已保存：${personaAvatarDraft.trim() || '默认形象'}` : '未选择角色');
+      setStatus('avatar', 'success', '形象已更新', selectedRoleId ? `家属形象绑定已保存：${personaAvatarDraft.trim() || '默认形象'}` : '未选择家属角色');
     } catch (error) {
       setStatus('avatar', 'error', '形象保存失败', error instanceof Error ? error.message : String(error));
     } finally {
       setPersonaAvatarBusy(false);
     }
-  }, [personaAvatarDraft, selectedPersonaId, setStatus, updateSelectedPersonaAvatar]);
+  }, [personaAvatarDraft, selectedRoleId, setStatus, updateSelectedPersonaAvatar]);
 
   const resetSelectedPersonaAvatar = useCallback(async () => {
     try {
@@ -794,7 +796,7 @@ export function useChatRobot(
       await clearSelectedPersonaAvatar();
       setPersonaAvatarDraft('');
       setPersonaAvatarPreviewDraft('');
-      setStatus('avatar', 'success', '已恢复默认', '当前角色已恢复系统默认数字人形象');
+      setStatus('avatar', 'success', '已恢复默认', '当前家属角色已恢复系统默认数字人形象');
     } catch (error) {
       setStatus('avatar', 'error', '恢复默认失败', error instanceof Error ? error.message : String(error));
     } finally {
@@ -803,11 +805,11 @@ export function useChatRobot(
   }, [clearSelectedPersonaAvatar, setStatus]);
 
   const uploadSelectedPersonaVoiceSample = useCallback(async (file: File) => {
-    if (!selectedPersonaId) return;
+    if (!selectedRoleId) return;
     try {
       setPersonaVoiceUploadBusy(true);
       const result = await uploadPersonaVoiceAsset(
-        selectedPersonaId,
+        selectedRoleId,
         file,
         personaAssetConsentConfirmed,
         file.name.replace(/\.[^.]+$/, ''),
@@ -821,14 +823,14 @@ export function useChatRobot(
     } finally {
       setPersonaVoiceUploadBusy(false);
     }
-  }, [personaAssetConsentConfirmed, refreshPersonaAssets, refreshPersonas, selectedPersona?.voice_provider, selectedPersonaId, setStatus]);
+  }, [personaAssetConsentConfirmed, refreshPersonaAssets, refreshPersonas, selectedPersona?.voice_provider, selectedRoleId, setStatus]);
 
   const uploadSelectedPersonaAvatarImage = useCallback(async (file: File) => {
-    if (!selectedPersonaId) return;
+    if (!selectedRoleId) return;
     try {
       setPersonaAvatarUploadBusy(true);
       const result = await uploadPersonaAvatarAsset(
-        selectedPersonaId,
+        selectedRoleId,
         file,
         personaAssetConsentConfirmed,
         file.name.replace(/\.[^.]+$/, ''),
@@ -842,13 +844,13 @@ export function useChatRobot(
     } finally {
       setPersonaAvatarUploadBusy(false);
     }
-  }, [personaAssetConsentConfirmed, refreshPersonaAssets, refreshPersonas, selectedPersona?.avatar_provider, selectedPersonaId, setStatus]);
+  }, [personaAssetConsentConfirmed, refreshPersonaAssets, refreshPersonas, selectedPersona?.avatar_provider, selectedRoleId, setStatus]);
 
   const statusList = useMemo(() => Object.values(statuses), [statuses]);
   const canInterrupt = busy || tts.status === 'playing' || avatar.state.playing || avatar.state.queueSize > 0;
 
   return {
-    sessionId,
+    personId,
     messages,
     statusList,
     statuses,
@@ -865,7 +867,7 @@ export function useChatRobot(
     personas,
     fallbackPersona,
     selectedPersona,
-    selectedPersonaId,
+    selectedRoleId,
     personaVoiceDraft,
     personaVoiceBusy,
     personaAvatarDraft,
@@ -878,7 +880,7 @@ export function useChatRobot(
     avatarState: avatar.state,
     sendText,
     sendAudioBlob,
-    setSelectedPersonaId,
+    setSelectedRoleId,
     setPersonaVoiceDraft,
     saveSelectedPersonaVoice,
     clearSelectedPersonaVoice: resetSelectedPersonaVoice,

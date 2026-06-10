@@ -248,6 +248,7 @@ h3 {
 
 .face-preview,
 .avatar-video,
+.avatar-frame-canvas,
 .synthetic-face {
   position: absolute;
   inset: 0;
@@ -256,8 +257,16 @@ h3 {
 }
 
 .face-preview,
-.avatar-video {
+.avatar-video,
+.avatar-frame-canvas {
   object-fit: cover;
+}
+
+.avatar-frame-canvas {
+  opacity: 0;
+  z-index: 3;
+  transition: opacity 120ms ease;
+  pointer-events: none;
 }
 
 .avatar-video {
@@ -275,6 +284,15 @@ h3 {
 .avatar-stage.has-video .avatar-video.is-standby {
   opacity: 0;
   z-index: 1;
+}
+
+.avatar-stage.has-frame-stream .avatar-frame-canvas {
+  opacity: 1;
+}
+
+.avatar-stage.has-frame-stream .avatar-video {
+  opacity: 0;
+  pointer-events: none;
 }
 
 .avatar-stage.has-video .synthetic-face,

@@ -31,7 +31,7 @@ ChatRobot 是一套**独立的认知服务**（默认 `http://<host>:8002`，NDJ
 | 音箱 TTS 推送 | ⚠️ stub | `IotSpeakerDO`/`IotSpeakerCallDO` + `AppIotSpeakerController.send`；`IotSpeakerServiceImpl.sendCall` 3 秒定时器假装"已响应" | 接真推送（端侧或 ChatRobot），按需 |
 | §3 聊天 | ⚠️ 表已建、无人写 | `AiConversationMessageDO`（sessionId/intent/tokens/latency 字段齐全）+ `AiConversationApi` | 端侧直连 8002，`done` 事件回写流水 |
 | §6 体征 | ✅ 已通到 health | `vendor/perceptor/webhook/handler/VitalSignsDataEventHandler` → `healthVitalSignApi.reportByDevice`，映射 `HeartRate/BreathRate/BodyShake/onBed`（`HealthMetricCodeEnum`），未绑老人即丢弃 | 落 health 后**加一路**转发 `sensors/units/ingest` |
-| §2 认证 / 会话 + ChatRobot client | ❌ 全仓 0 引用 8002 | — | 新建 `ai/vendor/chatrobot` + 配置 + 1-044-004 错误码；`session_id` 命名空间 + 后端代换 token |
+| §2 认证 / 身份 + ChatRobot client | ❌ 全仓 0 引用 8002 | — | 新建 `ai/vendor/chatrobot` + 配置 + 1-044-004 错误码；`person_id` 命名空间 + 后端代换 token |
 
 > 注：现有 `iot_device` **没有 per-device secret**（仅产品级 `product_secret` + 扫码 `product_key`+`device_sn` 预检），端侧 app 鉴权需补一环，见 §3.3。
 
@@ -58,7 +58,7 @@ flowchart LR
   RADAR[(perceptor 雷达)]
 
   A1 -- 控制面：激活换凭证 --> B1
-  B1 -- session_id + token + base-url --> A1
+  B1 -- person_id + token + base-url --> A1
   A2 -- 数据面：直连聊天/音频/数字人 --> CR
   A2 -- done 回写 --> B2 --> CR
   RADAR -- webhook 体征 --> B3
@@ -71,19 +71,19 @@ flowchart LR
 | 数据面 | 音箱 app ↔ ChatRobot 8002 | 实时聊天/语音/数字人流（`chat/*` NDJSON） | 延迟敏感，直连不经后端 |
 | 体征面 | 雷达 → 后端 → ChatRobot | 服务端转发 `sensors/units/ingest` | 体征是雷达采的，端侧不碰 |
 
-### 2.2 身份与会话
+### 2.2 身份与 person_id / session_id 映射
 
-ChatRobot 只认 `session_id` / `user_id`，**没有租户概念**。约定：
+音箱 app ↔ 我们后端的新协议使用 `person_id`，表示“这位老人/用户在 ChatRobot 侧的长期归属 key”。ChatRobot 8002 现有接口仍只认 `session_id` / `user_id`，**没有租户概念**，因此由后端适配器或端侧调用层做一层映射：
 
-- **`session_id = "{tenantId}:{personUid}"`**（聊天/记忆/音色/照片全用同一个 key）。以老人（personUid）为锚，记忆/音色跟着人走，换设备不丢；`{tenantId}` 前缀做跨租户隔离，防记忆串号。
-- ChatRobot 自带的 `register`/`login` **不下放到音箱**：开机时音箱向后端激活，**后端服务端**替它在 ChatRobot 注册/登录、换 token，再连同 `session_id`、`base-url` 下发。音箱只持有短期 token。
+- **`person_id = "{tenantId}:{personUid}"`**，调用 ChatRobot 时填入其现有字段 **`session_id = person_id`**。聊天/记忆/音色/照片全用同一个 key。以老人（personUid）为锚，记忆/音色跟着人走，换设备不丢；`{tenantId}` 前缀做跨租户隔离，防记忆串号。
+- ChatRobot 自带的 `register`/`login` **不下放到音箱**：开机时音箱向后端激活，**后端服务端**替它在 ChatRobot 注册/登录、换 token，再连同 `person_id`、`base-url` 下发。音箱只持有短期 token。
 - 账号/老人身份照旧 `userId` + `personUid` 关联，**不做同步对齐**。
 
 ### 2.3 多租户
 
 - **产品共享**：`iot_product` 平台级（`@TenantIgnore`），全租户一份产品目录，`product_key` 即产品编码。
 - **设备隔离**：`iot_device` 带 `tenant_id`，每台音箱属于一个租户。
-- **ChatRobot 隔离**：靠 `session_id` 命名空间；`base-url` 做成**可按租户覆盖**的配置，支持「共享一套实例」与「大租户独立部署」两种形态。
+- **ChatRobot 隔离**：靠 `person_id` 命名空间（落到 ChatRobot 现有 `session_id` 字段）；`base-url` 做成**可按租户覆盖**的配置，支持「共享一套实例」与「大租户独立部署」两种形态。
 
 ---
 
@@ -97,7 +97,7 @@ ChatRobot 只认 `session_id` / `user_id`，**没有租户概念**。约定：
 - `category = 7`（智能音箱，枚举已留位）。
 - `manufacturer = "selfmade"`（自研，`DeviceVendorAdapter` 已把 `selfmade` 列为合法 vendorCode）。
 - `sn_prefix`：定一个音箱专用 SN 前缀（扫码自动注册匹配产品用），例 `LXSPK`。
-- `product_secret`：产品级密钥，配合下面的 device_secret 做端侧鉴权。
+- `product_secret`：产品级密钥可作为后续安全增强预留；当前 ChatRobot init 使用后端 `.env` 的 `DEVICE_SECRET_KEY` 与端侧 `secretKey` 做初始化校验。
 
 ### 3.2 卖给不同租户
 
@@ -105,12 +105,13 @@ ChatRobot 只认 `session_id` / `user_id`，**没有租户概念**。约定：
 
 > ⚠️ 批量灌设备若走脚本/原生 SQL（不过 MyBatis 租户拦截器），**必须显式写 `tenant_id`**，否则默认 0 会被登录租户过滤吞掉（CLAUDE.md §5.2）。
 
-### 3.3 端侧鉴权（补一环）
+### 3.3 端侧身份初始化
 
-现状只有「`product_key` + `device_sn` 扫码预检」，没有 per-device 凭证，音箱 app 开机要安全地向后端换 ChatRobot token，建议：
+当前联调方式：业务方在 init 时把设备序列号、初始化密钥和已绑定老人的 `person_id` 发给 ChatRobot。ChatRobot 校验 `secretKey`，并使用业务方传入的 `person_id`，不再生成新的 `person_id`。
 
-- `iot_device` 增列 **`device_secret`**（激活时下发/烧录，端侧用 `device_sn` + `device_secret` 调激活接口）。
-- 后端校验通过后：标 `status=在线`、回填 `activate_time`，并返回 `{ session_id, chatrobot_token, chatrobot_base_url, elder 概要, 已应用音色/形象状态 }`。
+- 调用 ChatRobot `/api/device/session/init` 时传 `{ deviceSn, secretKey, person_id, elderInfo }`。
+- `person_id` 仍建议使用 `{tenantId}:{personUid}`，聊天/记忆/音色/照片继续映射为 `session_id=person_id`。
+- 当前阶段使用单个 `DEVICE_SECRET_KEY`；正式部署前可继续扩展设备级凭证、过期、轮换和禁用策略。
 
 ---
 
@@ -125,7 +126,7 @@ cn.iocoder.yudao.module.ai.vendor.chatrobot
 ├── client        # ChatRobotClient：8002 接口的强类型封装（RestClient/WebClient）
 ├── config        # ChatRobotProperties (@ConfigurationProperties) + Bean 装配
 ├── dto           # 请求/响应 DTO（与文档字段对齐）
-├── token         # 会话凭证：后端代 register/login，token 按 session 缓存 + 过期刷新
+├── token         # 人员凭证：后端代 register/login，token 按 person_id 缓存 + 过期刷新
 └── ChatRobotFacade # 对内门面：uploadVoice / uploadFace / ingestUnits / (可选) recordChat
 ```
 
@@ -138,8 +139,8 @@ cn.iocoder.yudao.module.ai.vendor.chatrobot
 改 `AiCloneAssetServiceImpl`，把 stub 定时器换成真链路：
 
 - `createAsset`：拿 `sourceUrl` 的文件，按 `kind` 调 `tts/voice/upload`（KIND_VOICE）或 `digital-human/face/upload`（KIND_PERSONA）；把返回的 `voice_id` / `face_id` 存入 `artifactUrl`；`status` 由真实结果驱动（就绪→30 / 失败→40）。
-- `apply` / `unapply`：把目标老人的 `session_id` 作为上传 session，并同步到 `iot_speaker.defaultVoiceAssetId` / `defaultPersonaAssetId`（经 iot 模块 `-api`，**跨服务**调用 —— ai 在 resident、iot 独立）。现状是「前端 apply 后刷新音箱列表」，改为后端联动更可靠。
-- ⚠️ **per-session vs per-asset**：ChatRobot 音色/照片是按 `session_id`（=老人）维度，我们的 `ai_clone_asset` 是可复用素材（一条素材经 `appliedElderIds` 应用到多位老人）。映射规则：apply 到 N 位老人 = 向 N 个 session 各 upload 一次；unapply = 对该 session `voice/reset` 或 `face/reset`。
+- `apply` / `unapply`：计算目标老人的 `person_id`，调用 ChatRobot 时作为其 `session_id` 上传，并同步到 `iot_speaker.defaultVoiceAssetId` / `defaultPersonaAssetId`（经 iot 模块 `-api`，**跨服务**调用 —— ai 在 resident、iot 独立）。现状是「前端 apply 后刷新音箱列表」，改为后端联动更可靠。
+- ⚠️ **per-person vs per-asset**：ChatRobot 音色/照片实际按 `session_id` 维度保存；在新协议里这个维度命名为 `person_id`（=老人）。我们的 `ai_clone_asset` 是可复用素材（一条素材经 `appliedElderIds` 应用到多位老人）。映射规则：apply 到 N 位老人 = 向 N 个 `person_id` 各 upload 一次；unapply = 对该 `person_id` 对应的 ChatRobot session `voice/reset` 或 `face/reset`。
 
 ### 4.3 对话回写
 
@@ -155,12 +156,12 @@ cn.iocoder.yudao.module.ai.vendor.chatrobot
 - 映射：`HealthMetricCodeEnum.HEART_RATE → heart_rate`、`RESPIRATORY_RATE → respiration`。
 - ⚠️ **体温**：perceptor 雷达只有心率/呼吸/体动/在床，**无体温**，`body_temp` 缺省不传（待确认是否有别的测温设备）。
 - ⚠️ **0/null 不传**：`alert_level 0=正常 / null=未判定`，无效读数不当真实体征上报（CLAUDE.md 既有约定）。
-- `session_id` = 该设备绑定老人的 `{tenantId}:{personUid}`；未绑老人沿用现有「丢弃」逻辑。
+- `person_id` = 该设备绑定老人的 `{tenantId}:{personUid}`；调用 ChatRobot `sensors/units/ingest` 时映射为 `session_id=person_id`；未绑老人沿用现有「丢弃」逻辑。
 - 工程约束：iot（独立服务）→ ai（resident）**跨服务走 `-api`**；**不要用 MQ**（MQ 在废弃）；转发失败**不得阻塞** health 主链路（线程池异步 + 容错日志，或挂 xxl-job 批量补推）。
 
 ### 4.5 端侧身份 + 音箱 app
 
-- **控制面**：开机激活（`device_sn`+`device_secret`）→ 后端返回 `session_id` / ChatRobot token / base-url / 绑定老人 / 音色照片状态；定时心跳上报在线状态。
+- **控制面**：开机激活（`device_sn` + `secretKey` + 业务方绑定的 `person_id`）→ 后端返回 `person_id` / ChatRobot token / base-url / 绑定老人 / 音色照片状态；定时心跳上报在线状态。
 - **数据面**：直连 8002 跑聊天/语音/数字人。
 - **提醒**：从**我们后端**取（health 的用药/关怀提醒是真值源），**不使用 ChatRobot 自带 reminders**，避免两套来源。需要 AI 自然口播时，后端把提醒同步进 ChatRobot。
 - **不做**：不采体征、不持账号密码、不存业务数据。
@@ -196,7 +197,7 @@ ai 模块 `ErrorCodeConstants` 现有段：001 对话、002 报告、003 克隆�
 // ========== ChatRobot 对接 1-044-004-xxx ==========
 ErrorCode CHATROBOT_UNAVAILABLE      = new ErrorCode(1_044_004_000, "认知服务暂不可用");
 ErrorCode CHATROBOT_AUTH_FAILED      = new ErrorCode(1_044_004_001, "认知服务鉴权失败");
-ErrorCode CHATROBOT_SESSION_REQUIRED = new ErrorCode(1_044_004_002, "缺少会话标识 session_id");
+ErrorCode CHATROBOT_PERSON_REQUIRED  = new ErrorCode(1_044_004_002, "缺少老人标识 person_id");
 ErrorCode CHATROBOT_VOICE_UPLOAD_FAIL = new ErrorCode(1_044_004_003, "音色上传失败：{}");
 ErrorCode CHATROBOT_FACE_UPLOAD_FAIL  = new ErrorCode(1_044_004_004, "数字人形象上传失败：{}");
 ErrorCode CHATROBOT_SENSOR_PUSH_FAIL  = new ErrorCode(1_044_004_005, "体征推送失败：{}");
@@ -229,23 +230,9 @@ VALUES
 -- 注：iot_product 为 @TenantIgnore 平台级表，不写 tenant_id；product_secret 上线前由运维灌真实值
 ```
 
-**② `20260602_02_alter_iot_device_add_secret.sql`** —— 设备加端侧鉴权密钥（`INFORMATION_SCHEMA` 判空再 ALTER）
+**② 设备密钥迁移暂缓**
 
-```sql
--- =====================================================================
--- 文件：20260602_02_alter_iot_device_add_secret.sql
--- 模块：lingxin-server-iot
--- 日期：2026-06-02
--- 目的：iot_device 增 device_secret，用于音箱端 app 开机激活鉴权
--- 幂等：INFORMATION_SCHEMA.COLUMNS 判存在再 ALTER
--- =====================================================================
-SET @col := (SELECT COUNT(*) FROM INFORMATION_SCHEMA.COLUMNS
-             WHERE TABLE_SCHEMA = DATABASE() AND TABLE_NAME = 'iot_device' AND COLUMN_NAME = 'device_secret');
-SET @ddl := IF(@col = 0,
-  'ALTER TABLE `iot_device` ADD COLUMN `device_secret` VARCHAR(128) NOT NULL DEFAULT '''' COMMENT ''设备密钥（端侧激活鉴权）'' AFTER `device_sn`',
-  'SELECT 1');
-PREPARE s FROM @ddl; EXECUTE s; DEALLOCATE PREPARE s;
-```
+当前 ChatRobot init 已改为 `secretKey + person_id`：`secretKey` 与 ChatRobot `.env` 的 `DEVICE_SECRET_KEY` 比对，`person_id` 由业务方传入。因此本阶段不新增 `iot_device.device_secret`。如果正式部署前要做 per-device 密钥，再单独补迁移和轮换策略。
 
 > `ai_clone_asset` / `ai_conversation_message` / `iot_speaker*` 表结构**无需变更**，复用现有列（`artifactUrl` 存 ChatRobot voice_id/face_id 即可）。
 
@@ -255,8 +242,8 @@ PREPARE s FROM @ddl; EXECUTE s; DEALLOCATE PREPARE s;
 
 | 阶段 | 内容 | 验证点 |
 |---|---|---|
-| 1. 基础设施 | chatrobot 适配器 + 配置 + 产品 seed + device_secret + 激活接口 | 后端能 register/换 token；音箱能激活拿到凭证 |
-| 2. 个性化 | 克隆 stub 转真（音色/照片）+ 同步音箱默认资产 | 家属上传声音/照片 → 老人 session 生效 |
+| 1. 基础设施 | chatrobot 适配器 + 配置 + 产品 seed + `person_id` init 接口 | 后端能 register/换 token；音箱能激活拿到凭证 |
+| 2. 个性化 | 克隆 stub 转真（音色/照片）+ 同步音箱默认资产 | 家属上传声音/照片 → 老人 person_id 生效 |
 | 3. 健康感知 | 体征转发 `sensors/units/ingest` | 雷达上报后 ChatRobot 拿到风险，无体温不报错 |
 | 4. 对话闭环 | 端侧 app 联调 + `done` 回写流水 | 对话可回看、报告可取数 |
 
@@ -265,8 +252,8 @@ PREPARE s FROM @ddl; EXECUTE s; DEALLOCATE PREPARE s;
 ## 9. 风险与待决
 
 1. **体温无来源** —— 雷达不测温，`body_temp` 风险用不上；确认是否有测温设备，否则文档该字段忽略。
-2. **音色/照片 per-session vs per-asset** —— 映射策略（apply 到 N 老人 = upload N 次）需联调确认 ChatRobot 是否支持，及 `voice_id` 复用性。
-3. **ChatRobot 部署形态** —— 共享一套（靠 session 命名空间隔离）还是大租户独立部署；隔离是**安全评审点**（它不分租户）。
+2. **音色/照片 per-person vs per-asset** —— 映射策略（apply 到 N 老人 = upload N 次；调用 ChatRobot 时 `session_id=person_id`）需联调确认 ChatRobot 是否支持，及 `voice_id` 复用性。
+3. **ChatRobot 部署形态** —— 共享一套（靠 `person_id` 命名空间隔离，落到 ChatRobot `session_id` 字段）还是大租户独立部署；隔离是**安全评审点**（它不分租户）。
 4. **鉴权模型** —— 默认「后端代签 token」；若内网可信也可 ChatRobot 匿名 + 网关。
 5. **硬件系统未定** —— 决定 §4.5 端侧 app 技术栈，待确认后定稿。
 6. **提醒真值源** —— 统一用 health，不用 ChatRobot reminders。

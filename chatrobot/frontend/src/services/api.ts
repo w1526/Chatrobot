@@ -19,14 +19,14 @@ export function getAuthToken(): string {
 export function setAuthSession(token: string, userId: string): void {
   window.localStorage.setItem(config.authTokenKey, token);
   if (userId) {
-    window.localStorage.setItem(config.sessionKey, userId);
+    window.localStorage.setItem(config.personKey, userId);
     window.localStorage.setItem(config.memoryUserKey, userId);
   }
 }
 
 export function clearAuthSession(): void {
   window.localStorage.removeItem(config.authTokenKey);
-  window.localStorage.removeItem(config.sessionKey);
+  window.localStorage.removeItem(config.personKey);
   window.localStorage.removeItem(config.memoryUserKey);
 }
 
@@ -69,39 +69,39 @@ export async function consumeNdjsonStream(
   }
 }
 
-export async function sendTextStream(sessionId: string, text: string, signal?: AbortSignal, personaId?: string): Promise<Response> {
+export async function sendTextStream(personId: string, text: string, signal?: AbortSignal, roleId?: string): Promise<Response> {
   return fetch(apiUrl('/api/chat/text/stream'), {
     method: 'POST',
     headers: authHeaders({ 'Content-Type': 'application/json' }),
-    body: JSON.stringify({ session_id: sessionId, text, persona_id: personaId || '' }),
+    body: JSON.stringify({ person_id: personId, text, role_id: roleId || '' }),
     signal,
   });
 }
 
-export async function sendAudioStream(sessionId: string, blob: Blob, signal?: AbortSignal, personaId?: string): Promise<Response> {
+export async function sendAudioStream(personId: string, blob: Blob, signal?: AbortSignal, roleId?: string): Promise<Response> {
   const form = new FormData();
   form.append('file', blob, 'record.webm');
-  form.append('session_id', sessionId);
-  if (personaId) form.append('persona_id', personaId);
+  form.append('person_id', personId);
+  if (roleId) form.append('role_id', roleId);
   return fetch(apiUrl('/api/chat/audio/stream'), { method: 'POST', headers: authHeaders(), body: form, signal });
 }
 
 export async function sendAudioChunk(
-  sessionId: string,
+  personId: string,
   blob: Blob,
   chunkId: number,
   isFinal: boolean,
   isCumulative: boolean,
   signal?: AbortSignal,
-  personaId?: string,
+  roleId?: string,
 ): Promise<Response> {
   const form = new FormData();
   form.append('file', blob, `chunk_${chunkId}.webm`);
-  form.append('session_id', sessionId);
+  form.append('person_id', personId);
   form.append('chunk_id', String(chunkId));
   form.append('is_final', String(isFinal));
   form.append('is_cumulative', String(isCumulative));
-  if (personaId) form.append('persona_id', personaId);
+  if (roleId) form.append('role_id', roleId);
   return fetch(apiUrl('/api/chat/audio/chunk'), { method: 'POST', headers: authHeaders(), body: form, signal });
 }
 
@@ -110,24 +110,24 @@ export async function getMemoryHealth(): Promise<unknown> {
   return resp.json().catch(() => ({}));
 }
 
-export async function getReminders(sessionId: string): Promise<Record<string, unknown>> {
-  const resp = await fetch(apiUrl(`/api/reminders/list?session_id=${encodeURIComponent(sessionId)}`), { headers: authHeaders() });
+export async function getReminders(personId: string): Promise<Record<string, unknown>> {
+  const resp = await fetch(apiUrl(`/api/reminders/list?person_id=${encodeURIComponent(personId)}`), { headers: authHeaders() });
   return resp.json().catch(() => ({}));
 }
 
-export async function pollReminders(sessionId: string): Promise<Record<string, unknown>> {
-  const resp = await fetch(apiUrl(`/api/reminders/poll?session_id=${encodeURIComponent(sessionId)}`), { headers: authHeaders() });
+export async function pollReminders(personId: string): Promise<Record<string, unknown>> {
+  const resp = await fetch(apiUrl(`/api/reminders/poll?person_id=${encodeURIComponent(personId)}`), { headers: authHeaders() });
   return resp.json().catch(() => ({}));
 }
 
-export async function getFaceStatus(sessionId: string): Promise<Record<string, unknown>> {
-  const resp = await fetch(apiUrl(`/api/digital-human/face/status?session_id=${encodeURIComponent(sessionId)}`), { headers: authHeaders() });
+export async function getFaceStatus(personId: string): Promise<Record<string, unknown>> {
+  const resp = await fetch(apiUrl(`/api/digital-human/face/status?person_id=${encodeURIComponent(personId)}`), { headers: authHeaders() });
   return resp.json().catch(() => ({}));
 }
 
 export interface VoiceReferenceStatus {
   ok: boolean;
-  session_id: string;
+  person_id: string;
   voice_clone_enabled: boolean;
   voice_id: string;
   resource_id: string;
@@ -135,38 +135,38 @@ export interface VoiceReferenceStatus {
   profile?: Record<string, unknown>;
 }
 
-export async function getVoiceStatus(sessionId: string): Promise<VoiceReferenceStatus> {
-  const resp = await fetch(apiUrl(`/api/tts/voice/status?session_id=${encodeURIComponent(sessionId)}`), { headers: authHeaders() });
+export async function getVoiceStatus(personId: string): Promise<VoiceReferenceStatus> {
+  const resp = await fetch(apiUrl(`/api/tts/voice/status?person_id=${encodeURIComponent(personId)}`), { headers: authHeaders() });
   return readJson<VoiceReferenceStatus>(resp);
 }
 
 export async function uploadVoiceReference(
-  sessionId: string,
+  personId: string,
   file: Blob,
   refText: string,
   filename = 'voice-clone-reference.webm',
 ): Promise<VoiceReferenceStatus> {
   const form = new FormData();
   form.append('file', file, filename);
-  form.append('session_id', sessionId);
+  form.append('person_id', personId);
   form.append('ref_text', refText);
   const resp = await fetch(apiUrl('/api/tts/voice/upload'), { method: 'POST', headers: authHeaders(), body: form });
   return readJson<VoiceReferenceStatus>(resp);
 }
 
-export async function resetVoiceReference(sessionId: string): Promise<VoiceReferenceStatus> {
+export async function resetVoiceReference(personId: string): Promise<VoiceReferenceStatus> {
   const resp = await fetch(apiUrl('/api/tts/voice/reset'), {
     method: 'POST',
     headers: authHeaders({ 'Content-Type': 'application/json' }),
-    body: JSON.stringify({ session_id: sessionId }),
+    body: JSON.stringify({ person_id: personId }),
   });
   return readJson<VoiceReferenceStatus>(resp);
 }
 
-export async function uploadFace(sessionId: string, file: File): Promise<Record<string, unknown>> {
+export async function uploadFace(personId: string, file: File): Promise<Record<string, unknown>> {
   const form = new FormData();
   form.append('file', file);
-  form.append('session_id', sessionId);
+  form.append('person_id', personId);
   const resp = await fetch(apiUrl('/api/digital-human/face/upload'), { method: 'POST', headers: authHeaders(), body: form });
   const data = await resp.json().catch(() => ({}));
   if (!resp.ok || !data.ok) throw new Error(String(data.detail || data.message || `服务状态码 ${resp.status}`));
@@ -183,26 +183,17 @@ export async function fetchAuthenticatedObjectUrl(pathOrUrl: string): Promise<st
   return URL.createObjectURL(blob);
 }
 
-export async function resetFace(sessionId: string): Promise<void> {
+export async function resetFace(personId: string): Promise<void> {
   await fetch(apiUrl('/api/digital-human/face/reset'), {
     method: 'POST',
     headers: authHeaders({ 'Content-Type': 'application/json' }),
-    body: JSON.stringify({ session_id: sessionId }),
+    body: JSON.stringify({ person_id: personId }),
   });
 }
 
 export async function pollVisionTask(taskId: string, pollUrl?: string): Promise<Record<string, unknown>> {
   const resp = await fetch(apiUrl(pollUrl || `/vision/tasks/${taskId}`), { headers: authHeaders() });
   return resp.json().catch(() => ({}));
-}
-
-export async function postAvatarOffer(offerUrl: string, payload: Record<string, unknown>): Promise<Record<string, unknown>> {
-  const resp = await fetch(apiUrl(offerUrl || '/avatar/offer'), {
-    method: 'POST',
-    headers: authHeaders({ 'Content-Type': 'application/json' }),
-    body: JSON.stringify(payload),
-  });
-  return readJson<Record<string, unknown>>(resp);
 }
 
 export interface AuthUser {
@@ -231,6 +222,7 @@ export interface PersonaListResult {
   ok: boolean;
   items: Persona[];
   count: number;
+  default_role_id: string;
   default_persona_id: string;
   active_persona?: Persona | null;
   fallback_persona?: Persona | null;
@@ -254,7 +246,7 @@ export async function getCurrentUser(): Promise<AuthUser | null> {
   const data = await resp.json().catch(() => ({}));
   const user = data?.user || null;
   if (user?.id) {
-    window.localStorage.setItem(config.sessionKey, String(user.id));
+    window.localStorage.setItem(config.personKey, String(user.id));
     window.localStorage.setItem(config.memoryUserKey, String(user.id));
   } else {
     clearAuthSession();

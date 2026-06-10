@@ -8,8 +8,8 @@
 |---|---|
 | 数据格式 | JSON 接口使用 `application/json`；文件上传使用 `multipart/form-data` |
 | 流式响应 | 聊天流返回 `application/x-ndjson; charset=utf-8`，每行一个 JSON 事件 |
-| 鉴权方式 | 启用鉴权时，请求头携带 `Authorization: Bearer <access_token>` |
-| 会话字段 | `session_id` 表示当前用户/会话，默认值为 `default` |
+| 鉴权方式 | 网页登录账号可使用 `Authorization: Bearer <access_token>`；设备侧只使用统一字段名 `secretKey`，可放在请求头、JSON body、multipart form 或 query |
+| 会话字段 | 设备侧使用 `person_id` 表示当前老人/用户归属；兼容字段 `session_id` 第一阶段等同于 `person_id` |
 | 常见状态码 | `200` 成功；`400` 参数或文件不符合要求；`401` 未登录；`422` 请求体格式错误；`500` 服务异常 |
 
 ## 2. 认证接口
@@ -109,13 +109,13 @@ Host: 127.0.0.1:8002
 | `/api/auth/me` | `GET` | 是 | 查询当前登录用户 |
 | `/api/auth/logout` | `POST` | 是 | 注销当前令牌 |
 
-### 2.4 业务后端签发会话令牌
+### 2.4 设备初始化与业务后端签发会话令牌
 
-音箱端不直接调用注册/登录。业务后端完成设备激活和老人绑定后，使用服务密钥向 ChatRobot 换取短期 token，再把 `session_id`、`access_token` 和 ChatRobot base-url 下发给音箱。
+音箱端不直接调用注册/登录。音箱端可调用 `/api/device/session/init`，用 `deviceSn + secretKey + person_id` 初始化会话；`secretKey` 校验通过后即可访问后续带 `person_id` 的聊天、音频上传和图片素材上传接口。设备侧只使用统一字段名 `secretKey` 鉴权，可放在请求头、JSON body、multipart form 或 query；后端只校验该值是否与 `DEVICE_SECRET_KEY` 一致，一致即放行。初始化请求的 `secretKey`、后续请求的 `secretKey`、服务端 `DEVICE_SECRET_KEY` 和初始化响应兼容字段 `access_token` 是同一个值。`deviceSn` 保留为设备标识和排查字段，但不参与放行判断。如果由业务后端统一代签短期 token，也可以使用下面的服务端签发接口。
 
 | 项目 | 内容 |
 |---|---|
-| 接口名称 | `/api/auth/session-token` |
+| 接口名称 | `/api/auth/person-token` |
 | 接口描述 | 为指定老人会话签发 ChatRobot 短期访问令牌 |
 | 请求方式 | `POST` |
 | 内容类型 | `application/json` |
@@ -126,7 +126,7 @@ Host: 127.0.0.1:8002
 
 | 参数 | 数据类型 | 是否必填 | 说明 |
 |---|---|---|---|
-| `session_id` | String | 是 | 老人会话标识，推荐 `{tenantId}:{personUid}` |
+| `person_id` | String | 是 | 业务后端传入老人/用户长期归属 ID，推荐 `{tenantId}:{personUid}` |
 | `display_name` | String | 否 | 老人或设备侧展示名 |
 | `ttl_seconds` | Integer | 否 | 令牌有效期，最短 300 秒，最长不超过服务默认登录有效期 |
 
@@ -189,13 +189,14 @@ Host: 127.0.0.1:8002
 ```http
 POST /api/chat/text/stream HTTP/1.1
 Host: 127.0.0.1:8002
-Authorization: Bearer <access_token>
+secretKey: <secretKey>
 Content-Type: application/json
 ```
 
 ```json
 {
-  "session_id": "wangca",
+  "deviceSn": "LOCAL-DEVICE-TEST-001",
+  "person_id": "debug:local_device_001",
   "text": "今天成都天气怎么样？"
 }
 ```

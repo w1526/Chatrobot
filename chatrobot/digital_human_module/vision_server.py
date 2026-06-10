@@ -29,7 +29,6 @@ from concurrent.futures import ThreadPoolExecutor
 from pathlib import Path
 from typing import Any, Dict, List, Optional
 
-import requests
 from fastapi import FastAPI, Request, WebSocket, WebSocketDisconnect
 from fastapi.staticfiles import StaticFiles
 from pydantic import BaseModel
@@ -63,11 +62,9 @@ def _normalize_digital_human_2d(value: str | None, fallback: str = 'flashhead_2d
         'soulx_flashhead': 'flashhead_2d',
         'soulx_flashhead_2d': 'flashhead_2d',
         '2d_clone': 'flashhead_2d',
-        'musetalk': 'livetalking_musetalk',
-        'livetalking': 'livetalking_musetalk',
-        'livetalking_musetalk': 'livetalking_musetalk',
-        'musetalk_v15': 'livetalking_musetalk',
-        'realtime_2d': 'livetalking_musetalk',
+        'musetalk': 'musetalk',
+        'musetalk_v15': 'musetalk',
+        'realtime_2d': 'musetalk',
         'mock': 'mock',
         'none': 'none',
         'off': 'none',
@@ -85,7 +82,7 @@ DIGITAL_HUMAN_BACKEND = _normalize_digital_human_2d(
     os.getenv('DIGITAL_HUMAN_2D'),
     os.getenv('DIGITAL_HUMAN_BACKEND', DIGITAL_HUMAN_DEFAULT_MODE),
 )
-DIGITAL_HUMAN_STREAM_MODE = os.getenv('DIGITAL_HUMAN_STREAM_MODE', 'websocket').strip().lower() or 'websocket'
+DIGITAL_HUMAN_STREAM_MODE = os.getenv('DIGITAL_HUMAN_STREAM_MODE', 'flashhead_frames').strip().lower() or 'flashhead_frames'
 DIGITAL_HUMAN_TIMEOUT = int(os.getenv('DIGITAL_HUMAN_TIMEOUT', '1800'))
 DIGITAL_HUMAN_ASYNC_ENABLED = _env_bool('DIGITAL_HUMAN_ASYNC_ENABLED', '1')
 DIGITAL_HUMAN_MAX_WORKERS = max(1, int(os.getenv('DIGITAL_HUMAN_MAX_WORKERS', '1')))
@@ -122,9 +119,6 @@ EMOTALK_ROOT = Path(os.getenv('EMOTALK_ROOT', '/app/repos/Emotalk'))
 EMOTALK_ENTRY = os.getenv('EMOTALK_ENTRY', 'demo.py')
 EMOTALK_CKPT_PATH = Path(os.getenv('EMOTALK_CKPT_PATH', '/app/models/EmoTalk/pretrain_model/EmoTalk.pth'))
 
-LIVETALKING_DIR = Path(os.getenv('LIVETALKING_DIR', '/models/digital_human/LiveTalking'))
-LIVETALKING_URL = os.getenv('LIVETALKING_URL', '').strip().rstrip('/')
-LIVETALKING_TIMEOUT = max(3, int(os.getenv('LIVETALKING_TIMEOUT', '30')))
 MUSETALK_ROOT = Path(os.getenv('MUSETALK_ROOT', '/models/digital_human/MuseTalk'))
 MUSETALK_MODEL_DIR = Path(os.getenv('MUSETALK_MODEL_DIR', '/models/digital_human/musetalk'))
 MUSETALK_V15_MODEL_DIR = Path(os.getenv('MUSETALK_V15_MODEL_DIR', '/models/digital_human/musetalkV15'))
@@ -272,41 +266,13 @@ def _musetalk_official_ready() -> bool:
     return _musetalk_repo_ready() and _musetalk_v15_ready() and bool(_musetalk_aux_status().get('ready'))
 
 
-def _livetalking_repo_ready() -> bool:
-    return (LIVETALKING_DIR / 'app.py').exists()
-
-
-def _livetalking_url_ready() -> bool:
-    if not LIVETALKING_URL:
-        return False
-    try:
-        resp = requests.get(f'{LIVETALKING_URL}/', timeout=3)
-        return resp.status_code < 500
-    except Exception:
-        return False
-
-
-def _livetalking_webrtc_ready(livetalking_url_ready: bool | None = None) -> bool:
-    ready = _livetalking_url_ready() if livetalking_url_ready is None else bool(livetalking_url_ready)
-    return bool(ready and (DIGITAL_HUMAN_STREAM_MODE or '').strip().lower() == 'webrtc')
-
-
-def _webrtc_contract(session_id: str = '') -> Dict[str, Any]:
-    sid = _sanitize_output_token(session_id or '')
-    return {
-        'offer_url': '/avatar/offer',
-        'speak_url': '/avatar/speak',
-        'session_id': sid,
-        'realtime_backend': 'livetalking',
-        'livetalking_url_configured': bool(LIVETALKING_URL),
-        'livetalking_url_ready': _livetalking_url_ready(),
-        'webrtc_ready': _livetalking_webrtc_ready(),
-    }
-
-
 def _is_realtime_2d_mode(mode: str = '') -> bool:
     raw = (mode or DIGITAL_HUMAN_BACKEND or '').strip().lower()
-    return raw in {'musetalk', 'musetalk_v15', 'livetalking_musetalk', 'livetalking', 'realtime_2d'}
+    return raw in {'musetalk', 'musetalk_v15', 'realtime_2d'}
+
+
+def _flashhead_frame_stream_ready() -> bool:
+    return (DIGITAL_HUMAN_STREAM_MODE or '').strip().lower() == 'flashhead_frames'
 
 
 def _torch_gpu_status(load_torch: bool | None = None) -> Dict[str, Any]:
@@ -532,7 +498,6 @@ class VisionResponse(BaseModel):
     video_url: str | None = None
     stream_url: str | None = None
     stream_mode: str | None = None
-    webrtc: Dict[str, Any] | None = None
     output_path: str | None = None
     animation_data: Dict[str, Any] | None = None
     details: Dict[str, Any] | None = None
@@ -545,9 +510,7 @@ def _component_status() -> Dict[str, Any]:
     dependency_modules = ['torch', 'torchvision', 'xformers', 'xfuser', 'diffusers', 'transformers', 'cv2', 'librosa', 'mediapipe', 'decord', 'omegaconf', 'ffmpeg', 'moviepy']
     gpu = _torch_gpu_status()
     musetalk_aux = _musetalk_aux_status()
-    livetalking_ready = _livetalking_url_ready()
-    webrtc_ready = _livetalking_webrtc_ready(livetalking_ready)
-    webrtc = _webrtc_contract()
+    frame_stream_ready = _flashhead_frame_stream_ready()
     return {
         'enabled': DIGITAL_HUMAN_ENABLED,
         'async_enabled': DIGITAL_HUMAN_ASYNC_ENABLED,
@@ -565,24 +528,14 @@ def _component_status() -> Dict[str, Any]:
         'backend': DIGITAL_HUMAN_BACKEND,
         'stream_mode': DIGITAL_HUMAN_STREAM_MODE,
         'default_mode': DIGITAL_HUMAN_DEFAULT_MODE,
-        'realtime_backend': 'livetalking' if webrtc_ready else '',
-        'livetalking_url_ready': livetalking_ready,
-        'webrtc_ready': webrtc_ready,
-        'webrtc': {**webrtc, 'livetalking_url_ready': livetalking_ready, 'webrtc_ready': webrtc_ready},
+        'frame_stream_ready': frame_stream_ready,
         'output_dir': str(OUTPUT_DIR),
         'tts_audio_dir': str(TTS_AUDIO_DIR),
         'dependencies': {name: importlib.util.find_spec(name) is not None for name in dependency_modules},
         'gpu': gpu,
         'models': {
-            'livetalking_musetalk': {
-                'name': 'LiveTalking + MuseTalk 1.5',
-                'livetalking_dir': str(LIVETALKING_DIR),
-                'livetalking_repo_found': _livetalking_repo_ready(),
-                'livetalking_url': LIVETALKING_URL,
-                'livetalking_url_ready': livetalking_ready,
-                'realtime_backend': 'livetalking' if webrtc_ready else '',
-                'webrtc_ready': webrtc_ready,
-                'webrtc': {**webrtc, 'livetalking_url_ready': livetalking_ready, 'webrtc_ready': webrtc_ready},
+            'musetalk': {
+                'name': 'MuseTalk 1.5',
                 'musetalk_root': str(MUSETALK_ROOT),
                 'musetalk_repo_found': _musetalk_repo_ready(),
                 'musetalk_model_dir': str(MUSETALK_MODEL_DIR),
@@ -617,6 +570,7 @@ def _component_status() -> Dict[str, Any]:
                 'default_image': str(FLASHHEAD_DEFAULT_IMAGE),
                 'default_image_found': FLASHHEAD_DEFAULT_IMAGE.exists(),
                 'gpu_found': bool(gpu.get('cuda_available') and gpu.get('device_count')),
+                'frame_stream_ready': frame_stream_ready,
             },
             'idol_3d_clone': {
                 'name': 'IDOL',
@@ -981,11 +935,9 @@ def _avatar_mode(provider: str = '', mode: str = '') -> str:
         'flashhead_2d': 'flashhead_2d',
         'soulx_flashhead': 'flashhead_2d',
         '2d_clone': 'flashhead_2d',
-        'musetalk': 'livetalking_musetalk',
-        'musetalk_v15': 'livetalking_musetalk',
-        'livetalking': 'livetalking_musetalk',
-        'livetalking_musetalk': 'livetalking_musetalk',
-        'realtime_2d': 'livetalking_musetalk',
+        'musetalk': 'musetalk',
+        'musetalk_v15': 'musetalk',
+        'realtime_2d': 'musetalk',
     }
     return mapping.get(str(provider or '').strip().lower(), DIGITAL_HUMAN_DEFAULT_MODE)
 
@@ -1025,6 +977,75 @@ def _push_stream_event(session_id: str, event: Dict[str, Any]) -> None:
             q.put_nowait(payload)
         except Exception:
             logger.warning('avatar stream queue full session=%s event=%s', session_id, payload.get('type'))
+
+
+def _encode_flashhead_frame_jpeg(frame: Any) -> bytes:
+    import cv2  # type: ignore
+    import numpy as np
+
+    array = frame.detach().cpu().numpy() if hasattr(frame, 'detach') else frame
+    array = np.asarray(array)
+    if array.ndim == 4:
+        array = array[0]
+    if array.dtype != np.uint8:
+        array = np.clip(array, 0, 255).astype(np.uint8)
+    if array.ndim != 3 or array.shape[-1] not in {3, 4}:
+        raise ValueError(f'unsupported FlashHead frame shape: {array.shape}')
+    bgr = cv2.cvtColor(array, cv2.COLOR_RGBA2BGR if array.shape[-1] == 4 else cv2.COLOR_RGB2BGR)
+    ok, encoded = cv2.imencode('.jpg', bgr, [int(cv2.IMWRITE_JPEG_QUALITY), 85])
+    if not ok:
+        raise RuntimeError('cv2.imencode returned false')
+    return encoded.tobytes()
+
+
+def _iter_flashhead_frame_arrays(video: Any) -> List[Any]:
+    array = video.detach().cpu().numpy() if hasattr(video, 'detach') else video.cpu().numpy() if hasattr(video, 'cpu') else video
+    return [frame for frame in array]
+
+
+def _push_flashhead_frames(session_id: str, req: FlashHeadAudioChunkRequest, video: Any, fps: int, start_frame_index: int) -> int:
+    emitted = 0
+    for offset, frame in enumerate(_iter_flashhead_frame_arrays(video)):
+        frame_index = start_frame_index + offset
+        try:
+            jpeg = _encode_flashhead_frame_jpeg(frame)
+        except Exception as exc:
+            _push_stream_event(
+                session_id,
+                {
+                    'type': 'warning',
+                    'mode': 'soulx_flashhead_2d',
+                    'stream_mode': 'flashhead_frames',
+                    'session_id': session_id,
+                    'flashhead_session_id': session_id,
+                    'turn_id': int(req.turn_id or 0),
+                    'chunk_index': int(req.chunk_index or 0),
+                    'frame_index': frame_index,
+                    'message': f'FlashHead frame encode failed: {exc}',
+                    'timestamp': time.time(),
+                },
+            )
+            continue
+        _push_stream_event(
+            session_id,
+            {
+                'type': 'frame',
+                'mode': 'soulx_flashhead_2d',
+                'stream_mode': 'flashhead_frames',
+                'session_id': session_id,
+                'flashhead_session_id': session_id,
+                'turn_id': int(req.turn_id or 0),
+                'segment_index': int(req.chunk_index or 0),
+                'chunk_index': int(req.chunk_index or 0),
+                'frame_index': frame_index,
+                'fps': int(fps or 0),
+                'mime': 'image/jpeg',
+                'data': base64.b64encode(jpeg).decode('ascii'),
+                'timestamp': time.time(),
+            },
+        )
+        emitted += 1
+    return emitted
 
 
 def _avatar_record(session_id: str, avatar_id: str = '') -> Dict[str, Any]:
@@ -1413,29 +1434,6 @@ def _run_musetalk_official_inference(task_id: str, req: AvatarSpeakRequest, audi
     return result
 
 
-def _call_livetalking_audio(session_id: str, audio_path: Path, avatar_id: str, text: str = '') -> Dict[str, Any]:
-    if not LIVETALKING_URL:
-        raise RuntimeError('LIVETALKING_URL is not configured.')
-    with audio_path.open('rb') as fh:
-        files = {'file': (audio_path.name, fh, 'audio/wav' if audio_path.suffix.lower() == '.wav' else 'application/octet-stream')}
-        data = {
-            'sessionid': session_id,
-            'session_id': session_id,
-            'avatar': avatar_id,
-            'avatar_id': avatar_id,
-            'type': 'echo',
-            'text': text or '',
-        }
-        resp = requests.post(f'{LIVETALKING_URL}/humanaudio', data=data, files=files, timeout=LIVETALKING_TIMEOUT)
-    try:
-        body = resp.json()
-    except Exception:
-        body = {'text': resp.text[-1000:]}
-    if resp.status_code >= 400:
-        raise RuntimeError(f'LiveTalking /humanaudio failed: HTTP {resp.status_code} {body}')
-    return {'status_code': resp.status_code, 'response': body}
-
-
 def _iter_builtin_2d_levels(audio_path: Path, fps: int) -> tuple[float, List[float]]:
     """Return duration and normalized mouth levels for a local wav file.
 
@@ -1554,24 +1552,11 @@ def _run_musetalk_stream_task(task_id: str, req: AvatarSpeakRequest, audio_path:
             'avatar_id': avatar_id,
             'turn_id': turn_id,
             'segment_index': segment_index,
-            'mode': 'livetalking_musetalk',
+            'mode': 'musetalk',
             'stream_mode': DIGITAL_HUMAN_STREAM_MODE,
         },
     )
     try:
-        if LIVETALKING_URL:
-            result = _call_livetalking_audio(session_id, audio_path, avatar_id, req.text)
-            _patch_task(
-                task_id,
-                status='success',
-                finished_at=time.time(),
-                message='LiveTalking accepted the audio. Video is delivered by its WebRTC session.',
-                result={'status': 'success', 'mode': 'livetalking_musetalk', 'details': result},
-            )
-            _push_stream_event(session_id, {'type': 'livetalking_audio_accepted', 'task_id': task_id, 'turn_id': turn_id, 'segment_index': segment_index, 'details': result})
-            _push_stream_event(session_id, {'type': 'done', 'task_id': task_id, 'turn_id': turn_id, 'segment_index': segment_index, 'message': 'LiveTalking accepted the audio. Video is delivered by its WebRTC session.'})
-            return
-
         if not _musetalk_repo_ready():
             raise RuntimeError(f'MuseTalk repo not found: {MUSETALK_ROOT}')
         if not _musetalk_v15_ready():
@@ -1654,7 +1639,7 @@ def _run_musetalk_stream_task(task_id: str, req: AvatarSpeakRequest, audio_path:
             status='failed',
             finished_at=time.time(),
             message=str(exc),
-            result={'status': 'error', 'message': str(exc), 'mode': 'livetalking_musetalk'},
+            result={'status': 'error', 'message': str(exc), 'mode': 'musetalk'},
         )
         _push_stream_event(session_id, {'type': 'error', 'task_id': task_id, 'turn_id': turn_id, 'segment_index': segment_index, 'message': str(exc)})
     finally:
@@ -1891,6 +1876,7 @@ def _run_flashhead_session_chunk(req: FlashHeadAudioChunkRequest, audio_path: Pa
     started_at = time.time()
     generated_list = []
     internal_timings: List[Dict[str, Any]] = []
+    emitted_frame_count = 0
 
     with _FLASHHEAD_RUN_LOCK:
         api = _flashhead_api()
@@ -1924,6 +1910,14 @@ def _run_flashhead_session_chunk(req: FlashHeadAudioChunkRequest, audio_path: Pa
             video = api['run_pipeline'](pipeline, audio_embedding)
             video = video[motion_frames_num:]
             _flashhead_cuda_sync(torch)
+            if _flashhead_frame_stream_ready():
+                emitted_frame_count += _push_flashhead_frames(
+                    session_id,
+                    req,
+                    video,
+                    int(session['tgt_fps']),
+                    emitted_frame_count,
+                )
             generated_list.append(video.cpu())
             internal_timings.append({'inner_chunk': inner_idx, 'elapsed_sec': round(time.time() - chunk_started_at, 3)})
         _flashhead_capture_session_state(pipeline, session)
@@ -1941,6 +1935,8 @@ def _run_flashhead_session_chunk(req: FlashHeadAudioChunkRequest, audio_path: Pa
         'elapsed_sec': round(time.time() - started_at, 3),
         'internal_chunk_count': len(internal_timings),
         'internal_timings': internal_timings,
+        'frame_stream_primary': _flashhead_frame_stream_ready(),
+        'frame_count': emitted_frame_count,
         'created_at': time.time(),
         'cache': {'audio_dq': True, 'latent_motion_frames': True},
     }
@@ -1961,6 +1957,9 @@ def _run_flashhead_session_chunk(req: FlashHeadAudioChunkRequest, audio_path: Pa
         'video_chunk_path': str(output_path),
         'video_chunk_url': public_url,
         'video_url': public_url,
+        'stream_mode': 'flashhead_frames' if _flashhead_frame_stream_ready() else '',
+        'frame_stream_primary': _flashhead_frame_stream_ready(),
+        'mp4_fallback': _flashhead_frame_stream_ready(),
         'details': chunk_record,
     }
 
@@ -2057,10 +2056,8 @@ async def health() -> Dict[str, Any]:
         'enabled': DIGITAL_HUMAN_ENABLED,
         'backend': DIGITAL_HUMAN_BACKEND,
         'stream_mode': DIGITAL_HUMAN_STREAM_MODE,
-        'realtime_backend': components.get('realtime_backend', ''),
-        'livetalking_url_ready': bool(components.get('livetalking_url_ready')),
-        'webrtc_ready': bool(components.get('webrtc_ready')),
-        'models': ['LiveTalking+MuseTalk1.5', 'SoulX-FlashHead', 'IDOL', 'Emotalk'],
+        'frame_stream_ready': bool(components.get('frame_stream_ready')),
+        'models': ['SoulX-FlashHead', 'MuseTalk1.5', 'IDOL', 'Emotalk'],
         'components': components,
     }
 
@@ -2176,7 +2173,7 @@ async def avatar_init(req: AvatarInitRequest) -> VisionResponse:
     session_id = _sanitize_output_token(req.session_id or uuid.uuid4().hex)
     avatar_id = _avatar_id(req.avatar_id)
     backend = (req.backend or DIGITAL_HUMAN_BACKEND or 'musetalk').strip()
-    stream_mode = (req.stream_mode or DIGITAL_HUMAN_STREAM_MODE or 'websocket').strip().lower()
+    stream_mode = (req.stream_mode or DIGITAL_HUMAN_STREAM_MODE or 'flashhead_frames').strip().lower()
     avatar_path = AVATAR_ASSET_DIR / avatar_id
     prepared = avatar_path.exists()
 
@@ -2188,8 +2185,6 @@ async def avatar_init(req: AvatarInitRequest) -> VisionResponse:
         'musetalk_aux': _musetalk_aux_status(),
         'musetalk_official_ready': _musetalk_official_ready(),
         'default_source_found': _musetalk_source_path(AvatarSpeakRequest(image_path=req.image_path, video_path=req.video_path)).exists(),
-        'livetalking_repo_found': _livetalking_repo_ready(),
-        'livetalking_url_ready': _livetalking_url_ready(),
     }
     record = _set_avatar_record(
         session_id,
@@ -2204,11 +2199,11 @@ async def avatar_init(req: AvatarInitRequest) -> VisionResponse:
         },
     )
     _stream_queue(session_id)
-    status = 'success' if (prepared or LIVETALKING_URL or MUSETALK_COMMAND_TEMPLATE or _musetalk_official_ready() or DIGITAL_HUMAN_BUILTIN_2D_FALLBACK) else 'unavailable'
+    status = 'success' if (prepared or MUSETALK_COMMAND_TEMPLATE or _musetalk_official_ready() or DIGITAL_HUMAN_BUILTIN_2D_FALLBACK) else 'unavailable'
     message = (
-        'LiveTalking + MuseTalk avatar session is ready.'
+        'MuseTalk avatar session is ready.'
         if status == 'success'
-        else 'Avatar assets or realtime backend are not ready. Mount MuseTalk 1.5 code/weights, configure LIVETALKING_URL/MUSETALK_COMMAND_TEMPLATE, or enable DIGITAL_HUMAN_BUILTIN_2D_FALLBACK.'
+        else 'Avatar assets or realtime backend are not ready. Mount MuseTalk 1.5 code/weights, configure MUSETALK_COMMAND_TEMPLATE, or enable DIGITAL_HUMAN_BUILTIN_2D_FALLBACK.'
     )
     return VisionResponse(
         status=status,
@@ -2226,13 +2221,7 @@ def _submit_avatar_speak(req: AvatarSpeakRequest, audio_path: Path) -> VisionRes
     session_id = _sanitize_output_token(req.session_id or uuid.uuid4().hex)
     avatar_id = _avatar_id(req.avatar_id)
     _avatar_record(session_id, avatar_id)
-    stream_mode = (req.stream_mode or DIGITAL_HUMAN_STREAM_MODE or 'websocket').strip().lower()
-    if stream_mode == 'webrtc' and not _livetalking_url_ready():
-        return _unavailable_response(
-            'livetalking_musetalk',
-            'LiveTalking WebRTC 实时后端未就绪；请配置可访问的 LIVETALKING_URL。',
-            {'webrtc': _webrtc_contract(session_id), 'realtime_backend': 'livetalking'},
-        )
+    stream_mode = (req.stream_mode or DIGITAL_HUMAN_STREAM_MODE or 'flashhead_frames').strip().lower()
 
     task_id = uuid.uuid4().hex
     _set_avatar_record(
@@ -2248,7 +2237,7 @@ def _submit_avatar_speak(req: AvatarSpeakRequest, audio_path: Path) -> VisionRes
         task_id,
         {
             'status': 'queued',
-            'mode': 'livetalking_musetalk',
+            'mode': 'musetalk',
             'created_at': time.time(),
             'message': 'MuseTalk 任务已排队。',
             'session_id': session_id,
@@ -2262,14 +2251,14 @@ def _submit_avatar_speak(req: AvatarSpeakRequest, audio_path: Path) -> VisionRes
     response = VisionResponse(
         status='streaming',
         message='MuseTalk 2D 数字人任务已接收，前端可连接流并等待真实视频帧或生成后的视频片段。',
-        mode='livetalking_musetalk',
+        mode='musetalk',
         enabled=DIGITAL_HUMAN_ENABLED,
         task_id=task_id,
         poll_url=f'/vision/tasks/{task_id}',
         stream_url=_avatar_stream_url(session_id),
         stream_mode=stream_mode,
         queued=True,
-        real_time_fallback=not (_musetalk_official_ready() or bool(LIVETALKING_URL) or bool(MUSETALK_COMMAND_TEMPLATE)),
+        real_time_fallback=not (_musetalk_official_ready() or bool(MUSETALK_COMMAND_TEMPLATE)),
         available=_component_status(),
         animation_data={'talking': True, 'source': 'musetalk_realtime_stream'},
         details={
@@ -2278,14 +2267,9 @@ def _submit_avatar_speak(req: AvatarSpeakRequest, audio_path: Path) -> VisionRes
             'turn_id': int(req.turn_id or 0),
             'segment_index': int(req.segment_index if req.segment_index is not None else -1),
             'musetalk_official_ready': _musetalk_official_ready(),
-            'livetalking_url_configured': bool(LIVETALKING_URL),
-            'livetalking_url_ready': _livetalking_url_ready(),
-            'realtime_backend': 'livetalking' if stream_mode == 'webrtc' else '',
             'command_template_configured': bool(MUSETALK_COMMAND_TEMPLATE),
         },
     )
-    if stream_mode == 'webrtc':
-        response.webrtc = _webrtc_contract(session_id)
     return response
 
 
@@ -2293,7 +2277,7 @@ def _submit_avatar_speak(req: AvatarSpeakRequest, audio_path: Path) -> VisionRes
 async def avatar_speak(req: AvatarSpeakRequest) -> VisionResponse:
     audio_path = _resolve_audio_path(req.audio_path, req.audio_url, [req.audio_url] if req.audio_url else [])
     if not audio_path or not audio_path.exists():
-        return _unavailable_response('livetalking_musetalk', 'LiveTalking + MuseTalk 需要可访问的 TTS/语音音频文件。')
+        return _unavailable_response('musetalk', 'MuseTalk 需要可访问的 TTS/语音音频文件。')
     return _submit_avatar_speak(req, audio_path)
 
 
@@ -2311,7 +2295,7 @@ async def avatar_speak_upload(request: Request) -> VisionResponse:
     audio_path = UPLOAD_AUDIO_DIR / f'{uuid.uuid4().hex}{suffix}'
     audio_bytes = await request.body()
     if not audio_bytes:
-        return _unavailable_response('livetalking_musetalk', '上传音频为空。')
+        return _unavailable_response('musetalk', '上传音频为空。')
     audio_path.write_bytes(audio_bytes)
     req = AvatarSpeakRequest(
         avatar_id=str(params.get('avatar_id') or ''),
@@ -2324,20 +2308,6 @@ async def avatar_speak_upload(request: Request) -> VisionResponse:
     return _submit_avatar_speak(req, audio_path)
 
 
-@app.post('/avatar/offer')
-async def avatar_offer(payload: Dict[str, Any]) -> Dict[str, Any]:
-    if not LIVETALKING_URL:
-        return {'ok': False, 'status': 'unavailable', 'message': 'LIVETALKING_URL is not configured.'}
-    try:
-        resp = requests.post(f'{LIVETALKING_URL}/offer', json=payload, timeout=LIVETALKING_TIMEOUT)
-        data = resp.json() if resp.headers.get('content-type', '').startswith('application/json') else {'text': resp.text}
-        data['ok'] = resp.status_code < 400
-        data['status_code'] = resp.status_code
-        return data
-    except Exception as exc:
-        return {'ok': False, 'status': 'error', 'message': str(exc)}
-
-
 @app.websocket('/ws/avatar/{session_id}')
 async def avatar_ws(websocket: WebSocket, session_id: str) -> None:
     sid = _sanitize_output_token(session_id or 'default')
@@ -2347,7 +2317,7 @@ async def avatar_ws(websocket: WebSocket, session_id: str) -> None:
         {
             'type': 'ready',
             'session_id': sid,
-            'mode': 'livetalking_musetalk',
+            'mode': DIGITAL_HUMAN_BACKEND,
             'stream_mode': DIGITAL_HUMAN_STREAM_MODE,
             'message': 'Avatar websocket connected.',
         }
@@ -2386,7 +2356,7 @@ async def generate_digital_human(req: VisionRequest) -> VisionResponse:
     if _is_realtime_2d_mode(mode):
         audio = _resolve_audio_path(req.audio_path, req.audio_url, req.audio_urls)
         if not audio:
-            return _unavailable_response('livetalking_musetalk', 'LiveTalking + MuseTalk 需要 TTS/语音音频文件，当前请求未提供可解析音频。')
+            return _unavailable_response('musetalk', 'MuseTalk 需要 TTS/语音音频文件，当前请求未提供可解析音频。')
         return _submit_avatar_speak(
             AvatarSpeakRequest(
                 avatar_id=req.avatar_id or MUSETALK_DEFAULT_AVATAR_ID,

@@ -101,22 +101,36 @@ class FakeFlashHeadFinishResponse:
         }
 
 
-class FakeRealtimeResponse:
-    status_code = 200
-    headers = {"content-type": "application/json"}
-
-    def json(self):
-        return {
-            "status": "streaming",
-            "message": "stream ok",
-            "mode": "livetalking_musetalk",
-            "stream_url": "/ws/avatar/u1",
-            "stream_mode": "websocket",
-            "task_id": "task-1",
-        }
-
-
 class DigitalHumanIntegrationTest(unittest.TestCase):
+    def test_default_flashhead_snapshot_uses_frame_stream(self):
+        old_enabled = main.DIGITAL_HUMAN_CLIENT_ENABLED
+        old_2d_enabled = main.DIGITAL_HUMAN_2D_ENABLED
+        old_segment_mode = main.DIGITAL_HUMAN_2D_SEGMENT_MODE
+
+        try:
+            main.DIGITAL_HUMAN_CLIENT_ENABLED = True
+            main.DIGITAL_HUMAN_2D_ENABLED = True
+            main.DIGITAL_HUMAN_2D_SEGMENT_MODE = True
+            streamer = main.DigitalHumanSegmentEventStreamer(
+                session_id="u1",
+                turn_id=1,
+                emotion="neutral",
+                mode="flashhead_2d",
+                face_profile={},
+            )
+            snapshot = streamer.snapshot()
+            streamer.finish()
+            list(streamer.iter_until_done())
+        finally:
+            main.DIGITAL_HUMAN_CLIENT_ENABLED = old_enabled
+            main.DIGITAL_HUMAN_2D_ENABLED = old_2d_enabled
+            main.DIGITAL_HUMAN_2D_SEGMENT_MODE = old_segment_mode
+
+        self.assertEqual(main.DIGITAL_HUMAN_STREAM_MODE, "flashhead_frames")
+        self.assertEqual(snapshot.get("stream_mode"), "flashhead_frames")
+        self.assertEqual(snapshot.get("stream_url"), "/ws/avatar/u1")
+        self.assertTrue(snapshot.get("frame_stream_primary"))
+
     @staticmethod
     def _pcm_event(segment_id, byte_count, sample_rate=1000, text="你好。", quick_ack=False):
         return (
@@ -422,146 +436,66 @@ class DigitalHumanIntegrationTest(unittest.TestCase):
         self.assertTrue(any(evt.get("type") == "digital_human_segment_error" for evt in events))
         self.assertTrue(streamer.should_fallback_full_video())
 
-    def test_realtime_streamer_calls_avatar_speak(self):
+    def test_flashhead_frame_stream_snapshot_exposes_ws_contract(self):
         old_enabled = main.DIGITAL_HUMAN_CLIENT_ENABLED
         old_2d_enabled = main.DIGITAL_HUMAN_2D_ENABLED
         old_segment_mode = main.DIGITAL_HUMAN_2D_SEGMENT_MODE
-        old_post = main.requests.post
-
-        def fake_post(url, json, timeout):
-            self.assertTrue(url.endswith("/avatar/speak"))
-            self.assertEqual(json["mode"], "livetalking_musetalk")
-            return FakeRealtimeResponse()
+        old_stream_mode = main.DIGITAL_HUMAN_STREAM_MODE
 
         try:
             main.DIGITAL_HUMAN_CLIENT_ENABLED = True
             main.DIGITAL_HUMAN_2D_ENABLED = True
             main.DIGITAL_HUMAN_2D_SEGMENT_MODE = True
-            main.requests.post = fake_post
+            main.DIGITAL_HUMAN_STREAM_MODE = "flashhead_frames"
             streamer = main.DigitalHumanSegmentEventStreamer(
                 session_id="u1",
                 turn_id=1,
                 emotion="neutral",
-                mode="livetalking_musetalk",
+                mode="flashhead_2d",
                 face_profile={},
             )
-            streamer.enqueue_from_tts_event(
-                {"type": "tts_segment_end", "segment_id": 0, "text": "你好。", "audio_url": "/audio/a.wav", "sample_rate": 24000},
-                {0: {"quick_ack": False}},
-            )
+            snapshot = streamer.snapshot()
             streamer.finish()
-            events = list(streamer.iter_until_done())
+            list(streamer.iter_until_done())
         finally:
-            main.requests.post = old_post
             main.DIGITAL_HUMAN_CLIENT_ENABLED = old_enabled
             main.DIGITAL_HUMAN_2D_ENABLED = old_2d_enabled
             main.DIGITAL_HUMAN_2D_SEGMENT_MODE = old_segment_mode
+            main.DIGITAL_HUMAN_STREAM_MODE = old_stream_mode
 
-        self.assertTrue(any(evt.get("type") == "digital_human_stream" for evt in events))
+        self.assertEqual(snapshot.get("mode"), "flashhead_2d")
+        self.assertEqual(snapshot.get("stream_mode"), "flashhead_frames")
+        self.assertEqual(snapshot.get("stream_url"), "/ws/avatar/u1")
+        self.assertEqual(snapshot.get("flashhead_session_id"), streamer.flashhead_session_id)
+        self.assertTrue(snapshot.get("frame_stream_primary"))
 
-    def test_realtime_streamer_exposes_webrtc_contract(self):
+    def test_flashhead_frame_stream_marks_mp4_chunk_as_fallback(self):
         old_enabled = main.DIGITAL_HUMAN_CLIENT_ENABLED
         old_2d_enabled = main.DIGITAL_HUMAN_2D_ENABLED
         old_segment_mode = main.DIGITAL_HUMAN_2D_SEGMENT_MODE
+        old_stream_mode = main.DIGITAL_HUMAN_STREAM_MODE
         old_post = main.requests.post
 
-        class FakeWebrtcResponse:
-            status_code = 200
-            headers = {"content-type": "application/json"}
-
-            def json(self):
-                return {
-                    "status": "streaming",
-                    "message": "webrtc stream ok",
-                    "mode": "livetalking_musetalk",
-                    "stream_url": "",
-                    "stream_mode": "webrtc",
-                    "task_id": "task-webrtc",
-                    "webrtc": {
-                        "offer_url": "/avatar/offer",
-                        "speak_url": "/avatar/speak",
-                        "session_id": "u1",
-                        "livetalking_url_configured": True,
-                        "webrtc_ready": True,
-                    },
-                    "details": {"realtime_backend": "livetalking"},
-                }
-
         def fake_post(url, json, timeout):
-            self.assertTrue(url.endswith("/avatar/speak"))
-            self.assertEqual(json["mode"], "livetalking_musetalk")
-            return FakeWebrtcResponse()
-
-        try:
-            main.DIGITAL_HUMAN_CLIENT_ENABLED = True
-            main.DIGITAL_HUMAN_2D_ENABLED = True
-            main.DIGITAL_HUMAN_2D_SEGMENT_MODE = True
-            main.requests.post = fake_post
-            streamer = main.DigitalHumanSegmentEventStreamer(
-                session_id="u1",
-                turn_id=1,
-                emotion="neutral",
-                mode="livetalking_musetalk",
-                face_profile={},
-            )
-            streamer.enqueue_from_tts_event(
-                {"type": "tts_segment_end", "segment_id": 0, "text": "你好。", "audio_url": "/audio/a.wav", "sample_rate": 24000},
-                {0: {"quick_ack": False}},
-            )
-            streamer.finish()
-            events = list(streamer.iter_until_done())
-        finally:
-            main.requests.post = old_post
-            main.DIGITAL_HUMAN_CLIENT_ENABLED = old_enabled
-            main.DIGITAL_HUMAN_2D_ENABLED = old_2d_enabled
-            main.DIGITAL_HUMAN_2D_SEGMENT_MODE = old_segment_mode
-
-        stream_events = [evt for evt in events if evt.get("type") == "digital_human_stream"]
-        self.assertEqual(len(stream_events), 1)
-        event = stream_events[0]
-        self.assertEqual(event.get("stream_mode"), "webrtc")
-        self.assertEqual(event.get("offer_url"), "/avatar/offer")
-        self.assertEqual(event.get("speak_url"), "/avatar/speak")
-        self.assertEqual(event.get("webrtc", {}).get("session_id"), "u1")
-        self.assertEqual(event.get("details", {}).get("realtime_backend"), "livetalking")
-
-    def test_realtime_streamer_falls_back_to_flashhead_segment_when_webrtc_unavailable(self):
-        old_enabled = main.DIGITAL_HUMAN_CLIENT_ENABLED
-        old_2d_enabled = main.DIGITAL_HUMAN_2D_ENABLED
-        old_segment_mode = main.DIGITAL_HUMAN_2D_SEGMENT_MODE
-        old_post = main.requests.post
-        calls = []
-
-        class UnavailableWebrtcResponse:
-            status_code = 503
-            headers = {"content-type": "application/json"}
-
-            def json(self):
-                return {
-                    "status": "unavailable",
-                    "message": "LiveTalking WebRTC 实时后端未就绪",
-                    "mode": "livetalking_musetalk",
-                    "details": {"realtime_backend": "livetalking"},
-                }
-
-        def fake_post(url, json, timeout):
-            calls.append((url, dict(json)))
-            if url.endswith("/avatar/speak"):
-                return UnavailableWebrtcResponse()
-            if url.endswith("/vision/clone2d"):
-                return FakeResponse()
+            if url.endswith("/flashhead/session/start"):
+                return FakeFlashHeadStartResponse()
+            if url.endswith("/flashhead/session/push_audio_chunk"):
+                return FakeFlashHeadChunkResponse(segment_index=int(json.get("chunk_index") or 0), ok=True)
+            if url.endswith("/flashhead/session/finish"):
+                return FakeFlashHeadFinishResponse()
             self.fail(f"unexpected url: {url}")
 
         try:
             main.DIGITAL_HUMAN_CLIENT_ENABLED = True
             main.DIGITAL_HUMAN_2D_ENABLED = True
             main.DIGITAL_HUMAN_2D_SEGMENT_MODE = True
+            main.DIGITAL_HUMAN_STREAM_MODE = "flashhead_frames"
             main.requests.post = fake_post
             streamer = main.DigitalHumanSegmentEventStreamer(
                 session_id="u1",
                 turn_id=1,
                 emotion="neutral",
-                mode="livetalking_musetalk",
+                mode="flashhead_2d",
                 face_profile={},
             )
             streamer.enqueue_from_tts_event(
@@ -575,14 +509,13 @@ class DigitalHumanIntegrationTest(unittest.TestCase):
             main.DIGITAL_HUMAN_CLIENT_ENABLED = old_enabled
             main.DIGITAL_HUMAN_2D_ENABLED = old_2d_enabled
             main.DIGITAL_HUMAN_2D_SEGMENT_MODE = old_segment_mode
+            main.DIGITAL_HUMAN_STREAM_MODE = old_stream_mode
 
-        self.assertTrue(calls[0][0].endswith("/avatar/speak"))
-        self.assertTrue(calls[1][0].endswith("/vision/clone2d"))
         segment_events = [evt for evt in events if evt.get("type") == "digital_human_segment"]
         self.assertEqual(len(segment_events), 1)
-        self.assertTrue(segment_events[0].get("realtime_fallback"))
-        self.assertEqual(segment_events[0].get("fallback_from_mode"), "livetalking_musetalk")
-        self.assertTrue(str(segment_events[0].get("video_url") or "").startswith("/api/resources/"))
+        self.assertTrue(segment_events[0].get("frame_stream_primary"))
+        self.assertTrue(segment_events[0].get("mp4_fallback"))
+        self.assertEqual(segment_events[0].get("stream_mode"), "flashhead_frames")
 
     def test_flashhead_pcm_stream_flushes_micro_chunks_and_final_tail(self):
         old_enabled = main.DIGITAL_HUMAN_CLIENT_ENABLED

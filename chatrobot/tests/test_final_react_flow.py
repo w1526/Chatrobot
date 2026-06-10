@@ -59,12 +59,20 @@ def test_australian_open_champion_question_routes_to_tavily(monkeypatch):
 
 
 def test_anti_fraud_story_uses_mcp_content(monkeypatch):
+    prompts = []
+
+    def fake_llm(prompt, *args, **kwargs):
+        prompts.append(prompt)
+        return ("我根据内容服务讲一个防诈骗小故事。", "test-llm")
+
+    monkeypatch.setattr(react_graph, "call_llm_with_retry", fake_llm)
     g = _graph(monkeypatch)
     result = g.run("react-e", "给我讲一个适合老人听的防诈骗小故事。", write_trace=False)
     assert result["memory_used"] is False
     assert result["tool_type"] == "mcp_content"
     assert "mcp_content_service" in _steps(result)
-    assert "骗局" in result["response"] or "诈骗" in result["response"]
+    assert "防诈骗" in result["response"]
+    assert prompts
 
 
 def test_high_risk_priority_skips_memory_and_search(monkeypatch):

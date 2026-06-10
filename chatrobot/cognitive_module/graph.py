@@ -1151,11 +1151,6 @@ class ChatGraph:
                 answer = str(data.get('message_hint') or data.get('result') or '').strip()
                 if answer:
                     state['response_draft'] = answer
-            elif (state.get('tool_results') or {}).get('tool_type') == 'mcp_content':
-                data = (state.get('tool_results') or {}).get('data') or {}
-                answer = str(data.get('answer') or '').strip()
-                if answer:
-                    state['response_draft'] = answer
             elif state.get('memory_results') and not (state.get('memory_results') or {}).get('items') and self._should_retrieve_memory(state.get('normalized_text') or state.get('user_text') or ''):
                 state['response_draft'] = self._fallback_response_text(state)
         if not state.get('response_draft'):
@@ -1209,7 +1204,7 @@ class ChatGraph:
             return '我这边暂时没查到可靠的最新信息，先不乱说。你可以稍后再问我一次，或者换个更具体的说法。'
         if state.get('memory_results') and not (state.get('memory_results') or {}).get('items'):
             return '我认真找了一下，目前还没有找到你之前说过的相关记忆。你可以再告诉我一次，我会尽量记住。'
-        return '我在听，你慢慢说。'
+        return '你刚才说的我收到了，我们可以接着聊这个。'
 
     def _high_risk_node(self, state: ChatState) -> ChatState:
         """M: 高风险干预 (通知家属/护理中心)。"""
@@ -2116,7 +2111,7 @@ class ChatGraph:
                     if first_token_ms is None:
                         first_token_ms = (time.perf_counter() - t_wall) * 1000
                     yield {'type': 'token', 'text': piece}
-            answer = ''.join(pieces).strip() or '我在认真听，请再说一次。'
+            answer = ''.join(pieces).strip() or self._fallback_response_text(s)
         except Exception as e:
             logger.warning('llm stream failed session=%s err=%s', session_id, e)
             answer = f'LLM流式异常：{e}'

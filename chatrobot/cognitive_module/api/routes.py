@@ -8,6 +8,7 @@ from __future__ import annotations
 
 import hmac
 import os
+from pathlib import Path
 from typing import Any
 
 from fastapi import APIRouter, File, Form, HTTPException, Request, UploadFile
@@ -62,16 +63,67 @@ def _authorize_owner_scope(owner_user_id: str, request: Request | None, scope: s
     return owner_id
 
 
-def effective_user_id(raw_user_id: str = '', request: Request | None = None, *, require_auth: bool = False) -> str:
+def _request_secret_key(request: Request | None = None, explicit_secret: str = '') -> str:
+    if explicit_secret:
+        return str(explicit_secret or '').strip()
+    if request is None:
+        return ''
+    return str(
+        request.headers.get('secretKey')
+        or request.query_params.get('secretKey')
+        or ''
+    ).strip()
+
+
+def _device_secret_user_id(raw_user_id: str = '', request: Request | None = None, secret_key: str = '') -> str:
+    if request is None or 'auth_service' not in globals():
+        return ''
+    configured = str(os.getenv('DEVICE_SECRET_KEY') or '').strip()
+    supplied = _request_secret_key(request, secret_key)
+    if not configured or not supplied or not hmac.compare_digest(configured, supplied):
+        return ''
+    raw_owner_id = str(raw_user_id or '').strip()
+    if not raw_owner_id:
+        raise HTTPException(status_code=400, detail='person_id_required')
+    return resolve_session_id(raw_owner_id)
+
+
+def effective_user_id(raw_user_id: str = '', request: Request | None = None, *, require_auth: bool = False, secret_key: str = '') -> str:
     """Resolve the business data owner for chat, memory, reminder, voice and avatar data."""
     if SINGLE_USER_MODE:
         return resolve_session_id(raw_user_id or 'default')
+    device_user_id = _device_secret_user_id(raw_user_id, request, secret_key)
+    if device_user_id:
+        return device_user_id
     user = _current_user(request)
     if user:
         return str(user.get('id') or '')
     if not getattr(auth_service, 'enabled', False) or getattr(auth_service, 'allow_anonymous', False):
         return resolve_session_id(raw_user_id or 'default')
     raise HTTPException(status_code=401, detail='authentication_required')
+
+
+def _required_person_id(raw_person_id: Any) -> str:
+    person_id = str(raw_person_id or '').strip()
+    if not person_id:
+        raise HTTPException(status_code=400, detail='person_id_required')
+    return person_id
+
+
+def _payload_secret(payload: dict | None) -> str:
+    data = payload or {}
+    return str(data.get('secretKey') or '').strip()
+
+
+def _effective_person_id(raw_person_id: Any, request: Request | None = None, secret_key: str = '') -> str:
+    return effective_user_id(_required_person_id(raw_person_id), request, secret_key=secret_key)
+
+
+def _external_person_payload(payload: dict | None) -> dict:
+    data = dict(payload or {})
+    if 'session_id' in data:
+        data['person_id'] = str(data.pop('session_id') or '')
+    return data
 
 
 def _effective_user_id_for_legacy_direct_call(raw_user_id: str = '', request: Request | None = None) -> str:
@@ -147,8 +199,8 @@ def _persona_http_exception(code: str) -> HTTPException:
     return HTTPException(status_code=status_map.get(code, 400), detail=code)
 
 
-def _resolve_chat_persona(session_id: str, request: Request | None, persona_id: str = '') -> dict:
-    resolved_user_id = effective_user_id(session_id, request)
+def _resolve_chat_persona(person_id: str, request: Request | None, persona_id: str = '', secret_key: str = '') -> dict:
+    resolved_user_id = effective_user_id(person_id, request, secret_key=secret_key)
     try:
         return persona_service.resolve_chat_persona(
             resolved_user_id,
@@ -159,8 +211,122 @@ def _resolve_chat_persona(session_id: str, request: Request | None, persona_id: 
         raise _persona_http_exception(str(exc))
 
 
+def _chat_role_id_from_payload(payload: dict | None) -> str:
+    data = payload or {}
+    return str(data.get('role_id') or data.get('persona_id') or '').strip()
+
+
+def _chat_role_id(role_id: str = '', persona_id: str = '') -> str:
+    return str(role_id or persona_id or '').strip()
+
+
 def _consent_confirmed(value: Any) -> bool:
     return str(value or '').strip().lower() in {'1', 'true', 'yes', 'on'}
+
+
+def _legacy_compat_persona(user_id: str) -> dict:
+    try:
+        persona = persona_service.resolve_chat_persona(user_id, session_id=user_id)
+    except Exception:
+        return {}
+    if not persona or persona.get('is_builtin') or not str(persona.get('id') or '').strip():
+        return {}
+    return dict(persona)
+
+
+def _effective_person_id_for_direct_call(raw_person_id: Any = '', request: Request | None = None, secret_key: str = '') -> str:
+    person_id = _required_person_id(raw_person_id)
+    if request is None:
+        return resolve_session_id(person_id)
+    return effective_user_id(person_id, request, secret_key=secret_key)
+
+
+def _voice_profile_from_persona(persona: dict) -> dict:
+    config = persona.get('voice_config') if isinstance(persona.get('voice_config'), dict) else {}
+    source_path = str((config or {}).get('source_audio_path') or '').strip()
+    if not str(persona.get('voice_id') or '').strip() or not source_path or not Path(source_path).exists():
+        return {}
+    ref_path = Path(source_path)
+    return {
+        'voice_id': str(persona.get('voice_id') or ''),
+        'session_id': str(persona.get('user_id') or ''),
+        'reference_audio_path': str(ref_path),
+        'filename': str((config or {}).get('source_filename') or ref_path.name),
+        'content_type': str((config or {}).get('source_content_type') or ''),
+        'size_bytes': ref_path.stat().st_size,
+        'duration_sec': None,
+        'ref_text': str((config or {}).get('ref_text') or ''),
+        'source_format': ref_path.suffix.lower(),
+        'stored_format': ref_path.suffix.lower(),
+        'transcoded': False,
+        'uploaded_at': str((config or {}).get('generated_at') or ''),
+        'enabled': True,
+        'legacy_compat': True,
+    }
+
+
+def _face_profile_from_persona(persona: dict) -> dict:
+    config = persona.get('avatar_config') if isinstance(persona.get('avatar_config'), dict) else {}
+    source_path = str((config or {}).get('source_image_path') or '').strip()
+    if not str(persona.get('avatar_id') or '').strip() or not source_path or not Path(source_path).exists():
+        return {}
+    ref_path = Path(source_path)
+    return {
+        'face_id': str(persona.get('avatar_id') or ''),
+        'session_id': str(persona.get('user_id') or ''),
+        'reference_image_path': str(ref_path),
+        'filename': str((config or {}).get('source_filename') or ref_path.name),
+        'content_type': str((config or {}).get('source_content_type') or ''),
+        'size_bytes': ref_path.stat().st_size,
+        'uploaded_at': str((config or {}).get('generated_at') or ''),
+        'enabled': True,
+        'image_url': str(persona.get('avatar_preview_url') or ''),
+        'legacy_compat': True,
+    }
+
+
+def _legacy_voice_asset_response(asset: dict, user_id: str) -> dict:
+    config = asset.get('voice_config') if isinstance(asset.get('voice_config'), dict) else {}
+    path = Path(str(asset.get('source_audio_path') or (config or {}).get('source_audio_path') or ''))
+    profile = {
+        'voice_id': str(asset.get('voice_id') or asset.get('id') or ''),
+        'session_id': user_id,
+        'reference_audio_path': str(path),
+        'filename': str((config or {}).get('source_filename') or path.name),
+        'content_type': str((config or {}).get('source_content_type') or ''),
+        'size_bytes': int(asset.get('size_bytes') or (path.stat().st_size if path.exists() else 0)),
+        'duration_sec': None,
+        'ref_text': str((config or {}).get('ref_text') or ''),
+        'source_format': path.suffix.lower(),
+        'stored_format': path.suffix.lower(),
+        'transcoded': False,
+        'uploaded_at': str((config or {}).get('generated_at') or asset.get('created_at') or ''),
+        'enabled': True,
+        'legacy_compat': True,
+    }
+    return {'ok': True, **_sanitize_voice_profile_for_api(profile), 'person_id': user_id, 'session_id': user_id, 'voice_clone_enabled': True, 'legacy_compat': True}
+
+
+def _legacy_face_asset_response(asset: dict, user_id: str) -> dict:
+    config = asset.get('avatar_config') if isinstance(asset.get('avatar_config'), dict) else {}
+    path = Path(str(asset.get('source_image_path') or (config or {}).get('source_image_path') or ''))
+    profile = {
+        'face_id': str(asset.get('avatar_id') or asset.get('id') or ''),
+        'session_id': user_id,
+        'reference_image_path': str(path),
+        'filename': str((config or {}).get('source_filename') or path.name),
+        'content_type': str((config or {}).get('source_content_type') or ''),
+        'size_bytes': int(asset.get('size_bytes') or (path.stat().st_size if path.exists() else 0)),
+        'uploaded_at': str((config or {}).get('generated_at') or asset.get('created_at') or ''),
+        'enabled': True,
+        'image_url': str(asset.get('avatar_preview_url') or ''),
+        'legacy_compat': True,
+    }
+    data = {'ok': True, **_sanitize_face_profile_for_api(profile), 'custom_face_enabled': True, 'legacy_compat': True}
+    if profile.get('image_url'):
+        data['image_url'] = str(profile.get('image_url') or '')
+    data['person_id'] = user_id
+    return data
 
 
 @router.get('/api/auth/config')
@@ -193,8 +359,8 @@ def auth_login(payload: dict) -> dict:
         raise HTTPException(status_code=exc.status_code, detail=exc.code)
 
 
-@router.post('/api/auth/session-token')
-def auth_session_token(request: Request, payload: dict) -> dict:
+@router.post('/api/auth/person-token')
+def auth_person_token(request: Request, payload: dict) -> dict:
     configured = str(os.getenv('CHATROBOT_SERVICE_TOKEN') or '').strip()
     supplied = str(request.headers.get('x-chatrobot-service-token') or '').strip()
     if not configured or not supplied or not hmac.compare_digest(configured, supplied):
@@ -207,11 +373,25 @@ def auth_session_token(request: Request, payload: dict) -> dict:
         except (TypeError, ValueError):
             raise HTTPException(status_code=400, detail='ttl_seconds_invalid')
     try:
-        return _auth_response(auth_service.issue_session_token(
-            session_id=str(payload.get('session_id') or ''),
+        return _auth_response(auth_service.issue_person_token(
+            person_id=str(payload.get('person_id') or ''),
             display_name=str(payload.get('display_name') or ''),
             ttl_seconds=ttl_seconds,
         ))
+    except AuthError as exc:
+        raise HTTPException(status_code=exc.status_code, detail=exc.code)
+
+
+@router.post('/api/device/session/init')
+def device_session_init(request: Request, payload: dict) -> dict:
+    payload = payload or {}
+    try:
+        return auth_service.init_device_session(
+            device_sn=str(payload.get('deviceSn') or payload.get('device_sn') or ''),
+            secret_key=str(payload.get('secretKey') or _request_secret_key(request) or ''),
+            person_id=str(payload.get('person_id') or ''),
+            elder_info=payload.get('elderInfo') or payload.get('elder_info') or {},
+        )
     except AuthError as exc:
         raise HTTPException(status_code=exc.status_code, detail=exc.code)
 
@@ -238,6 +418,7 @@ def list_personas(request: Request, include_inactive: bool = True) -> dict:
         'ok': True,
         'items': items,
         'count': len(items),
+        'default_role_id': default_persona_id,
         'default_persona_id': default_persona_id,
         'active_persona': active_persona,
         'fallback_persona': active_persona if active_persona.get('is_builtin') else None,
@@ -642,25 +823,19 @@ def api_memory_list(request: Request, user_id: str = '', limit: int = 50) -> dic
 
 
 @router.get('/api/reminders/list')
-def api_reminders_list(request: Request, session_id: str = '', user_id: str = '') -> dict:
-    if str(user_id or '').strip():
-        requested_user_id = effective_resource_user_id(requested_or_primary_user_id(user_id), request, scope='reminder')
-    else:
-        requested_user_id = effective_user_id(requested_or_primary_user_id(session_id), request)
+def api_reminders_list(request: Request, person_id: str = '') -> dict:
+    requested_user_id = effective_resource_user_id(requested_or_primary_user_id(_required_person_id(person_id)), request, scope='reminder')
     if not requested_user_id:
-        return {'ok': False, 'error': 'session_id or user_id is required'}
+        return {'ok': False, 'error': 'person_id is required'}
     resolved_user_id = requested_user_id
     return chat_graph.list_reminders(resolved_user_id)
 
 
 @router.get('/api/reminders/poll')
-def api_reminders_poll(request: Request, session_id: str = '', user_id: str = '') -> dict:
-    if str(user_id or '').strip():
-        requested_user_id = effective_resource_user_id(requested_or_primary_user_id(user_id), request, scope='reminder')
-    else:
-        requested_user_id = effective_user_id(requested_or_primary_user_id(session_id), request)
+def api_reminders_poll(request: Request, person_id: str = '') -> dict:
+    requested_user_id = effective_resource_user_id(requested_or_primary_user_id(_required_person_id(person_id)), request, scope='reminder')
     if not requested_user_id:
-        return {'ok': False, 'should_speak': False, 'error': 'session_id or user_id is required'}
+        return {'ok': False, 'should_speak': False, 'error': 'person_id is required'}
     resolved_user_id = requested_user_id
     return chat_graph.poll_due_reminders(resolved_user_id)
 
@@ -772,11 +947,11 @@ def _node_payload_to_state(payload: Dict[str, Any]) -> ChatState:
     payload = payload or {}
     state_in = payload.get('state')
     text = str(payload.get('text') or payload.get('user_text') or '')
-    session_id = resolve_session_id(payload.get('session_id', 'default'))
-    state = chat_graph._init_run_state(session_id, text or '你好', _coerce_units(payload))
+    person_id = resolve_session_id(_required_person_id(payload.get('person_id')))
+    state = chat_graph._init_run_state(person_id, text or '你好', _coerce_units(payload))
     if isinstance(state_in, dict):
         state.update(state_in)
-        state['session_id'] = resolve_session_id(state.get('session_id') or session_id)
+        state['session_id'] = person_id
         if text:
             state['user_text'] = text
     if payload.get('emotion_preset'):
@@ -853,12 +1028,14 @@ def graph_nodes() -> dict:
 def graph_diagnose(request: Request, payload: dict) -> dict:
     """运行一次文本链路并返回流程图节点耗时，方便定位卡在哪个节点。"""
     units = _coerce_units(payload)
-    session_id = effective_user_id(payload.get('session_id', 'default'), request)
+    person_id = _effective_person_id((payload or {}).get('person_id'), request)
     text = str(payload.get('text') or payload.get('user_text') or '你好').strip() or '你好'
-    pending_before = chat_graph._pending_clarifications.get(session_id)
-    out = chat_graph.run(session_id, text, units=units)
-    pending_after = chat_graph._pending_clarifications.get(session_id)
-    return {
+    pending_before = chat_graph._pending_clarifications.get(person_id)
+    working_context_before = chat_graph._working_context_snapshot(person_id) if hasattr(chat_graph, '_working_context_snapshot') else {}
+    out = chat_graph.run(person_id, text, units=units)
+    pending_after = chat_graph._pending_clarifications.get(person_id)
+    working_context_after = chat_graph._working_context_snapshot(person_id) if hasattr(chat_graph, '_working_context_snapshot') else {}
+    return _external_person_payload({
         'ok': True,
         'raw_text': text,
         'pending_before': pending_before or {},
@@ -887,27 +1064,31 @@ def graph_diagnose(request: Request, payload: dict) -> dict:
         'next_node': out.get('next_node', ''),
         'pending_clarification': out.get('pending_clarification', {}),
         **out,
+        'working_context_before': working_context_before,
+        'working_context_after': working_context_after,
         'flowchart_timings': aggregate_timings_for_flowchart(out.get('node_timings', [])),
         'pending_clarification_after': pending_after or {},
-    }
+    })
 
 
-@router.post('/api/session/clear')
-def clear_session(request: Request, payload: dict) -> dict:
-    """清理指定会话的澄清状态、短期记忆和音频分片缓存，用于调试前端对话污染。"""
-    session_id = effective_user_id(payload.get('session_id', 'default'), request)
-    chat_graph._pending_clarifications.pop(session_id, None)
-    chat_graph._session_memory.pop(session_id, None)
-    chat_graph._session_turns.pop(session_id, None)
-    clear_audio_session(session_id)
-    return {'ok': True, 'session_id': session_id}
+@router.post('/api/person/clear')
+def clear_person(request: Request, payload: dict) -> dict:
+    """清理指定人员的澄清状态、短期记忆和音频分片缓存，用于调试前端对话污染。"""
+    person_id = _effective_person_id((payload or {}).get('person_id'), request)
+    chat_graph._pending_clarifications.pop(person_id, None)
+    chat_graph._session_memory.pop(person_id, None)
+    chat_graph._session_turns.pop(person_id, None)
+    if hasattr(chat_graph, '_session_working_context'):
+        chat_graph._session_working_context.pop(person_id, None)
+    clear_audio_session(person_id)
+    return {'ok': True, 'person_id': person_id}
 
 
 @router.post('/api/nodes/{node_name}')
 def run_graph_node(request: Request, node_name: str, payload: dict) -> dict:
-    """单节点调试接口。传入 text/session_id/units/state，返回该节点更新后的 ChatState。"""
+    """单节点调试接口。传入 text/person_id/units/state，返回该节点更新后的 ChatState。"""
     payload = dict(payload or {})
-    payload['session_id'] = effective_user_id(payload.get('session_id', 'default'), request)
+    payload['person_id'] = _effective_person_id(payload.get('person_id'), request)
     aliases = {
         'normalizer': 'dialect_normalizer',
         'intent': 'intent_slot',
@@ -996,20 +1177,20 @@ def run_graph_node(request: Request, node_name: str, payload: dict) -> dict:
 def ingest_units_sensor_data(request: Request, payload: dict) -> dict:
     """External edge-sensor ingress for UniTS risk context without triggering chat/actions."""
     payload = payload or {}
-    session_id = effective_user_id(payload.get('session_id', 'default'), request)
+    person_id = _effective_person_id(payload.get('person_id'), request, secret_key=_payload_secret(payload))
     units_payload = payload.get('units') if isinstance(payload.get('units'), dict) else {
         key: value
         for key, value in payload.items()
-        if key not in {'session_id', 'user_id', 'metadata'}
+        if key not in {'person_id', 'user_id', 'metadata', 'secretKey', 'deviceSn', 'device_sn'}
     }
     t0 = time.perf_counter()
     try:
-        detected = chat_graph._units_detector.detect(units_payload, session_id=session_id)
+        detected = chat_graph._units_detector.detect(units_payload, session_id=person_id)
     except TypeError:
         detected = chat_graph._units_detector.detect(units_payload)
     return {
         'ok': True,
-        'session_id': session_id,
+        'person_id': person_id,
         'node': 'units',
         'sensor_risk_context': detected.get('sensor_risk_context', {}),
         'units_result': detected.get('units_result') or detected,
@@ -1028,28 +1209,28 @@ def api_notifications_test(request: Request, payload: dict) -> dict:
     message = redact_text(payload.get('message') or '上线前通知链路测试', max_chars=200)
     target = str(payload.get('target') or os.getenv('NOTIFICATION_DEFAULT_TARGET', 'family_and_care_center'))
     channel = str(payload.get('channel') or os.getenv('NOTIFICATION_DEFAULT_CHANNEL', 'send_message'))
-    session_owner_id = effective_user_id(payload.get('session_id', 'ops'), request)
+    person_id = _effective_person_id(payload.get('person_id'), request)
     result = send_message(
         channel=channel,
         target=target,
         message=message,
         metadata=redact_payload({
             'source': 'api_notifications_test',
-            'session_id': session_owner_id,
+            'person_id': person_id,
             'risk_level': payload.get('risk_level', 'test'),
             'contact': payload.get('contact', ''),
         }),
     ).to_dict()
     resource = register_inline_resource(
-        owner_user_id=session_owner_id,
-        session_id=session_owner_id,
+        owner_user_id=person_id,
+        session_id=person_id,
         resource_type='high_risk_notification_record',
         payload=result,
         metadata={'source': 'api_notifications_test', 'channel': channel, 'target': target},
     )
     task = create_task_record(
-        user_id=session_owner_id,
-        session_id=session_owner_id,
+        user_id=person_id,
+        session_id=person_id,
         task_type='notification',
         status='success' if bool(result.get('ok')) else 'failed',
         error_message=str(result.get('error') or ''),
@@ -1073,18 +1254,41 @@ def api_notifications_test(request: Request, payload: dict) -> dict:
 async def upload_tts_voice_reference(
     request: Request = None,
     file: UploadFile = File(...),
-    session_id: str = Form('default'),
+    person_id: str = Form(''),
     ref_text: str = Form(''),
+    secretKey: str = Form(''),
 ) -> dict:
-    """保存当前会话的 TTS 音色克隆参考音频。"""
+    """保存当前人员的 TTS 音色克隆参考音频。"""
     if hasattr(request, 'read') and not hasattr(file, 'read'):
         file = request
         request = None
     try:
         audio_bytes = await file.read()
-        resolved_session_id = _effective_user_id_for_legacy_direct_call(session_id, request)
+        resolved_person_id = _effective_person_id_for_direct_call(person_id, request, secret_key=secretKey)
+        persona = _legacy_compat_persona(resolved_person_id)
+        if persona:
+            asset = persona_asset_service.create_ready_voice_asset_from_upload(
+                resolved_person_id,
+                str(persona.get('id') or ''),
+                filename=file.filename or 'reference.wav',
+                content_type=file.content_type or '',
+                file_bytes=audio_bytes,
+                voice_name=str(file.filename or '会话兼容音色'),
+                voice_provider=str(persona.get('voice_provider') or 'qwen3_tts'),
+                ref_text=ref_text,
+                bind_to_persona=True,
+            )
+            logger.info(
+                'legacy voice upload stored as persona asset user_id=%s persona_id=%s voice_id=%s file=%s bytes=%s',
+                resolved_person_id,
+                str(persona.get('id') or ''),
+                str(asset.get('voice_id') or ''),
+                file.filename,
+                len(audio_bytes),
+            )
+            return _legacy_voice_asset_response(asset, resolved_person_id)
         profile = save_voice_profile(
-            resolved_session_id,
+            resolved_person_id,
             audio_bytes,
             file.filename or 'reference.wav',
             file.content_type or '',
@@ -1092,8 +1296,8 @@ async def upload_tts_voice_reference(
         )
         if profile.get('reference_audio_path'):
             register_local_resource(
-                resolved_session_id,
-                resolved_session_id,
+                resolved_person_id,
+                resolved_person_id,
                 'voice_reference_audio',
                 str(profile.get('reference_audio_path') or ''),
                 content_type=str(profile.get('content_type') or ''),
@@ -1101,46 +1305,69 @@ async def upload_tts_voice_reference(
                 resource_id=str(profile.get('voice_id') or ''),
             )
         logger.info(
-            'voice clone upload ok session=%s voice_id=%s file=%s bytes=%s duration=%s',
+            'voice clone upload ok person=%s voice_id=%s file=%s bytes=%s duration=%s',
             profile.get('session_id'),
             profile.get('voice_id'),
             profile.get('filename'),
             profile.get('size_bytes'),
             profile.get('duration_sec'),
         )
-        return {'ok': True, **_sanitize_voice_profile_for_api(profile), 'voice_clone_enabled': True}
+        data = {'ok': True, **_sanitize_voice_profile_for_api(profile), 'voice_clone_enabled': True}
+        data.setdefault('person_id', str(profile.get('session_id') or resolved_person_id))
+        return data
     except ValueError as exc:
-        logger.warning('voice clone upload rejected session=%s file=%s err=%s', session_id, getattr(file, 'filename', ''), exc)
+        logger.warning('voice clone upload rejected person=%s file=%s err=%s', person_id, getattr(file, 'filename', ''), exc)
         raise HTTPException(status_code=400, detail=str(exc))
     except Exception as exc:
-        logger.exception('voice clone upload failed session=%s file=%s: %s', session_id, getattr(file, 'filename', ''), exc)
+        logger.exception('voice clone upload failed person=%s file=%s: %s', person_id, getattr(file, 'filename', ''), exc)
         raise HTTPException(status_code=500, detail=str(exc))
 
 
 @router.post('/api/tts/voice/reset')
 def reset_tts_voice(request: Request = None, payload: dict | None = None) -> dict:
-    """当前会话切回默认音色，不删除历史参考音频。"""
+    """当前人员切回默认音色，不删除历史参考音频。"""
     if isinstance(request, dict) and payload is None:
         payload = request
         request = None
     payload = payload or {}
-    result = reset_voice_profile(_effective_user_id_for_legacy_direct_call(str(payload.get('session_id') or 'default'), request))
+    resolved_person_id = _effective_person_id_for_direct_call(payload.get('person_id'), request)
+    persona = _legacy_compat_persona(resolved_person_id)
+    if persona and str(persona.get('voice_id') or '').strip():
+        try:
+            persona_service.clear_persona_voice(resolved_person_id, str(persona.get('id') or ''))
+        except Exception as exc:
+            logger.warning('legacy voice reset persona clear failed user_id=%s persona_id=%s err=%s', resolved_person_id, str(persona.get('id') or ''), exc)
+    result = reset_voice_profile(resolved_person_id)
     return {
         'ok': bool(result.get('ok', True)),
-        'session_id': str(result.get('session_id') or ''),
+        'person_id': str(result.get('session_id') or ''),
         'voice_clone_enabled': False,
         'previous_voice_id': str(result.get('previous_voice_id') or ''),
     }
 
 
 @router.get('/api/tts/voice/status')
-def tts_voice_status(request: Request = None, session_id: str = 'default') -> dict:
-    """查询当前会话是否启用了音色克隆。"""
-    status = get_voice_status(_effective_user_id_for_legacy_direct_call(session_id, request))
+def tts_voice_status(request: Request = None, person_id: str = '') -> dict:
+    """查询当前人员是否启用了音色克隆。"""
+    resolved_person_id = _effective_person_id_for_direct_call(person_id, request)
+    persona_profile = _voice_profile_from_persona(_legacy_compat_persona(resolved_person_id))
+    if persona_profile:
+        profile = _sanitize_voice_profile_for_api(persona_profile)
+        return {
+            'ok': True,
+            'person_id': resolved_person_id,
+            'voice_clone_enabled': True,
+            'voice_id': str(persona_profile.get('voice_id') or ''),
+            'resource_id': str(persona_profile.get('voice_id') or ''),
+            'profile': profile,
+            'clone_available': True,
+            'legacy_compat': True,
+        }
+    status = get_voice_status(resolved_person_id)
     profile = _sanitize_voice_profile_for_api((status or {}).get('profile'))
     return {
         'ok': bool((status or {}).get('ok', True)),
-        'session_id': str((status or {}).get('session_id') or ''),
+        'person_id': str((status or {}).get('session_id') or ''),
         'voice_clone_enabled': bool((status or {}).get('voice_clone_enabled')),
         'voice_id': str((status or {}).get('voice_id') or ''),
         'resource_id': str((status or {}).get('voice_id') or ''),
@@ -1153,22 +1380,44 @@ def tts_voice_status(request: Request = None, session_id: str = 'default') -> di
 async def upload_digital_human_face(
     request: Request,
     file: UploadFile = File(...),
-    session_id: str = Form('default'),
+    person_id: str = Form(''),
+    secretKey: str = Form(''),
 ) -> dict:
-    """保存当前会话的 FlashHead 真人参考照片。"""
+    """保存当前人员的 FlashHead 真人参考照片。"""
     try:
         image_bytes = await file.read()
-        resolved_session_id = effective_user_id(session_id, request)
+        resolved_person_id = _effective_person_id_for_direct_call(person_id, request, secret_key=secretKey)
+        persona = _legacy_compat_persona(resolved_person_id)
+        if persona:
+            asset = persona_asset_service.create_ready_avatar_asset_from_upload(
+                resolved_person_id,
+                str(persona.get('id') or ''),
+                filename=file.filename or 'face.jpg',
+                content_type=file.content_type or '',
+                file_bytes=image_bytes,
+                avatar_name=str(file.filename or '会话兼容形象'),
+                avatar_provider=str(persona.get('avatar_provider') or 'flashhead'),
+                bind_to_persona=True,
+            )
+            logger.info(
+                'legacy face upload stored as persona asset user_id=%s persona_id=%s avatar_id=%s file=%s bytes=%s',
+                resolved_person_id,
+                str(persona.get('id') or ''),
+                str(asset.get('avatar_id') or ''),
+                file.filename,
+                len(image_bytes),
+            )
+            return _legacy_face_asset_response(asset, resolved_person_id)
         profile = save_digital_human_face_profile(
-            resolved_session_id,
+            resolved_person_id,
             image_bytes,
             file.filename or 'face.jpg',
             file.content_type or '',
         )
         if profile.get('reference_image_path'):
             register_local_resource(
-                resolved_session_id,
-                resolved_session_id,
+                resolved_person_id,
+                resolved_person_id,
                 'digital_human_face_image',
                 str(profile.get('reference_image_path') or ''),
                 content_type=str(profile.get('content_type') or ''),
@@ -1176,42 +1425,66 @@ async def upload_digital_human_face(
                 resource_id=str(profile.get('face_id') or ''),
             )
         logger.info(
-            'digital human face upload ok session=%s face_id=%s file=%s bytes=%s',
+            'digital human face upload ok person=%s face_id=%s file=%s bytes=%s',
             profile.get('session_id'),
             profile.get('face_id'),
             profile.get('filename'),
             profile.get('size_bytes'),
         )
-        return {'ok': True, **_sanitize_face_profile_for_api(profile), 'custom_face_enabled': True}
+        data = {'ok': True, **_sanitize_face_profile_for_api(profile), 'custom_face_enabled': True}
+        data.setdefault('person_id', str(profile.get('session_id') or resolved_person_id))
+        return data
     except ValueError as exc:
-        logger.warning('digital human face upload rejected session=%s file=%s err=%s', session_id, file.filename, exc)
+        logger.warning('digital human face upload rejected person=%s file=%s err=%s', person_id, file.filename, exc)
         raise HTTPException(status_code=400, detail=str(exc))
     except Exception as exc:
-        logger.exception('digital human face upload failed session=%s file=%s: %s', session_id, file.filename, exc)
+        logger.exception('digital human face upload failed person=%s file=%s: %s', person_id, file.filename, exc)
         raise HTTPException(status_code=500, detail=str(exc))
 
 
 @router.post('/api/digital-human/face/reset')
 def reset_digital_human_face(request: Request, payload: dict | None = None) -> dict:
-    """当前会话切回默认 FlashHead 参考图，不删除历史照片。"""
+    """当前人员切回默认 FlashHead 参考图，不删除历史照片。"""
     payload = payload or {}
-    result = reset_digital_human_face_profile(effective_user_id(str(payload.get('session_id') or 'default'), request))
+    resolved_person_id = _effective_person_id_for_direct_call(payload.get('person_id'), request)
+    persona = _legacy_compat_persona(resolved_person_id)
+    if persona and str(persona.get('avatar_id') or '').strip():
+        try:
+            persona_service.clear_persona_avatar(resolved_person_id, str(persona.get('id') or ''))
+        except Exception as exc:
+            logger.warning('legacy face reset persona clear failed user_id=%s persona_id=%s err=%s', resolved_person_id, str(persona.get('id') or ''), exc)
+    result = reset_digital_human_face_profile(resolved_person_id)
     return {
         'ok': bool(result.get('ok', True)),
-        'session_id': str(result.get('session_id') or ''),
+        'person_id': str(result.get('session_id') or ''),
         'custom_face_enabled': False,
         'previous_face_id': str(result.get('previous_face_id') or ''),
     }
 
 
 @router.get('/api/digital-human/face/status')
-def digital_human_face_status(request: Request, session_id: str = 'default') -> dict:
-    """查询当前会话是否启用了真人参考照片。"""
-    status = get_digital_human_face_status(effective_user_id(session_id, request))
+def digital_human_face_status(request: Request, person_id: str = '') -> dict:
+    """查询当前人员是否启用了真人参考照片。"""
+    resolved_person_id = _effective_person_id_for_direct_call(person_id, request)
+    persona_profile = _face_profile_from_persona(_legacy_compat_persona(resolved_person_id))
+    if persona_profile:
+        profile = _sanitize_face_profile_for_api(persona_profile)
+        if persona_profile.get('image_url'):
+            profile['image_url'] = str(persona_profile.get('image_url') or '')
+        return {
+            'ok': True,
+            'person_id': resolved_person_id,
+            'custom_face_enabled': True,
+            'face_id': str(persona_profile.get('face_id') or ''),
+            'resource_id': str(persona_profile.get('face_id') or ''),
+            'profile': profile,
+            'legacy_compat': True,
+        }
+    status = get_digital_human_face_status(resolved_person_id)
     profile = _sanitize_face_profile_for_api((status or {}).get('profile'))
     return {
         'ok': bool((status or {}).get('ok', True)),
-        'session_id': str((status or {}).get('session_id') or ''),
+        'person_id': str((status or {}).get('session_id') or ''),
         'custom_face_enabled': bool((status or {}).get('custom_face_enabled')),
         'face_id': str((status or {}).get('face_id') or ''),
         'resource_id': str((status or {}).get('face_id') or ''),
@@ -1359,49 +1632,56 @@ def api_resource_access(request: Request, resource_id: str):
 
 @router.post('/api/chat/text')
 def chat_text(request: Request, payload: dict):
-    """文本对话：body 含 session_id、text。"""
+    """文本对话：body 含 person_id、text。"""
     units = _coerce_units(payload)
-    session_id = effective_user_id(payload.get('session_id', 'default'), request)
-    persona = _resolve_chat_persona(session_id, request, str((payload or {}).get('persona_id') or ''))
-    return chat_graph.run(
-        session_id,
+    person_id = _effective_person_id((payload or {}).get('person_id'), request, secret_key=_payload_secret(payload))
+    persona = _resolve_chat_persona(person_id, request, _chat_role_id_from_payload(payload), secret_key=_payload_secret(payload))
+    return _external_person_payload(chat_graph.run(
+        person_id,
         payload.get('text', '').strip() or '你好',
         units=units,
         persona=persona,
-    )
+    ))
 
 
 @router.post('/api/chat/text/stream')
 def chat_text_stream(request: Request, payload: dict):
     """文本对话流式：NDJSON。含 type=token 的增量与最后一条 type=done（字段同 chat_text）。"""
     units = _coerce_units(payload)
-    session_id = effective_user_id(payload.get('session_id', 'default'), request)
+    person_id = _effective_person_id((payload or {}).get('person_id'), request, secret_key=_payload_secret(payload))
     text = payload.get('text', '').strip() or '你好'
-    persona = _resolve_chat_persona(session_id, request, str((payload or {}).get('persona_id') or ''))
+    persona = _resolve_chat_persona(person_id, request, _chat_role_id_from_payload(payload), secret_key=_payload_secret(payload))
 
     def gen() -> Iterator[str]:
-        for evt in chat_graph.iter_stream_events(session_id, text, units=units, persona=persona):
-            yield json.dumps(evt, ensure_ascii=False) + '\n'
+        for evt in chat_graph.iter_stream_events(person_id, text, units=units, persona=persona):
+            yield json.dumps(_external_person_payload(evt), ensure_ascii=False) + '\n'
 
     return StreamingResponse(gen(), media_type='application/x-ndjson; charset=utf-8')
 
 
 @router.post('/api/chat/audio')
-async def chat_audio(request: Request, file: UploadFile = File(...), session_id: str = Form('default'), persona_id: str = Form('')):
+async def chat_audio(
+    request: Request,
+    file: UploadFile = File(...),
+    person_id: str = Form(''),
+    role_id: str = Form(''),
+    persona_id: str = Form(''),
+    secretKey: str = Form(''),
+):
     """上传音频 → ASR 与 SenseVoice 情绪（默认可并行）→ 与文本链路相同的图推理。"""
     t_pipeline = time.perf_counter()
     pre_asr: List[Dict[str, Any]] = []
     t_upload = time.perf_counter()
     audio_bytes = await file.read()
-    resolved_session_id = effective_user_id(session_id, request)
-    persona = _resolve_chat_persona(resolved_session_id, request, persona_id)
+    resolved_person_id = _effective_person_id(person_id, request, secret_key=secretKey)
+    persona = _resolve_chat_persona(resolved_person_id, request, _chat_role_id(role_id, persona_id), secret_key=secretKey)
     pre_asr.extend(timing_chunk('asr.upload_read', t_upload))
     ok_asr, raw_text, err_detail, emotion_preset, asr_emo_chunks = run_asr_and_emotion_for_audio(
         audio_bytes,
         CHAT_AUDIO_ASR_EMOTION_PARALLEL,
         filename=file.filename,
         content_type=file.content_type,
-        session_id=resolved_session_id,
+        session_id=resolved_person_id,
         is_final=True,
         vad_verify=True,
     )
@@ -1416,32 +1696,39 @@ async def chat_audio(request: Request, file: UploadFile = File(...), session_id:
     else:
         text = '未检测到有效语音，请重试' if err_detail == 'vad_no_speech' else (f"ASR接口异常：{err_detail}" if err_detail else 'ASR接口异常：unknown')
 
-    out = chat_graph.run(resolved_session_id, text, emotion_preset=emotion_preset, persona=persona)
+    out = chat_graph.run(resolved_person_id, text, emotion_preset=emotion_preset, persona=persona)
     pipeline_wall_ms = (time.perf_counter() - t_pipeline) * 1000
     merged = pre_asr + list(out.get('node_timings') or [])
     out['node_timings'] = merged
     timing_md = build_timing_markdown(merged, pipeline_wall_ms)
-    write_node_timing_trace('audio', resolved_session_id, out.get('user_text', ''), pipeline_wall_ms, timing_md)
+    write_node_timing_trace('audio', resolved_person_id, out.get('user_text', ''), pipeline_wall_ms, timing_md)
     out['pipeline_wall_ms'] = round(pipeline_wall_ms, 2)
-    return out
+    return _external_person_payload(out)
 
 
 @router.post('/api/chat/audio/stream')
-async def chat_audio_stream(request: Request, file: UploadFile = File(...), session_id: str = Form('default'), persona_id: str = Form('')):
+async def chat_audio_stream(
+    request: Request,
+    file: UploadFile = File(...),
+    person_id: str = Form(''),
+    role_id: str = Form(''),
+    persona_id: str = Form(''),
+    secretKey: str = Form(''),
+):
     """上传音频 → ASR 与 SenseVoice（默认可并行）→ NDJSON 流；首行可为 transcript。"""
     t_pipeline = time.perf_counter()
     pre_asr: List[Dict[str, Any]] = []
     t_upload = time.perf_counter()
     audio_bytes = await file.read()
-    resolved_session_id = effective_user_id(session_id, request)
-    persona = _resolve_chat_persona(resolved_session_id, request, persona_id)
+    resolved_person_id = _effective_person_id(person_id, request, secret_key=secretKey)
+    persona = _resolve_chat_persona(resolved_person_id, request, _chat_role_id(role_id, persona_id), secret_key=secretKey)
     pre_asr.extend(timing_chunk('asr.upload_read', t_upload))
     ok_asr, raw_text, err_detail, emotion_preset, asr_emo_chunks = run_asr_and_emotion_for_audio(
         audio_bytes,
         CHAT_AUDIO_ASR_EMOTION_PARALLEL,
         filename=file.filename,
         content_type=file.content_type,
-        session_id=resolved_session_id,
+        session_id=resolved_person_id,
         is_final=True,
         vad_verify=True,
     )
@@ -1456,10 +1743,10 @@ async def chat_audio_stream(request: Request, file: UploadFile = File(...), sess
     else:
         text = '未检测到有效语音，请重试' if err_detail == 'vad_no_speech' else (f"ASR接口异常：{err_detail}" if err_detail else 'ASR接口异常：unknown')
 
-    sid = resolved_session_id
+    sid = resolved_person_id
 
     def gen() -> Iterator[str]:
-        yield json.dumps(frontend_state_event('transcribing', phase='asr.final', session_id=sid, message='ASR final 文本已生成'), ensure_ascii=False) + '\n'
+        yield json.dumps(_external_person_payload(frontend_state_event('transcribing', phase='asr.final', session_id=sid, message='ASR final 文本已生成')), ensure_ascii=False) + '\n'
         yield json.dumps({'type': 'transcript', 'user_text': text, 'is_final': True}, ensure_ascii=False) + '\n'
         for evt in chat_graph.iter_stream_events(
             sid,
@@ -1472,7 +1759,7 @@ async def chat_audio_stream(request: Request, file: UploadFile = File(...), sess
             if evt.get('type') == 'done':
                 wall = (time.perf_counter() - t_pipeline) * 1000
                 evt = {**evt, 'pipeline_wall_ms': round(wall, 2)}
-            yield json.dumps(evt, ensure_ascii=False) + '\n'
+            yield json.dumps(_external_person_payload(evt), ensure_ascii=False) + '\n'
 
     return StreamingResponse(gen(), media_type='application/x-ndjson; charset=utf-8')
 
@@ -1481,10 +1768,12 @@ async def chat_audio_stream(request: Request, file: UploadFile = File(...), sess
 async def chat_audio_chunk(
     request: Request,
     file: UploadFile = File(...),
-    session_id: str = Form('default'),
+    person_id: str = Form(''),
     chunk_id: int = Form(0),
     is_final: bool = Form(False),
+    role_id: str = Form(''),
     persona_id: str = Form(''),
+    secretKey: str = Form(''),
 ):
     """VAD流式支持：接收前端VAD分片的音频chunk，进行ASR并累积transcript。
     - chunk_id: 分片序号，用于调试
@@ -1492,8 +1781,8 @@ async def chat_audio_chunk(
     返回 NDJSON，支持实时transcript更新。目标单次ASR <800ms。
     """
     t_start = time.perf_counter()
-    sid = effective_user_id(session_id, request)
-    persona = _resolve_chat_persona(sid, request, persona_id)
+    sid = _effective_person_id(person_id, request, secret_key=secretKey)
+    persona = _resolve_chat_persona(sid, request, _chat_role_id(role_id, persona_id), secret_key=secretKey)
     pre_asr: List[Dict[str, Any]] = []
     logger.info('audio_chunk session=%s chunk=%s final=%s', sid, chunk_id, is_final)
 
@@ -1548,7 +1837,7 @@ async def chat_audio_chunk(
             clear_audio_session(sid)  # 清理会话状态
             if no_speech and not full_text.strip():
                 def gen_no_speech() -> Iterator[str]:
-                    yield json.dumps(frontend_state_event('error', phase='asr.final', session_id=sid, message='未检测到有效语音', error_code='ASR_NO_SPEECH'), ensure_ascii=False) + '\n'
+                    yield json.dumps(_external_person_payload(frontend_state_event('error', phase='asr.final', session_id=sid, message='未检测到有效语音', error_code='ASR_NO_SPEECH')), ensure_ascii=False) + '\n'
                     yield json.dumps({
                         'type': 'transcript',
                         'user_text': '未检测到有效语音，请重试',
@@ -1560,7 +1849,7 @@ async def chat_audio_chunk(
                 return StreamingResponse(gen_no_speech(), media_type='application/x-ndjson; charset=utf-8')
 
             def gen() -> Iterator[str]:
-                yield json.dumps(frontend_state_event('transcribing', phase='asr.final', session_id=sid, message='ASR final 文本已生成'), ensure_ascii=False) + '\n'
+                yield json.dumps(_external_person_payload(frontend_state_event('transcribing', phase='asr.final', session_id=sid, message='ASR final 文本已生成')), ensure_ascii=False) + '\n'
                 yield json.dumps({
                     'type': 'transcript',
                     'user_text': full_text,
@@ -1579,7 +1868,7 @@ async def chat_audio_chunk(
                     if evt.get('type') == 'done':
                         wall = (time.perf_counter() - t_start) * 1000
                         evt = {**evt, 'pipeline_wall_ms': round(wall, 2)}
-                    yield json.dumps(evt, ensure_ascii=False) + '\n'
+                    yield json.dumps(_external_person_payload(evt), ensure_ascii=False) + '\n'
             return StreamingResponse(gen(), media_type='application/x-ndjson; charset=utf-8')
 
     except Exception as e:
@@ -1598,7 +1887,7 @@ LEGACY_MAIN_ROUTE_EXPORTS = (
     'api_memory_search', 'api_memory_clear', 'api_memory_cleanup',
     'api_memory_delete', 'api_memory_write_test', 'ops_search_log',
     'ops_memory_retrieval_log', 'ops_status', '_node_payload_to_state',
-    '_node_response', 'graph_nodes', 'graph_diagnose', 'clear_session',
+    '_node_response', 'graph_nodes', 'graph_diagnose', 'clear_person',
     'run_graph_node', 'ingest_units_sensor_data', 'api_notifications_test',
     'upload_tts_voice_reference', 'reset_tts_voice', 'tts_voice_status',
     'upload_digital_human_face', 'reset_digital_human_face',

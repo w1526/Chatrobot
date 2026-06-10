@@ -5,6 +5,7 @@ import { getAuthConfig, getCurrentUser, logoutUser, type AuthUser } from './serv
 
 export default function App() {
   const videoRef = useRef<HTMLVideoElement | null>(null);
+  const canvasRef = useRef<HTMLCanvasElement | null>(null);
   const [booting, setBooting] = useState(true);
   const [user, setUser] = useState<AuthUser | null>(null);
 
@@ -34,5 +35,5 @@ export default function App() {
 
   if (booting) return <main className="auth-shell"><section className="auth-panel">加载中</section></main>;
   if (!user) return <AuthPage onAuthenticated={setUser} />;
-  return <ChatPage videoRef={videoRef} currentUser={user} onLogout={handleLogout} />;
+  return <ChatPage videoRef={videoRef} canvasRef={canvasRef} currentUser={user} onLogout={handleLogout} />;
 }

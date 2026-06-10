@@ -20,6 +20,7 @@ def _install_temp_auth(monkeypatch, tmp_path):
     monkeypatch.setenv("AUTH_ENABLED", "1")
     monkeypatch.setenv("AUTH_ALLOW_ANONYMOUS", "0")
     monkeypatch.setenv("PERSONA_ASSET_ROOT", str(tmp_path / "asset_data"))
+    monkeypatch.setenv("SCOPEMEM_PROFILE", "balanced")
 
     from cognitive_module.auth import AuthService
     import cognitive_module.api.routes as routes
@@ -107,6 +108,8 @@ def test_persona_crud_activate_and_owner_isolation(monkeypatch, tmp_path):
     listed = client.get("/api/personas", headers=_auth_headers(owner["access_token"]))
     assert listed.status_code == 200
     assert listed.json()["default_persona_id"] == persona["id"]
+    assert listed.json()["default_role_id"] == persona["id"]
+    assert listed.json()["items"][0]["role_id"] == persona["id"]
     assert listed.json()["count"] == 1
 
     detail = client.get(f"/api/personas/{persona['id']}", headers=_auth_headers(owner["access_token"]))
@@ -382,11 +385,11 @@ def test_chat_route_uses_builtin_or_explicit_persona_and_rejects_cross_user(monk
 
     seen: list[dict] = []
 
-    def fake_run(session_id, user_text, units=None, persona=None, emotion_preset=None):
-        seen.append({"session_id": session_id, "user_text": user_text, "persona": persona})
+    def fake_run(person_id, user_text, units=None, persona=None, emotion_preset=None):
+        seen.append({"person_id": person_id, "user_text": user_text, "persona": persona})
         return {
             "ok": True,
-            "session_id": session_id,
+            "person_id": person_id,
             "user_text": user_text,
             "response": f"{(persona or {}).get('user_call', '您')}好，我在。",
             "persona": persona or {},
@@ -397,12 +400,14 @@ def test_chat_route_uses_builtin_or_explicit_persona_and_rejects_cross_user(monk
 
     fallback_chat = client.post(
         "/api/chat/text",
-        json={"session_id": "spoofed", "text": "你好"},
+        json={"person_id": "spoofed", "text": "你好"},
         headers=_auth_headers(owner["access_token"]),
     )
     assert fallback_chat.status_code == 200
     assert seen[-1]["persona"]["is_builtin"] is True
-    assert seen[-1]["persona"]["relation_type"] == "assistant"
+    assert seen[-1]["persona"]["relation_type"] == "family"
+    assert "家属" in seen[-1]["persona"]["display_name"]
+    assert "模拟" in seen[-1]["persona"]["prompt_style"]
 
     created = client.post(
         "/api/personas",
@@ -420,7 +425,7 @@ def test_chat_route_uses_builtin_or_explicit_persona_and_rejects_cross_user(monk
 
     explicit_chat = client.post(
         "/api/chat/text",
-        json={"session_id": "spoofed", "text": "今天天气怎么样", "persona_id": persona["id"]},
+        json={"person_id": "spoofed", "text": "今天天气怎么样", "role_id": persona["id"]},
         headers=_auth_headers(owner["access_token"]),
     )
     assert explicit_chat.status_code == 200
@@ -430,7 +435,7 @@ def test_chat_route_uses_builtin_or_explicit_persona_and_rejects_cross_user(monk
 
     cross_user = client.post(
         "/api/chat/text",
-        json={"session_id": "spoofed", "text": "你好", "persona_id": persona["id"]},
+        json={"person_id": "spoofed", "text": "你好", "role_id": persona["id"]},
         headers=_auth_headers(other["access_token"]),
     )
     assert cross_user.status_code == 404
@@ -465,15 +470,15 @@ def test_disabled_persona_falls_back_to_builtin_without_crash(monkeypatch, tmp_p
 
     seen: dict[str, dict] = {}
 
-    def fake_run(session_id, user_text, units=None, persona=None, emotion_preset=None):
+    def fake_run(person_id, user_text, units=None, persona=None, emotion_preset=None):
         seen["persona"] = persona or {}
-        return {"ok": True, "session_id": session_id, "user_text": user_text, "response": "好的", "persona": persona or {}}
+        return {"ok": True, "person_id": person_id, "user_text": user_text, "response": "好的", "persona": persona or {}}
 
     monkeypatch.setattr(routes.chat_graph, "run", fake_run)
 
     response = client.post(
         "/api/chat/text",
-        json={"session_id": "spoofed", "text": "再聊聊"},
+        json={"person_id": "spoofed", "text": "再聊聊"},
         headers=_auth_headers(owner["access_token"]),
     )
     assert response.status_code == 200
@@ -496,7 +501,7 @@ def test_chat_graph_prompt_includes_persona_context(monkeypatch, tmp_path):
         "persona_source": "explicit",
     }
     state = {
-        "session_id": "user_demo",
+        "person_id": "user_demo",
         "emotion": "neutral",
         "normalized_text": "今天天气怎么样",
         "memory_retrieved": {},
@@ -511,7 +516,7 @@ def test_chat_graph_prompt_includes_persona_context(monkeypatch, tmp_path):
 
     prompt = main.chat_graph._build_prompt(state, "2026-05-29 10:00", "无", "今天天气怎么样", "今天天气怎么样")
 
-    assert "当前你需要以“儿子”" in prompt
+    assert "当前你需要模拟“儿子”这个家属角色" in prompt
     assert "你与用户的关系是“son”" in prompt
     assert "你对用户的称呼是“爸”" in prompt
     assert "不要声称自己就是现实中的亲属本人" in prompt
@@ -562,7 +567,7 @@ def test_chat_graph_tts_chain_receives_persona_voice(monkeypatch, tmp_path):
     monkeypatch.setattr(main, "_generate_digital_human", lambda state: {"ok": True, "mode": "test"})
     monkeypatch.setattr(main, "call_llm_with_retry", lambda prompt: ("好的，我在。", "test-llm"))
     monkeypatch.setattr(main, "_post_tts_segment_pcm", fake_tts)
-    monkeypatch.setattr(main, "get_active_voice_profile", lambda session_id: None)
+    monkeypatch.setattr(main, "get_active_voice_profile", lambda person_id: None)
     main.chat_graph._mem0 = FakeMemoryService()
     main.chat_graph._memory_backend_mode = "fake"
     main.chat_graph._memory_backend_degraded = False

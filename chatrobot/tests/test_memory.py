@@ -2,6 +2,7 @@ from __future__ import annotations
 
 import os
 import sys
+import json
 from pathlib import Path
 
 import pytest
@@ -23,11 +24,12 @@ from cognitive_module.main import (  # noqa: E402
     FallbackMemoryService,
     app,
     chat_graph,
-    resolve_session_id,
+    resolve_person_id,
     _detect_utterance_type,
     clear_audio_session,
     merge_incremental_transcript,
 )
+from cognitive_module.orchestration import chat_graph as chat_graph_module  # noqa: E402
 from cognitive_module.api.routes import api_memory_health  # noqa: E402
 from tools.units import UnitsAnomalyDetector  # noqa: E402
 
@@ -328,6 +330,9 @@ def patched_chat_graph(monkeypatch):
     chat_graph._pending_clarifications.clear()
     chat_graph._session_turns.clear()
     chat_graph._session_memory.clear()
+    if not hasattr(chat_graph, "_session_working_context"):
+        chat_graph._session_working_context = {}
+    chat_graph._session_working_context.clear()
     return fake_mem
 
 
@@ -621,6 +626,47 @@ def test_model_greeting_misclassification_is_rescued_for_compound_request():
     assert result.schema_validation["greeting_prefix_rescue"] is True
 
 
+def test_chat_graph_rescues_greeting_weather_misclassification(monkeypatch, patched_chat_graph):
+    def fake_extract(text, raw_user_text="", pending_state=None, dialog_context=None):
+        result = validate_intent_payload(
+            raw_user_text or text,
+            {
+                "intent": "greeting",
+                "confidence": 0.88,
+                "utterance_type": "greeting",
+                "slots": {},
+            },
+            pending_state=pending_state,
+            source="dashscope",
+        )
+        result.intent = "greeting"
+        result.utterance_type = "greeting"
+        result.slots = {}
+        result.missing_slots = []
+        result.requires_clarification = False
+        result.should_execute_action = False
+        result.intent_strength = "soft"
+        result.normalized_text = raw_user_text or text
+        result.schema_validation["greeting_prefix_rescue"] = False
+        return result
+
+    monkeypatch.setattr(chat_graph._dashscope_intent_slots, "extract", fake_extract)
+    result = chat_graph.run("greeting-weather-rescue", "你好，今天天气怎么样？")
+
+    assert result["intent"] == "weather_query"
+    assert result["missing_slots"] == ["city"]
+    assert result["requires_clarification"] is True
+    assert result["response"] == "你想查询哪个城市的天气？"
+    assert result["schema_validation"]["compound_request_rescue"] is True
+    assert result["schema_validation"]["compound_request_rescue_from"] == "greeting"
+
+
+def test_offline_llm_fallback_does_not_use_fixed_listening_phrase():
+    from llm_module.llm_client import _fallback_answer
+
+    assert _fallback_answer("普通闲聊") != "我在听，你慢慢说。"
+
+
 def test_incremental_asr_final_replaces_contained_partial():
     sid = "asr-merge-contained"
     clear_audio_session(sid)
@@ -645,7 +691,7 @@ def test_audio_chunk_partial_skips_qwen_asr(monkeypatch):
     client = TestClient(app)
     resp = client.post(
         "/api/chat/audio/chunk",
-        data={"session_id": "partial-skip", "chunk_id": "0", "is_final": "false"},
+        data={"person_id": "partial-skip", "chunk_id": "0", "is_final": "false"},
         files={"file": ("chunk_0.webm", b"fake-audio-bytes", "audio/webm")},
     )
     data = resp.json()
@@ -703,7 +749,7 @@ def test_statement_turn_routes_through_llm_then_memory_writer(patched_chat_graph
     client = TestClient(app)
     resp = client.post(
         "/api/graph/diagnose",
-        json={"session_id": "u1", "text": "我现在住在上海，平时喜欢散散步，听听音乐"},
+        json={"person_id": "u1", "text": "我现在住在上海，平时喜欢散散步，听听音乐"},
     )
     data = resp.json()
     assert data["utterance_type"] == "statement"
@@ -722,8 +768,8 @@ def test_statement_turn_routes_through_llm_then_memory_writer(patched_chat_graph
 
 def test_pending_weather_clarification_accepts_answer_and_rejects_conflicting_request(patched_chat_graph):
     client = TestClient(app)
-    session_id = resolve_session_id("u2")
-    chat_graph._pending_clarifications[session_id] = {
+    person_id = resolve_person_id("u2")
+    chat_graph._pending_clarifications[person_id] = {
         "active": True,
         "intent": "weather_query",
         "missing_slots": ["city"],
@@ -734,7 +780,7 @@ def test_pending_weather_clarification_accepts_answer_and_rejects_conflicting_re
         "last_turn_id": 1,
         "history": [],
     }
-    first = client.post("/api/graph/diagnose", json={"session_id": "u2", "text": "上海"}).json()
+    first = client.post("/api/graph/diagnose", json={"person_id": "u2", "text": "上海"}).json()
     assert first["utterance_type"] == "answer"
     assert first["intent"] == "weather_query"
     assert first["slots"]["city"] == "上海"
@@ -745,7 +791,7 @@ def test_pending_weather_clarification_accepts_answer_and_rejects_conflicting_re
     assert "mcp_content" in first["route"]
     assert "response_generator" in first["route"]
 
-    chat_graph._pending_clarifications[session_id] = {
+    chat_graph._pending_clarifications[person_id] = {
         "active": True,
         "intent": "weather_query",
         "missing_slots": ["city"],
@@ -756,7 +802,7 @@ def test_pending_weather_clarification_accepts_answer_and_rejects_conflicting_re
         "last_turn_id": 2,
         "history": [],
     }
-    second = client.post("/api/graph/diagnose", json={"session_id": "u2", "text": "提醒我吃药"}).json()
+    second = client.post("/api/graph/diagnose", json={"person_id": "u2", "text": "提醒我吃药"}).json()
     assert second["intent"] == "reminder_create"
     assert second["utterance_type"] == "request"
     assert second["slots"]["reminder_content"] == "吃药"
@@ -766,11 +812,376 @@ def test_pending_weather_clarification_accepts_answer_and_rejects_conflicting_re
     )
 
 
+def test_working_context_recovers_weather_followup_when_pending_is_missing(monkeypatch, patched_chat_graph):
+    client = TestClient(app)
+    sid = resolve_person_id("ctx-weather-working")
+    chat_graph._pending_clarifications.pop(sid, None)
+    chat_graph._session_working_context[sid] = {
+        "active_task": {
+            "intent": "weather_query",
+            "missing_slots": ["city"],
+            "filled_slots": {"date": "today"},
+            "question": "你想查询哪个城市的天气？",
+        },
+        "recent_turns": [
+            {"user": "今天天气怎么样", "assistant": "你想查询哪个城市的天气？", "intent": "weather_query"},
+        ],
+    }
+
+    def fake_weather_lookup(city, date_key="today"):
+        return {
+            "ok": True,
+            "provider": "local_weather_cache",
+            "query": f"{city} {date_key} weather",
+            "answer": f"{city}今天多云，22到28度。",
+            "results": [{"title": f"{city}天气", "url": "local://weather", "content": f"{city}今天多云。"}],
+            "cache": {"hit": True},
+        }
+
+    monkeypatch.setattr(chat_graph._weather_cache, "lookup", fake_weather_lookup)
+    data = client.post("/api/graph/diagnose", json={"person_id": "ctx-weather-working", "text": "上海的"}).json()
+
+    assert data["working_context_before"]["active_task"]["intent"] == "weather_query"
+    assert data["intent"] == "weather_query"
+    assert data["utterance_type"] == "answer"
+    assert data["slots"]["city"] == "上海"
+    assert data["slots"]["date"] == "today"
+    assert data["should_execute_action"] is True
+    assert data["requires_clarification"] is False
+    assert data["working_context_after"].get("active_task") in ({}, None)
+
+
+def test_working_context_records_clarification_then_recovers_followup(monkeypatch, patched_chat_graph):
+    client = TestClient(app)
+    sid = resolve_person_id("ctx-weather-real-turn")
+
+    first = client.post("/api/graph/diagnose", json={"person_id": "ctx-weather-real-turn", "text": "今天天气怎么样"}).json()
+    assert first["intent"] == "weather_query"
+    assert first["requires_clarification"] is True
+    assert first["working_context_after"]["active_task"]["intent"] == "weather_query"
+    assert first["working_context_after"]["active_task"]["missing_slots"] == ["city"]
+
+    chat_graph._pending_clarifications.pop(sid, None)
+
+    def fake_weather_lookup(city, date_key="today"):
+        return {
+            "ok": True,
+            "provider": "local_weather_cache",
+            "query": f"{city} {date_key} weather",
+            "answer": f"{city}今天多云，22到28度。",
+            "results": [{"title": f"{city}天气", "url": "local://weather", "content": f"{city}今天多云。"}],
+            "cache": {"hit": True},
+        }
+
+    monkeypatch.setattr(chat_graph._weather_cache, "lookup", fake_weather_lookup)
+    second = client.post("/api/graph/diagnose", json={"person_id": "ctx-weather-real-turn", "text": "上海的"}).json()
+    assert second["working_context_before"]["active_task"]["intent"] == "weather_query"
+    assert second["intent"] == "weather_query"
+    assert second["slots"]["city"] == "上海"
+    assert second["should_execute_action"] is True
+
+
+def test_text_stream_recovers_weather_followup_from_working_context(monkeypatch, patched_chat_graph):
+    person_id = resolve_person_id("ctx-weather-stream")
+
+    def fake_weather_lookup(city, date_key="today"):
+        return {
+            "ok": True,
+            "provider": "local_weather_cache",
+            "query": f"{city} {date_key} weather",
+            "answer": f"{city}今天多云，22到28度。",
+            "results": [{"title": f"{city}天气", "url": "local://weather", "content": f"{city}今天多云。"}],
+            "cache": {"hit": True},
+        }
+
+    monkeypatch.setattr(chat_graph._weather_cache, "lookup", fake_weather_lookup)
+
+    first_events = list(chat_graph.iter_stream_events(person_id, "今天天气怎么样"))
+    first_done = [evt for evt in first_events if evt.get("type") == "done"][-1]
+    assert first_done["intent"] == "weather_query"
+    assert first_done["requires_clarification"] is True
+    assert first_done["working_context_after"]["active_task"]["intent"] == "weather_query"
+
+    second_events = list(chat_graph.iter_stream_events(person_id, "上海的。"))
+    second_done = [evt for evt in second_events if evt.get("type") == "done"][-1]
+    assert second_done["working_context_before"]["active_task"]["intent"] == "weather_query"
+    assert second_done["intent"] == "weather_query"
+    assert second_done["utterance_type"] == "answer"
+    assert second_done["slots"]["city"] == "上海"
+    assert second_done["should_execute_action"] is True
+    assert second_done["response"] != "我在听，你慢慢说。"
+
+
+def test_text_stream_route_recovers_weather_followup_from_working_context(monkeypatch, patched_chat_graph):
+    client = TestClient(app)
+    raw_person_id = "ctx-weather-stream-route"
+
+    def stream_done(text: str) -> dict:
+        resp = client.post("/api/chat/text/stream", json={"person_id": raw_person_id, "text": text})
+        assert resp.status_code == 200
+        events = [json.loads(line) for line in resp.text.splitlines() if line.strip()]
+        return [evt for evt in events if evt.get("type") == "done"][-1]
+
+    def fake_weather_lookup(city, date_key="today"):
+        return {
+            "ok": True,
+            "provider": "local_weather_cache",
+            "query": f"{city} {date_key} weather",
+            "answer": f"{city}今天多云，22到28度。",
+            "results": [{"title": f"{city}天气", "url": "local://weather", "content": f"{city}今天多云。"}],
+            "cache": {"hit": True},
+        }
+
+    monkeypatch.setattr(chat_graph._weather_cache, "lookup", fake_weather_lookup)
+
+    first_done = stream_done("今天天气怎么样")
+    assert first_done["intent"] == "weather_query"
+    assert first_done["requires_clarification"] is True
+    assert first_done["working_context_after"]["active_task"]["intent"] == "weather_query"
+
+    chat_graph._pending_clarifications.pop(resolve_person_id(raw_person_id), None)
+
+    second_done = stream_done("上海的。")
+    assert second_done["person_id"] == resolve_person_id(raw_person_id)
+    assert second_done["working_context_before"]["active_task"]["intent"] == "weather_query"
+    assert second_done["intent"] == "weather_query"
+    assert second_done["utterance_type"] == "answer"
+    assert second_done["slots"]["city"] == "上海"
+    assert second_done["should_execute_action"] is True
+    assert second_done["response"] != "我在听，你慢慢说。"
+
+
+def test_weather_followup_research_uses_resolved_weather_query(monkeypatch, patched_chat_graph):
+    seen_queries = []
+
+    def fake_tavily(query, person_id, user_text, max_results=None):
+        seen_queries.append(query)
+        return {
+            "ok": True,
+            "provider": "tavily",
+            "query": query,
+            "answer": "上海今天多云，17到27度。",
+            "results": [
+                {"title": "上海天气预报", "url": "https://example.com/weather", "content": "上海今天多云，17到27度。"},
+            ],
+        }
+
+    monkeypatch.setattr(chat_graph_module, "tavily_search", fake_tavily)
+    monkeypatch.setattr(chat_graph, "_llm_research_decision", lambda *args, **kwargs: {})
+
+    state = {
+        "session_id": "weather-followup-query",
+        "user_text": "上海的。",
+        "normalized_text": "查询上海今天的天气",
+        "intent": "weather_query",
+        "slots": {"city": "上海", "date": "today"},
+        "tool_query": "上海今天天气预报",
+    }
+    research = chat_graph._run_iterative_research(state, "上海今天天气预报")
+
+    assert seen_queries
+    assert seen_queries[0] == "上海今天天气预报"
+    assert seen_queries[0] != "上海的。"
+    assert research["payload"]["queries"][0] == "上海今天天气预报"
+
+
+def test_tavily_weather_result_marks_city_intro_unanswerable(monkeypatch, patched_chat_graph):
+    def fake_research(state, query):
+        return {
+            "payload": {
+                "ok": True,
+                "provider": "tavily",
+                "query": query,
+                "queries": [query],
+                "answer": "上海，简称沪，是中国直辖市和国际经济中心。",
+                "results": [
+                    {
+                        "title": "上海市介绍",
+                        "url": "https://example.com/shanghai",
+                        "content": "上海位于中国华东地区，是长江三角洲中心城市。",
+                    }
+                ],
+            },
+            "answerability": {"can_answer": True, "answer": "上海，简称沪，是中国直辖市。", "missing_facts": []},
+            "research_trace": [],
+            "evidence_items": [],
+            "resolved_facts": {},
+            "missing_facts": [],
+        }
+
+    monkeypatch.setattr(chat_graph, "_run_iterative_research", fake_research)
+    state = {
+        "session_id": "weather-city-intro",
+        "user_text": "上海的。",
+        "normalized_text": "查询上海今天的天气",
+        "intent": "weather_query",
+        "slots": {"city": "上海", "date": "today"},
+        "tool_query": "上海今天天气预报",
+        "react_trace": [],
+    }
+
+    out = chat_graph._tavily_search_node(state)
+
+    assert out["tool_results"]["ok"] is False
+    assert out["tool_results"]["error"] == "weather_result_not_relevant"
+    assert out["answerability"]["can_answer"] is False
+
+
+def test_weather_fallback_uses_reliable_tool_result_when_llm_stream_fails(patched_chat_graph):
+    state = {
+        "intent": "weather_query",
+        "slots": {"city": "上海", "date": "today"},
+        "tool_results": {
+            "ok": True,
+            "provider": "tavily",
+            "answer": "上海今天多云，17到27度。",
+            "results": [{"title": "上海天气", "content": "上海今天多云，17到27度。"}],
+        },
+        "errors": [{"step": "response_generator.stream", "error": "403 access_denied"}],
+    }
+
+    response = chat_graph._fallback_response_text(state)
+
+    assert "上海今天多云" in response
+    assert "17到27度" in response
+    assert "我先按上海帮你看天气" not in response
+
+
+def test_weather_fallback_admits_search_drift_when_result_is_not_weather(patched_chat_graph):
+    state = {
+        "intent": "weather_query",
+        "slots": {"city": "上海", "date": "today"},
+        "tool_results": {
+            "ok": True,
+            "provider": "tavily",
+            "answer": "上海，简称沪，是中国直辖市和国际经济中心。",
+            "results": [{"title": "上海市介绍", "content": "上海位于中国华东地区，是长江三角洲中心城市。"}],
+        },
+        "errors": [{"step": "response_generator.stream", "error": "403 access_denied"}],
+    }
+
+    response = chat_graph._fallback_response_text(state)
+
+    assert "没有拿到可靠的上海天气结果" in response
+    assert "查偏了" in response
+    assert "我先按上海帮你看天气" not in response
+
+
+def test_weather_fallback_admits_tool_and_llm_both_failed(patched_chat_graph):
+    state = {
+        "intent": "weather_query",
+        "slots": {"city": "上海", "date": "today"},
+        "tool_results": {"ok": False, "provider": "tavily", "error": "timeout"},
+        "errors": [{"step": "response_generator.stream", "error": "403 access_denied"}],
+    }
+
+    response = chat_graph._fallback_response_text(state)
+
+    assert "天气查询和回复生成都失败了" in response
+    assert "我先按上海帮你看天气" not in response
+
+
+def test_working_context_recovers_reminder_time_when_pending_is_missing(patched_chat_graph):
+    client = TestClient(app)
+    sid = resolve_person_id("ctx-reminder-working")
+    chat_graph._pending_clarifications.pop(sid, None)
+    chat_graph._session_working_context[sid] = {
+        "active_task": {
+            "intent": "reminder_create",
+            "missing_slots": ["time"],
+            "filled_slots": {"reminder_content": "吃药"},
+            "question": "你想什么时候提醒？",
+        },
+        "recent_turns": [
+            {"user": "提醒我吃药", "assistant": "你想什么时候提醒？", "intent": "reminder_create"},
+        ],
+    }
+
+    data = client.post("/api/graph/diagnose", json={"person_id": "ctx-reminder-working", "text": "明天早上"}).json()
+
+    assert data["working_context_before"]["active_task"]["intent"] == "reminder_create"
+    assert data["intent"] == "reminder_create"
+    assert data["utterance_type"] == "answer"
+    assert data["slots"]["reminder_content"] == "吃药"
+    assert data["slots"]["time"] == "morning"
+    assert data["should_execute_action"] is True
+    assert data["requires_clarification"] is False
+    assert data["working_context_after"].get("active_task") in ({}, None)
+
+
+def test_working_context_recovers_content_request_without_writing_preference(patched_chat_graph):
+    client = TestClient(app)
+    sid = resolve_person_id("ctx-content-working")
+    chat_graph._pending_clarifications.pop(sid, None)
+    chat_graph._session_working_context[sid] = {
+        "active_task": {
+            "intent": "content_request",
+            "missing_slots": ["content_type"],
+            "filled_slots": {},
+            "question": "你想听故事、新闻、音乐，还是其他内容？",
+        },
+        "recent_turns": [
+            {"user": "给我放点内容", "assistant": "你想听故事、新闻、音乐，还是其他内容？", "intent": "content_request"},
+        ],
+    }
+
+    data = client.post("/api/graph/diagnose", json={"person_id": "ctx-content-working", "text": "舒缓的音乐"}).json()
+
+    assert data["working_context_before"]["active_task"]["intent"] == "content_request"
+    assert data["intent"] == "content_request"
+    assert data["utterance_type"] == "answer"
+    assert data["slots"]["content_type"] == "music"
+    assert data["should_execute_action"] is True
+    assert data["should_write_memory"] is False
+    assert data["memory_candidates"] == []
+
+
+def test_working_context_is_isolated_by_resolved_person_id(patched_chat_graph):
+    client = TestClient(app)
+    sid_a = resolve_person_id("ctx-isolated-a")
+    chat_graph._session_working_context[sid_a] = {
+        "active_task": {
+            "intent": "weather_query",
+            "missing_slots": ["city"],
+            "filled_slots": {"date": "today"},
+            "question": "你想查询哪个城市的天气？",
+        }
+    }
+
+    data = client.post("/api/graph/diagnose", json={"person_id": "ctx-isolated-b", "text": "上海的"}).json()
+
+    assert data["working_context_before"] == {}
+    assert data["intent"] != "weather_query"
+    assert data["should_execute_action"] is False
+
+
+def test_working_context_switches_to_new_strong_intent_without_pollution(patched_chat_graph):
+    client = TestClient(app)
+    sid = resolve_person_id("ctx-switch-intent")
+    chat_graph._session_working_context[sid] = {
+        "active_task": {
+            "intent": "weather_query",
+            "missing_slots": ["city"],
+            "filled_slots": {"date": "today"},
+            "question": "你想查询哪个城市的天气？",
+        }
+    }
+
+    data = client.post("/api/graph/diagnose", json={"person_id": "ctx-switch-intent", "text": "提醒我吃药"}).json()
+
+    assert data["working_context_before"]["active_task"]["intent"] == "weather_query"
+    assert data["intent"] == "reminder_create"
+    assert data["slots"]["reminder_content"] == "吃药"
+    assert "city" not in data["slots"]
+    assert data["working_context_after"]["active_task"]["intent"] == "reminder_create"
+    assert data["working_context_after"]["active_task"]["missing_slots"] == ["time"]
+
+
 def test_content_request_with_mood_executes_without_reasking(patched_chat_graph):
     client = TestClient(app)
     data = client.post(
         "/api/graph/diagnose",
-        json={"session_id": "u3", "text": "给我放一首舒缓的音乐"},
+        json={"person_id": "u3", "text": "给我放一首舒缓的音乐"},
     ).json()
     assert data["utterance_type"] == "request"
     assert data["intent"] == "content_request"
@@ -801,17 +1212,17 @@ def test_decision_center_preserves_missing_slots_for_clarification(patched_chat_
 
 def test_music_preference_can_be_recalled_from_memory(patched_chat_graph):
     client = TestClient(app)
-    client.post("/api/graph/diagnose", json={"session_id": "u4", "text": "我比较喜欢舒缓的音乐吧"})
+    client.post("/api/graph/diagnose", json={"person_id": "u4", "text": "我比较喜欢舒缓的音乐吧"})
     manager_hits = patched_chat_graph.retrieve_memory("u4", "喜欢 讨厌 不喜欢 音乐 偏好", top_k=12)
     assert any("舒缓的音乐" in item.get("content", "") for item in manager_hits)
 
-    recall = client.post("/api/graph/diagnose", json={"session_id": "u4", "text": "你知道我喜欢什么吗"}).json()
+    recall = client.post("/api/graph/diagnose", json={"person_id": "u4", "text": "你知道我喜欢什么吗"}).json()
     assert recall["intent"] == "memory_query"
 
 
 def test_weather_query_does_not_write_residence_memory(patched_chat_graph):
     client = TestClient(app)
-    data = client.post("/api/graph/diagnose", json={"session_id": "u5", "text": "上海天气怎么样"}).json()
+    data = client.post("/api/graph/diagnose", json={"person_id": "u5", "text": "上海天气怎么样"}).json()
     assert data["intent"] == "weather_query"
     assert data["utterance_type"] == "request"
     assert data["should_write_memory"] is False
@@ -851,7 +1262,7 @@ def test_sleep_deprivation_diagnose_does_not_directly_ask_symptom(patched_chat_g
     client = TestClient(app)
     data = client.post(
         "/api/graph/diagnose",
-        json={"session_id": "sleep-soft", "text": "我昨天熬夜熬到4点才睡，今早上7点就起了，到现在也没怎么补觉"},
+        json={"person_id": "sleep-soft", "text": "我昨天熬夜熬到4点才睡，今早上7点就起了，到现在也没怎么补觉"},
     ).json()
     assert data["intent"] == "health_state_share"
     assert data["intent_strength"] == "soft"
@@ -926,10 +1337,10 @@ def test_memory_query_is_not_memory_write_intent():
 
 def test_memory_query_does_not_write_new_preference(patched_chat_graph):
     client = TestClient(app)
-    session_id = "mq-no-write"
-    before = client.get("/api/memory/list", params={"user_id": session_id}).json()["items"]
-    data = client.post("/api/graph/diagnose", json={"session_id": session_id, "text": "你知道我喜欢什么吗"}).json()
-    after = client.get("/api/memory/list", params={"user_id": session_id}).json()["items"]
+    person_id = "mq-no-write"
+    before = client.get("/api/memory/list", params={"user_id": person_id}).json()["items"]
+    data = client.post("/api/graph/diagnose", json={"person_id": person_id, "text": "你知道我喜欢什么吗"}).json()
+    after = client.get("/api/memory/list", params={"user_id": person_id}).json()["items"]
     assert data["intent"] == "memory_query"
     assert data["should_write_memory"] is False
     assert after == before
@@ -938,7 +1349,7 @@ def test_memory_query_does_not_write_new_preference(patched_chat_graph):
 
 def test_stream_memory_query_empty_preferences_gets_honest_draft(patched_chat_graph):
     state = {
-        "session_id": "stream-mq-empty",
+        "person_id": "stream-mq-empty",
         "user_text": "你知道我喜欢什么吗",
         "normalized_text": "查询用户偏好记忆",
         "intent": "memory_query",
@@ -951,7 +1362,7 @@ def test_stream_memory_query_empty_preferences_gets_honest_draft(patched_chat_gr
 
 
 def test_memory_query_with_hits_goes_through_llm_with_memory_context(monkeypatch, patched_chat_graph):
-    session_id = "pref-answer"
+    person_id = "pref-answer"
     prompts = []
 
     def fake_llm(prompt):
@@ -965,9 +1376,9 @@ def test_memory_query_with_hits_goes_through_llm_with_memory_context(monkeypatch
         "answer_memory_query",
         lambda user_id, question: {"ok": True, "response": "N/A", "speaker_1_memories": [], "speaker_2_memories": [], "retrieval_debug": {}},
     )
-    patched_chat_graph.write_memory(session_id, "我平时喜欢散步，听听音乐，喜欢吃水果", "好的")
+    patched_chat_graph.write_memory(person_id, "我平时喜欢散步，听听音乐，喜欢吃水果", "好的")
     state = {
-        "session_id": session_id,
+        "person_id": person_id,
         "user_text": "你知道我喜欢什么吗",
         "normalized_text": "你知道我喜欢什么吗",
         "intent": "memory_query",
@@ -998,18 +1409,20 @@ def test_memory_query_with_hits_goes_through_llm_with_memory_context(monkeypatch
     assert any("用户喜欢散步" in prompt and "用户喜欢听音乐" in prompt and "用户喜欢水果" in prompt for prompt in memory_prompts)
 
 
-def test_memory_query_with_scope_answer_uses_scope_answer_before_main_llm(monkeypatch, patched_chat_graph):
-    session_id = "scope-answer-priority"
+def test_memory_query_with_scope_answer_goes_through_main_llm(monkeypatch, patched_chat_graph):
+    person_id = "scope-answer-priority"
+    prompts = []
 
     def fake_llm(prompt):
-        raise AssertionError("main LLM should not be called when ScopeMem answer is available")
+        prompts.append(prompt)
+        return ("我会根据 ScopeMem 检索结果来回答。", "fake")
 
     monkeypatch.setattr("cognitive_module.main.call_llm_with_retry", fake_llm)
     monkeypatch.setattr("cognitive_module.orchestration.chat_graph.call_llm_with_retry", fake_llm)
 
-    patched_chat_graph.write_memory(session_id, "我平时喜欢散步，听听音乐，喜欢吃水果", "好的")
+    patched_chat_graph.write_memory(person_id, "我平时喜欢散步，听听音乐，喜欢吃水果", "好的")
     state = {
-        "session_id": session_id,
+        "person_id": person_id,
         "user_text": "你知道我喜欢什么吗",
         "normalized_text": "你知道我喜欢什么吗",
         "intent": "memory_query",
@@ -1034,8 +1447,9 @@ def test_memory_query_with_scope_answer_uses_scope_answer_before_main_llm(monkey
     state = chat_graph._memory_retriever_node(state)
     state = chat_graph._response_generator_node(state)
 
-    assert state["response"] == "ScopeMem直接回答：用户喜欢散步、听音乐和水果。"
+    assert state["response"] == "我会根据 ScopeMem 检索结果来回答。"
     assert state["scope_memory_answer"]["retrieval_debug"]["strategy"] == "fake_scope_answer"
+    assert any("ScopeMem直接回答：用户喜欢散步、听音乐和水果" in prompt for prompt in prompts)
 
 
 def test_memory_shortcut_answer_function_is_removed():
@@ -1043,13 +1457,13 @@ def test_memory_shortcut_answer_function_is_removed():
 
 
 def test_stream_memory_query_with_hits_does_not_set_shortcut_draft(patched_chat_graph):
-    session_id = resolve_session_id("pref-doing-answer")
-    patched_chat_graph.records[session_id] = [
-        {"id": "like-walk", "user_id": session_id, "content": "用户喜欢散步", "memory_type": "preference", "metadata": {}},
-        {"id": "like-music", "user_id": session_id, "content": "用户喜欢听音乐", "memory_type": "preference", "metadata": {}},
+    person_id = resolve_person_id("pref-doing-answer")
+    patched_chat_graph.records[person_id] = [
+        {"id": "like-walk", "user_id": person_id, "content": "用户喜欢散步", "memory_type": "preference", "metadata": {}},
+        {"id": "like-music", "user_id": person_id, "content": "用户喜欢听音乐", "memory_type": "preference", "metadata": {}},
     ]
     state = {
-        "session_id": session_id,
+        "person_id": person_id,
         "user_text": "你知道我喜欢做什么吗",
         "normalized_text": "你知道我喜欢做什么吗",
         "intent": "memory_query",
@@ -1094,7 +1508,7 @@ def test_memory_query_classifier_expands_narrow_and_broad_preference_queries():
 def test_memory_query_detects_conflicting_preference(patched_chat_graph):
     fake_mem = patched_chat_graph
     client = TestClient(app)
-    user_id = resolve_session_id("pref-conflict")
+    user_id = resolve_person_id("pref-conflict")
     fake_mem.records[user_id] = [
         {
             "id": "like-music",
@@ -1113,7 +1527,7 @@ def test_memory_query_detects_conflicting_preference(patched_chat_graph):
             "created_at": "2026-01-02T00:00:00+00:00",
         },
     ]
-    data = client.post("/api/graph/diagnose", json={"session_id": "pref-conflict", "text": "你知道我喜欢什么吗"}).json()
+    data = client.post("/api/graph/diagnose", json={"person_id": "pref-conflict", "text": "你知道我喜欢什么吗"}).json()
     assert data["intent"] == "memory_query"
     conflict_items = (data.get("memory_retrieved") or {}).get("conflicts") or []
     assert conflict_items
@@ -1123,9 +1537,9 @@ def test_memory_query_detects_conflicting_preference(patched_chat_graph):
 
 def test_identity_memory_write_and_query(patched_chat_graph):
     client = TestClient(app)
-    session_id = "identity-wangdaye"
-    client.post("/api/graph/diagnose", json={"session_id": session_id, "text": "你好，我是王大爷"})
-    data = client.post("/api/graph/diagnose", json={"session_id": session_id, "text": "你知道我是谁吗"}).json()
+    person_id = "identity-wangdaye"
+    client.post("/api/graph/diagnose", json={"person_id": person_id, "text": "你好，我是王大爷"})
+    data = client.post("/api/graph/diagnose", json={"person_id": person_id, "text": "你知道我是谁吗"}).json()
     assert data["intent"] == "memory_query"
     assert data["should_write_memory"] is False
     assert "我记得，你是王大爷。" not in data["final_response"]
@@ -1135,11 +1549,11 @@ def test_identity_memory_write_and_query(patched_chat_graph):
 
 def test_reminder_does_not_write_preference_memory(patched_chat_graph):
     client = TestClient(app)
-    session_id = "reminder-no-memory"
-    data = client.post("/api/graph/diagnose", json={"session_id": session_id, "text": "提醒我晚上8点吃药"}).json()
+    person_id = "reminder-no-memory"
+    data = client.post("/api/graph/diagnose", json={"person_id": person_id, "text": "提醒我晚上8点吃药"}).json()
     assert data["intent"] == "reminder_create"
     assert data["should_write_memory"] is False
-    listed = client.get("/api/memory/list", params={"user_id": session_id}).json()["items"]
+    listed = client.get("/api/memory/list", params={"user_id": person_id}).json()["items"]
     assert all("喜欢吃药" not in item.get("content", "") for item in listed)
 
 
@@ -1224,7 +1638,7 @@ def test_memory_health_exposes_scopemem_details(monkeypatch):
 def test_tool_router_searches_fact_query_for_chat_intent(monkeypatch, patched_chat_graph):
     client = TestClient(app)
 
-    def fake_tavily(query, session_id, user_text, max_results=None):
+    def fake_tavily(query, person_id, user_text, max_results=None):
         return {
             "ok": True,
             "provider": "tavily",
@@ -1241,7 +1655,7 @@ def test_tool_router_searches_fact_query_for_chat_intent(monkeypatch, patched_ch
 
     monkeypatch.setattr("cognitive_module.main.tavily_search", fake_tavily)
     monkeypatch.setattr("cognitive_module.main.call_llm_with_retry", lambda prompt: ("去年澳网冠军是辛纳，他的家乡在意大利南蒂罗尔地区的塞斯托。", "fake"))
-    data = client.post("/api/graph/diagnose", json={"session_id": "search-fact", "text": "去年澳网冠军的家乡在哪里？"}).json()
+    data = client.post("/api/graph/diagnose", json={"person_id": "search-fact", "text": "去年澳网冠军的家乡在哪里？"}).json()
 
     assert data["intent"] == "chat"
     assert data["need_external_search"] is True
@@ -1255,7 +1669,7 @@ def test_tool_router_searches_fact_query_for_chat_intent(monkeypatch, patched_ch
 def test_tool_router_searches_recent_news(monkeypatch, patched_chat_graph):
     client = TestClient(app)
 
-    def fake_tavily(query, session_id, user_text, max_results=None):
+    def fake_tavily(query, person_id, user_text, max_results=None):
         return {
             "ok": True,
             "provider": "tavily",
@@ -1268,7 +1682,7 @@ def test_tool_router_searches_recent_news(monkeypatch, patched_chat_graph):
 
     monkeypatch.setattr("cognitive_module.main.tavily_search", fake_tavily)
     monkeypatch.setattr("cognitive_module.main.call_llm_with_retry", lambda prompt: ("最近成都有几条比较受关注的新闻，主要集中在科技活动、文旅和城市建设。", "fake"))
-    data = client.post("/api/graph/diagnose", json={"session_id": "search-news", "text": "最近成都有什么新闻？"}).json()
+    data = client.post("/api/graph/diagnose", json={"person_id": "search-news", "text": "最近成都有什么新闻？"}).json()
 
     assert data["need_external_search"] is True
     assert data["tool_needed"] == "tavily_search"
@@ -1313,7 +1727,7 @@ def test_weather_query_keeps_existing_weather_chain_and_router(monkeypatch, patc
         },
     )
     monkeypatch.setattr("cognitive_module.main.call_llm_with_retry", lambda prompt: ("今天气温比较平稳，老人可以出门，但建议避开正午暴晒并带水。", "fake"))
-    data = client.post("/api/graph/diagnose", json={"session_id": "search-weather", "text": "你查一下今天适合老人出门吗？"}).json()
+    data = client.post("/api/graph/diagnose", json={"person_id": "search-weather", "text": "你查一下今天适合老人出门吗？"}).json()
 
     assert data["need_external_search"] is True
     assert data["tool_needed"] == "tavily_search"
@@ -1323,7 +1737,7 @@ def test_weather_query_keeps_existing_weather_chain_and_router(monkeypatch, patc
 
 def test_graph_intent_uses_session_short_memory_for_weather_followup(monkeypatch, patched_chat_graph):
     client = TestClient(app)
-    sid = resolve_session_id("weather-followup-context")
+    sid = resolve_person_id("weather-followup-context")
     chat_graph._session_memory[sid] = [
         "用户: 成都天气怎么样？",
         "助手: 成都今天多云，适合短时间出门散步。",
@@ -1341,7 +1755,7 @@ def test_graph_intent_uses_session_short_memory_for_weather_followup(monkeypatch
 
     monkeypatch.setattr(chat_graph._weather_cache, "lookup", fake_weather_lookup)
     monkeypatch.setattr("cognitive_module.main.call_llm_with_retry", lambda prompt: ("成都明天多云，温度比较舒服。", "fake"))
-    data = client.post("/api/graph/diagnose", json={"session_id": "weather-followup-context", "text": "那明天呢？"}).json()
+    data = client.post("/api/graph/diagnose", json={"person_id": "weather-followup-context", "text": "那明天呢？"}).json()
 
     assert data["intent"] == "weather_query"
     assert data["slots"]["city"] == "成都"
@@ -1352,7 +1766,7 @@ def test_graph_intent_uses_session_short_memory_for_weather_followup(monkeypatch
 
 def test_weather_query_uses_residence_memory_as_default_city(monkeypatch, patched_chat_graph):
     client = TestClient(app)
-    sid = resolve_session_id("weather-residence-default")
+    sid = resolve_person_id("weather-residence-default")
     patched_chat_graph.write_memory(sid, "我现在住在成都", "好的，我记住了。")
     looked_up = {}
 
@@ -1370,7 +1784,7 @@ def test_weather_query_uses_residence_memory_as_default_city(monkeypatch, patche
 
     monkeypatch.setattr(chat_graph._weather_cache, "lookup", fake_weather_lookup)
     monkeypatch.setattr("cognitive_module.main.call_llm_with_retry", lambda prompt: ("成都今天多云，适合短时间出门。", "fake"))
-    data = client.post("/api/graph/diagnose", json={"session_id": "weather-residence-default", "text": "今天天气怎么样"}).json()
+    data = client.post("/api/graph/diagnose", json={"person_id": "weather-residence-default", "text": "今天天气怎么样"}).json()
 
     assert data["intent"] == "weather_query"
     assert data["slots"]["city"] == "成都"
@@ -1382,7 +1796,7 @@ def test_weather_query_uses_residence_memory_as_default_city(monkeypatch, patche
 def test_tool_router_searches_static_fact_query(monkeypatch, patched_chat_graph):
     client = TestClient(app)
 
-    def fake_tavily(query, session_id, user_text, max_results=None):
+    def fake_tavily(query, person_id, user_text, max_results=None):
         return {
             "ok": True,
             "provider": "tavily",
@@ -1395,7 +1809,7 @@ def test_tool_router_searches_static_fact_query(monkeypatch, patched_chat_graph)
 
     monkeypatch.setattr("cognitive_module.main.tavily_search", fake_tavily)
     monkeypatch.setattr("cognitive_module.main.call_llm_with_retry", lambda prompt: ("费德勒出生在瑞士巴塞尔。", "fake"))
-    data = client.post("/api/graph/diagnose", json={"session_id": "search-fact-static", "text": "费德勒出生在哪里？"}).json()
+    data = client.post("/api/graph/diagnose", json={"person_id": "search-fact-static", "text": "费德勒出生在哪里？"}).json()
 
     assert data["intent"] == "chat"
     assert data["need_external_search"] is True
@@ -1406,7 +1820,7 @@ def test_tool_router_searches_static_fact_query(monkeypatch, patched_chat_graph)
 def test_health_consult_search_adds_risk_notice(monkeypatch, patched_chat_graph):
     client = TestClient(app)
 
-    def fake_tavily(query, session_id, user_text, max_results=None):
+    def fake_tavily(query, person_id, user_text, max_results=None):
         return {
             "ok": True,
             "provider": "tavily",
@@ -1427,7 +1841,7 @@ def test_health_consult_search_adds_risk_notice(monkeypatch, patched_chat_graph)
     )
     data = client.post(
         "/api/graph/diagnose",
-        json={"session_id": "search-health", "text": "我有点胸口闷，帮我查一下可能是什么原因？"},
+        json={"person_id": "search-health", "text": "我有点胸口闷，帮我查一下可能是什么原因？"},
     ).json()
 
     assert data["intent"] in {"health_consult", "health_emergency"}

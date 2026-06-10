@@ -9,6 +9,7 @@ from __future__ import annotations
 
 import os
 import re
+from collections.abc import Mapping
 from typing import Any
 
 from memory.query_classifier import classify_memory_query
@@ -47,13 +48,13 @@ def _sync_runtime_dynamic() -> None:
 def _persona_prompt_block(persona: Any) -> str:
     if not isinstance(persona, dict) or not persona:
         return ''
-    display_name = str(persona.get('display_name') or persona.get('name') or '普通助手').strip() or '普通助手'
-    relation_type = str(persona.get('relation_type') or 'assistant').strip() or 'assistant'
-    user_call = str(persona.get('user_call') or '您').strip() or '您'
+    display_name = str(persona.get('display_name') or persona.get('name') or '家属陪伴').strip() or '家属陪伴'
+    relation_type = str(persona.get('relation_type') or 'family').strip() or 'family'
+    user_call = str(persona.get('user_call') or '长辈').strip() or '长辈'
     self_call = str(persona.get('self_call') or '我').strip() or '我'
-    prompt_style = str(persona.get('prompt_style') or '温和、耐心、简洁。').strip() or '温和、耐心、简洁。'
+    prompt_style = str(persona.get('prompt_style') or '模拟老人的家属进行陪伴，语气亲近、自然、稳重。').strip() or '模拟老人的家属进行陪伴，语气亲近、自然、稳重。'
     return (
-        f"当前你需要以“{display_name}”的陪伴风格与用户交流。\n"
+        f"当前你需要模拟“{display_name}”这个家属角色与用户交流。\n"
         f"你与用户的关系是“{relation_type}”。\n"
         f"你对用户的称呼是“{user_call}”。\n"
         f"你的自称是“{self_call}”。\n"
@@ -168,6 +169,7 @@ class ChatGraph:
             if os.getenv('REMINDER_BACKGROUND_TIMER_ENABLED', '1').strip().lower() not in {'0', 'false', 'no', 'off'}:
                 self._reminder_scheduler.start()
         self._session_memory: Dict[str, List[str]] = {}
+        self._session_working_context: Dict[str, Dict[str, Any]] = {}
         self._memory_cleanup_running: set[str] = set()
         self._memory_cleanup_lock = threading.Lock()
         self._pending_clarifications: Dict[str, Dict[str, Any]] = {}
@@ -804,10 +806,244 @@ class ChatGraph:
 
         return workflow.compile()
 
+    @staticmethod
+    def _clip_working_context_text(value: Any, limit: int = 240) -> str:
+        text = re.sub(r"\s+", " ", str(value or "")).strip()
+        return text[:limit]
+
+    @staticmethod
+    def _copy_working_context_value(value: Any) -> Any:
+        if isinstance(value, Mapping):
+            return {str(k): ChatGraph._copy_working_context_value(v) for k, v in value.items()}
+        if isinstance(value, list):
+            return [ChatGraph._copy_working_context_value(item) for item in value]
+        return value
+
+    def _working_context_snapshot(self, session_id: str) -> Dict[str, Any]:
+        ctx = self._session_working_context.get(str(session_id))
+        if not isinstance(ctx, Mapping):
+            return {}
+        return self._copy_working_context_value(ctx)
+
+    def _pending_from_working_context(self, ctx: Mapping[str, Any], turn_id: int) -> Dict[str, Any]:
+        task = ctx.get('active_task') if isinstance(ctx, Mapping) else {}
+        if not isinstance(task, Mapping):
+            return {}
+        missing = [str(slot) for slot in (task.get('missing_slots') or []) if str(slot or '').strip()]
+        intent = canonicalize_intent(task.get('intent'))
+        if not intent or intent in {'chat', 'cancel'} or not missing:
+            return {}
+        filled = task.get('filled_slots') or task.get('slots') or {}
+        return {
+            'active': True,
+            'intent': intent,
+            'missing_slots': missing,
+            'filled_slots': dict(filled) if isinstance(filled, Mapping) else {},
+            'question': str(task.get('question') or ''),
+            'turn_id': int(turn_id),
+            'created_turn_id': int(task.get('created_turn_id') or turn_id),
+            'last_turn_id': int(turn_id),
+            'ttl_turns': int(task.get('ttl_turns') or 2),
+            'source': 'working_context',
+        }
+
+    def _format_active_task_context(self, active_task: Any) -> str:
+        if not isinstance(active_task, Mapping):
+            return ''
+        intent = canonicalize_intent(active_task.get('intent'))
+        missing = [str(slot) for slot in (active_task.get('missing_slots') or []) if str(slot or '').strip()]
+        if not intent or not missing:
+            return ''
+        filled = active_task.get('filled_slots') or active_task.get('slots') or {}
+        return (
+            f"未完成任务: intent={intent}; "
+            f"已有槽位={json.dumps(filled if isinstance(filled, Mapping) else {}, ensure_ascii=False)}; "
+            f"缺失槽位={json.dumps(missing, ensure_ascii=False)}; "
+            f"上轮追问={self._clip_working_context_text(active_task.get('question') or '')}"
+        )
+
+    def _build_intent_dialog_context(
+        self,
+        session_id: str,
+        user_text: str = '',
+        pending: Optional[Mapping[str, Any]] = None,
+    ) -> List[str]:
+        del user_text
+        ctx = self._session_working_context.get(str(session_id)) or {}
+        rows: List[str] = []
+        for item in list(self._session_memory.get(session_id, [])[-6:]):
+            line = self._clip_working_context_text(item)
+            if line:
+                rows.append(line)
+        if isinstance(ctx, Mapping):
+            for turn in list(ctx.get('recent_turns') or [])[-3:]:
+                if not isinstance(turn, Mapping):
+                    continue
+                user = self._clip_working_context_text(turn.get('user') or '')
+                assistant = self._clip_working_context_text(turn.get('assistant') or '')
+                if user:
+                    rows.append(f"用户: {user}")
+                if assistant:
+                    rows.append(f"助手: {assistant}")
+            task_line = self._format_active_task_context(pending or ctx.get('active_task'))
+            if task_line:
+                rows.append(task_line)
+            focus = ctx.get('focus')
+            if isinstance(focus, Mapping) and focus:
+                rows.append(f"当前话题: {json.dumps(focus, ensure_ascii=False)}")
+            tool_result = ctx.get('last_tool_result')
+            if isinstance(tool_result, Mapping) and tool_result:
+                rows.append(f"最近工具结果: {json.dumps(tool_result, ensure_ascii=False)}")
+        deduped: List[str] = []
+        for row in rows:
+            if row and row not in deduped:
+                deduped.append(row)
+        return deduped[-10:]
+
+    def _focus_from_state(self, state: ChatState) -> Dict[str, Any]:
+        intent = canonicalize_intent(state.get('intent'))
+        if not intent or intent in {'chat', 'greeting', 'cancel'}:
+            return {}
+        slots = dict(state.get('slots') or {})
+        focus: Dict[str, Any] = {'intent': intent}
+        if intent == 'weather_query':
+            if slots.get('city'):
+                focus['city'] = slots.get('city')
+            if slots.get('date'):
+                focus['date'] = slots.get('date')
+            focus['topic'] = 'weather'
+        elif intent == 'reminder_create':
+            if slots.get('reminder_content'):
+                focus['content'] = slots.get('reminder_content')
+            if slots.get('date'):
+                focus['date'] = slots.get('date')
+            if slots.get('time'):
+                focus['time'] = slots.get('time')
+            focus['topic'] = 'reminder'
+        elif intent == 'content_request':
+            for key in ('content_type', 'mood', 'topic'):
+                if slots.get(key):
+                    focus[key] = slots.get(key)
+        elif intent == 'memory_query':
+            if slots.get('query_type'):
+                focus['query_type'] = slots.get('query_type')
+        elif intent in {'health_consult', 'health_emergency', 'health_state_share'}:
+            if slots.get('symptom'):
+                focus['symptom'] = slots.get('symptom')
+            focus['topic'] = 'health'
+        else:
+            focus['text'] = self._clip_working_context_text(state.get('normalized_text') or state.get('user_text') or '')
+        return {k: v for k, v in focus.items() if v not in ('', None, [], {})}
+
+    def _tool_result_summary_from_state(self, state: ChatState) -> Dict[str, Any]:
+        result = state.get('mcp_result') or state.get('tool_results') or {}
+        decision = state.get('tool_router_decision') or {}
+        if not isinstance(result, Mapping):
+            result = {}
+        if not isinstance(decision, Mapping):
+            decision = {}
+        if not result and not decision and not state.get('action_result'):
+            return {}
+        summary = (
+            result.get('summary')
+            or result.get('message_hint')
+            or result.get('preview_text')
+            or result.get('answer')
+            or state.get('action_result')
+            or ''
+        )
+        return {
+            'intent': canonicalize_intent(state.get('intent')),
+            'tool_type': str(state.get('tool_type') or result.get('tool_type') or decision.get('tool_type') or ''),
+            'tool_name': str(state.get('tool_name') or result.get('tool_name') or decision.get('tool_name') or ''),
+            'query': self._clip_working_context_text(state.get('tool_query') or state.get('mcp_search_query') or result.get('query') or ''),
+            'summary': self._clip_working_context_text(summary, 320),
+            'ok': bool(result.get('ok', True)) if result else True,
+        }
+
+    def _update_working_context_after_turn(self, state: ChatState) -> None:
+        session_id = str(state.get('session_id') or 'default')
+        user_text = self._clip_working_context_text(state.get('user_text') or state.get('raw_text') or '')
+        assistant_text = self._clip_working_context_text(
+            state.get('final_response') or state.get('response') or state.get('clarification_question') or state.get('terminal_response') or ''
+        )
+        if not user_text and not assistant_text:
+            state['working_context_after'] = self._working_context_snapshot(session_id)
+            return
+
+        ctx = dict(self._session_working_context.get(session_id) or {})
+        recent_turns = list(ctx.get('recent_turns') or [])
+        recent_turns.append(
+            {
+                'user': user_text,
+                'assistant': assistant_text,
+                'intent': canonicalize_intent(state.get('intent')),
+                'slots': dict(state.get('slots') or {}),
+            }
+        )
+        ctx['recent_turns'] = recent_turns[-6:]
+        ctx['last_intent'] = canonicalize_intent(state.get('intent'))
+
+        if state.get('clarification_cancelled') or canonicalize_intent(state.get('intent')) == 'cancel':
+            ctx.pop('active_task', None)
+            ctx.pop('focus', None)
+        else:
+            pending = state.get('pending_clarification') if isinstance(state.get('pending_clarification'), Mapping) else {}
+            pending_missing = [slot for slot in (pending.get('missing_slots') or []) if str(slot or '').strip()] if pending else []
+            missing = list(pending_missing or state.get('missing_slots') or [])
+            if missing and (state.get('intent_strength') == 'strong' or state.get('need_clarification') or state.get('requires_clarification')):
+                filled = pending.get('filled_slots') or state.get('slots') or {}
+                ctx['active_task'] = {
+                    'intent': canonicalize_intent(pending.get('intent') or state.get('intent')),
+                    'missing_slots': missing,
+                    'filled_slots': dict(filled) if isinstance(filled, Mapping) else {},
+                    'question': str(pending.get('question') or state.get('clarification_question') or state.get('response') or ''),
+                    'created_turn_id': int(pending.get('created_turn_id') or state.get('turn_id') or 0),
+                    'last_turn_id': int(pending.get('last_turn_id') or state.get('turn_id') or 0),
+                    'ttl_turns': int(pending.get('ttl_turns') or 2),
+                }
+            else:
+                ctx.pop('active_task', None)
+                focus = self._focus_from_state(state)
+                if focus:
+                    ctx['focus'] = focus
+
+        tool_result = self._tool_result_summary_from_state(state)
+        if tool_result:
+            ctx['last_tool_result'] = tool_result
+        self._session_working_context[session_id] = ctx
+        state['working_context_after'] = self._working_context_snapshot(session_id)
+
     def _append_react_trace(self, state: ChatState, step: str, **payload: Any) -> None:
         trace = list(state.get('react_trace') or [])
         trace.append({'step': step, **payload})
         state['react_trace'] = trace[-60:]
+
+    @staticmethod
+    def _looks_like_low_intensity_health_consult(text: str) -> bool:
+        raw = str(text or '')
+        if not raw:
+            return False
+        severe_markers = (
+            '胸口很闷',
+            '胸口剧痛',
+            '胸口很痛',
+            '胸口痛',
+            '胸口疼',
+            '喘不过气',
+            '喘不上气',
+            '呼吸困难',
+            '站不起来',
+            '头晕得厉害',
+            '失去意识',
+            '救命',
+        )
+        if any(marker in raw for marker in severe_markers):
+            return False
+        mild_markers = ('有点', '一点', '轻微', '稍微', '最近老是')
+        consult_markers = ('查一下', '帮我查', '可能是什么原因', '什么原因', '原因', '咨询', '科普', '建议')
+        chest_tightness = any(marker in raw for marker in ('胸口闷', '胸闷', '闷气', '胸口闷气', '胸口闷起'))
+        return bool(chest_tightness and any(marker in raw for marker in mild_markers) and any(marker in raw for marker in consult_markers))
 
     def _asr_node(self, state: ChatState) -> ChatState:
         """文本接口 ASR 直通；音频接口已在 /api/chat/audio 中完成 ASR。"""
@@ -827,6 +1063,8 @@ class ChatGraph:
                 json.dumps(state.get('sensor_risk_context') or {}, ensure_ascii=False),
             ]
         )
+        if ChatGraph._looks_like_low_intensity_health_consult(joined):
+            return False, ''
         for keyword in (
             '胸口很闷',
             '胸口闷',
@@ -1012,6 +1250,7 @@ class ChatGraph:
                 state['slots'] = {}
                 state['missing_slots'] = []
                 state['need_clarification'] = False
+        self._rescue_compound_request_intent(state)
         text = state.get('normalized_text') or state.get('user_text') or ''
         memory_rounds = int(state.get('memory_rounds') or 0)
         tool_rounds = int(state.get('tool_rounds') or 0)
@@ -1102,6 +1341,36 @@ class ChatGraph:
         )
         return state
 
+    @staticmethod
+    def _rescue_compound_request_intent(state: ChatState) -> None:
+        intent = canonicalize_intent(state.get('intent', 'chat'))
+        if intent not in {'greeting', 'chat', 'general_chat'}:
+            return
+        text = str(state.get('user_text') or state.get('normalized_text') or '')
+        if not text or not any(k in text for k in ('天气', '气温', '温度', '下雨', '下雪', '空气质量', '冷不冷', '热不热', '多少度')):
+            return
+        slots = dict(state.get('slots') or {}) if isinstance(state.get('slots'), dict) else {}
+        try:
+            rescued_slots = _extract_local_slots_for_intent(text, 'weather_query')
+        except Exception:
+            rescued_slots = {}
+        slots.update({k: v for k, v in dict(rescued_slots or {}).items() if v not in (None, '')})
+        missing = check_missing_slots('weather_query', slots)
+        state['intent'] = 'weather_query'
+        state['slots'] = slots
+        state['missing_slots'] = list(missing)
+        state['requires_clarification'] = bool(missing)
+        state['need_clarification'] = bool(missing)
+        state['should_execute_action'] = True
+        state['intent_strength'] = 'strong'
+        state['is_action_request'] = True
+        if missing:
+            state['clarification_question'] = _build_clarification_question('weather_query', list(missing))
+        validation = dict(state.get('schema_validation') or {})
+        validation['compound_request_rescue'] = True
+        validation['compound_request_rescue_from'] = intent
+        state['schema_validation'] = validation
+
     def _completeness_judge_node(self, state: ChatState) -> ChatState:
         state['is_complete'] = bool((state.get('decision_result') or {}).get('is_complete', state.get('is_complete', True)))
         self._append_react_trace(state, 'completeness_judge', is_complete=state['is_complete'])
@@ -1175,7 +1444,12 @@ class ChatGraph:
         return obj or {'raw': raw[:300]}
 
     def _run_iterative_research(self, state: ChatState, query: str) -> Dict[str, Any]:
-        question = str(state.get('user_text') or query or '').strip()
+        weather_query = self._weather_query_from_state(state)
+        if weather_query:
+            query = weather_query
+            question = weather_query
+        else:
+            question = str(state.get('user_text') or query or '').strip()
         session_id = state.get('session_id', '')
         research_trace: List[Dict[str, Any]] = []
         evidence_items: List[Dict[str, Any]] = []
@@ -1191,7 +1465,7 @@ class ChatGraph:
             'error': None,
             'elapsed_ms': 0,
         }
-        next_query = _next_research_query(question, resolved_facts, _missing_required_facts(question, resolved_facts), []) or query
+        next_query = query if weather_query else _next_research_query(question, resolved_facts, _missing_required_facts(question, resolved_facts), []) or query
         stopped_by = ''
         answerability: Dict[str, Any] = {}
 
@@ -1270,6 +1544,17 @@ class ChatGraph:
             'missing_facts': list(answerability.get('missing_facts') or _missing_required_facts(question, resolved_facts)),
         }
 
+    def _weather_query_from_state(self, state: ChatState) -> str:
+        if canonicalize_intent(state.get('intent', 'chat')) != 'weather_query':
+            return ''
+        slots = state.get('slots') if isinstance(state.get('slots'), dict) else {}
+        city = str(slots.get('city') or slots.get('location') or '').strip()
+        if not city:
+            return ''
+        date = str(slots.get('date') or 'today').strip()
+        date_text = {'today': '今天', 'tomorrow': '明天'}.get(date, date or '今天')
+        return f'{city}{date_text}天气预报'
+
     @staticmethod
     def _merge_research_payload(base: Mapping[str, Any], extra: Mapping[str, Any], queries: List[str]) -> Dict[str, Any]:
         merged = dict(base or {})
@@ -1298,6 +1583,10 @@ class ChatGraph:
 
     def _tavily_search_node(self, state: ChatState) -> ChatState:
         query = str(state.get('tool_query') or state.get('normalized_text') or state.get('user_text') or '').strip()
+        weather_query = self._weather_query_from_state(state)
+        if weather_query:
+            query = weather_query
+            state['tool_query'] = query
         state['mcp_search_query'] = query
         research = self._run_iterative_research(state, query)
         result = research['payload']
@@ -1325,6 +1614,8 @@ class ChatGraph:
             'http_status': result.get('http_status'),
             'elapsed_ms': result.get('elapsed_ms', 0),
         }
+        if canonicalize_intent(state.get('intent', 'chat')) == 'weather_query' and structured['ok'] and not self._weather_result_has_weather_semantics(structured):
+            self._mark_weather_result_not_relevant(state, structured, query)
         state['search_context'] = context
         state['mcp_result'] = structured
         state['tool_results'] = structured
@@ -1410,11 +1701,16 @@ class ChatGraph:
         text = state.get('user_text', '')
         turn_id = self._session_turns.get(session_id, 0) + 1
         self._session_turns[session_id] = turn_id
+        working_context_before = self._working_context_snapshot(session_id)
         pending = self._pending_clarifications.get(session_id)
-        dialog_context = list(self._session_memory.get(session_id, [])[-6:])
+        if not pending:
+            pending = self._pending_from_working_context(working_context_before, turn_id)
+        dialog_context = self._build_intent_dialog_context(session_id, text, pending)
+        extractor_dialog_context = [] if pending else dialog_context
 
         state['raw_text'] = text
         state['pending_before'] = dict(pending or {})
+        state['working_context_before'] = working_context_before
         state['intent_dialog_context'] = dialog_context
         state['llm_prompt_summary'] = build_prompt_summary(pending, dialog_context)
         state['llm_raw_output'] = ''
@@ -1441,7 +1737,7 @@ class ChatGraph:
                 text,
                 raw_user_text=text,
                 pending_state=pending,
-                dialog_context=dialog_context,
+                dialog_context=extractor_dialog_context,
             )
         except TypeError:
             extracted = self._dashscope_intent_slots.extract(text)
@@ -1585,7 +1881,8 @@ class ChatGraph:
         ReACT flow keeps the node in the graph but makes it a no-op unless the
         decision signals a personal/history dependent turn.
         """
-        session_id = state['session_id']
+        session_id = str(state.get('session_id') or state.get('person_id') or 'default')
+        state['session_id'] = session_id
         raw_query = state.get('normalized_text') or state.get('user_text', '')
         classifier_text = state.get('user_text') if state.get('intent') == 'memory_query' else raw_query
         slots = state.get('slots') if isinstance(state.get('slots'), dict) else {}
@@ -1741,7 +2038,8 @@ class ChatGraph:
             str((item or {}).get('severity', '')).lower() in {'high', 'critical'} if isinstance(item, dict) else 'critical' in str(item).lower()
             for item in (state.get('units_alerts') or [])
         )
-        if any(k in text_for_risk for k in high_risk_words) or units_high:
+        text_high_risk = any(k in text_for_risk for k in high_risk_words) and not self._looks_like_low_intensity_health_consult(text_for_risk)
+        if text_high_risk or units_high:
             decision = {
                 'need_external_search': False,
                 'tool_needed': 'none',
@@ -1774,6 +2072,7 @@ class ChatGraph:
                 state.get('normalized_text', ''),
                 default_city=default_weather_city,
             )
+            weather_search_query = self._weather_query_from_state(state)
             if hint == 'action_executor':
                 decision.update(
                     {
@@ -1789,7 +2088,7 @@ class ChatGraph:
                     {
                         'need_external_search': True,
                         'tool_needed': 'mcp_content',
-                        'search_query': text_for_risk,
+                        'search_query': weather_search_query or text_for_risk,
                         'reason': 'react_mcp_content_request',
                         'append_time_context': False,
                     }
@@ -1799,11 +2098,13 @@ class ChatGraph:
                     {
                         'need_external_search': True,
                         'tool_needed': 'tavily_search',
-                        'search_query': str(decision.get('search_query') or text_for_risk).strip(),
+                        'search_query': weather_search_query or str(decision.get('search_query') or text_for_risk).strip(),
                         'reason': 'react_tavily_request',
                         'append_time_context': True,
                     }
                 )
+            if weather_search_query and decision.get('tool_needed') in {'tavily_search', 'mcp_content', 'weather_lookup', 'content.weather.search'}:
+                decision['search_query'] = weather_search_query
         state['tool_router_decision'] = decision
         state['need_external_search'] = bool(decision.get('need_external_search'))
         state['need_tool'] = bool(decision.get('need_external_search'))
@@ -1866,6 +2167,11 @@ class ChatGraph:
                 state['memory_written'] = True
         except Exception as exc:
             logger.exception('memory writer failed session=%s err=%s', session_id, exc)
+        try:
+            self._update_working_context_after_turn(state)
+        except Exception as exc:
+            logger.exception('working context update failed session=%s err=%s', session_id, exc)
+            state['working_context_after'] = self._working_context_snapshot(session_id)
         return state
 
     def _memory_cleanup_node(self, state: ChatState) -> ChatState:
@@ -1953,6 +2259,8 @@ class ChatGraph:
             'cache': result.get('cache'),
             'request': request,
         }
+        if canonicalize_intent(state.get('intent', 'chat')) == 'weather_query' and structured['ok'] and not self._weather_result_has_weather_semantics(structured):
+            self._mark_weather_result_not_relevant(state, structured, query)
         state['mcp_result'] = structured
         state['tool_results'] = structured
         state['mcp_context'] = context
@@ -2083,19 +2391,19 @@ class ChatGraph:
                     state.get('response')
                     or '先不要慌，马上停下手里的事，坐下或躺下慢慢呼吸。请立刻联系家属或护理中心，情况紧急就拨打120。'
                 )
-            elif tool_results.get('fact_answer'):
-                state['response_draft'] = str(tool_results.get('fact_answer') or '').strip()
             elif tool_results.get('ok') is False:
                 state['response_draft'] = '我这边暂时没拿到可靠的最新信息，先不乱说。你可以稍后再问我一次，或者把问题说得更具体一点。'
             elif tool_results.get('tool_type') == 'tavily_search' and (tool_results.get('answerability') or {}).get('can_answer') is False:
                 missing = '、'.join(str(x) for x in ((tool_results.get('answerability') or {}).get('missing_facts') or []))
                 state['response_draft'] = f'我查到了一些相关资料，但还缺少{missing or "关键事实"}的可靠证据，所以不能确定最终答案。'
-            elif tool_results.get('tool_type') == 'mcp_content':
-                answer = str(tool_results.get('answer') or ((tool_results.get('data') or {}) if isinstance(tool_results.get('data'), dict) else {}).get('answer') or '').strip()
-                if answer:
-                    state['response_draft'] = answer
-            elif self._scope_memory_answer_draft(state):
-                state['response_draft'] = self._scope_memory_answer_draft(state)
+            elif (
+                tool_results.get('tool_type') == 'tavily_search'
+                and tool_results.get('ok')
+                and (tool_results.get('answerability') or {}).get('can_answer') is True
+                and tool_results.get('research_trace')
+                and str(tool_results.get('fact_answer') or '').strip()
+            ):
+                state['response_draft'] = _to_simplified_chinese(str(tool_results.get('fact_answer') or '').strip())
             elif state.get('memory_results') and (state.get('memory_results') or {}).get('ok') is False:
                 state['response_draft'] = '我这边暂时没法读取之前的记忆，所以不能乱猜你以前说过什么。你可以再告诉我一次，我会继续陪你聊。'
             elif state.get('memory_results') and not (state.get('memory_results') or {}).get('items') and (
@@ -2140,7 +2448,7 @@ class ChatGraph:
                 if (state.get('tool_results') or {}).get('ok') is False:
                     state['response_draft'] = '我这边暂时没拿到可靠的最新信息，先不乱说。你可以稍后再问我一次。'
                 else:
-                    state['response_draft'] = '我在听，你慢慢说。'
+                    state['response_draft'] = self._fallback_response_text(state)
         reminder_precheck = state.get('reminder_precheck') if isinstance(state.get('reminder_precheck'), dict) else {}
         tool_results = state.get('tool_results') if isinstance(state.get('tool_results'), dict) else {}
         if (
@@ -2175,6 +2483,155 @@ class ChatGraph:
         state['final_response'] = state.get('response', '')
         self._append_react_trace(state, 'response_generator', status='ok')
         return state
+
+    @staticmethod
+    def _response_generation_failed(state: ChatState) -> bool:
+        for item in state.get('errors') or []:
+            if not isinstance(item, Mapping):
+                continue
+            step = str(item.get('step') or '')
+            if step.startswith('response_generator'):
+                return True
+        return False
+
+    @staticmethod
+    def _weather_result_text(tool_results: Mapping[str, Any]) -> str:
+        pieces: List[str] = []
+        answerability = tool_results.get('answerability') if isinstance(tool_results.get('answerability'), Mapping) else {}
+        for key in ('fact_answer', 'answer', 'preview_text', 'summary'):
+            value = str(tool_results.get(key) or '').strip()
+            if value:
+                pieces.append(value)
+        answerability_answer = str(answerability.get('answer') or '').strip()
+        if answerability_answer:
+            pieces.append(answerability_answer)
+        for item in tool_results.get('results') or []:
+            if not isinstance(item, Mapping):
+                continue
+            for key in ('content', 'snippet', 'title'):
+                value = str(item.get(key) or '').strip()
+                if value:
+                    pieces.append(value)
+        return '\n'.join(pieces)
+
+    @staticmethod
+    def _weather_result_has_weather_semantics(tool_results: Mapping[str, Any]) -> bool:
+        text = ChatGraph._weather_result_text(tool_results)
+        if not text:
+            return False
+        weather_pattern = (
+            r'天气|气温|温度|最高|最低|℃|°C|°|降雨|降水|下雨|多云|晴|阴|'
+            r'阵雨|小雨|中雨|大雨|雷阵雨|雨夹雪|小雪|中雪|大雪|湿度|风力|风向|'
+            r'\d{1,2}\s*(?:到|-|~|至)\s*\d{1,2}\s*度|\d{1,2}\s*℃|'
+            r'weather|temperature|rain|wind'
+        )
+        return bool(re.search(weather_pattern, text, flags=re.IGNORECASE))
+
+    @staticmethod
+    def _best_weather_tool_answer(tool_results: Mapping[str, Any]) -> str:
+        candidates: List[str] = []
+        for key in ('fact_answer', 'answer', 'preview_text', 'summary'):
+            value = str(tool_results.get(key) or '').strip()
+            if value:
+                candidates.append(value)
+        for item in tool_results.get('results') or []:
+            if not isinstance(item, Mapping):
+                continue
+            for key in ('content', 'snippet', 'title'):
+                value = str(item.get(key) or '').strip()
+                if value:
+                    candidates.append(value)
+        for value in candidates:
+            if not ChatGraph._weather_result_has_weather_semantics({'answer': value}):
+                continue
+            compact = re.sub(r'\s+', ' ', value).strip()
+            if not compact:
+                continue
+            sentence = re.match(r'^(.{1,180}?[。！？.!?])', compact)
+            if sentence:
+                return sentence.group(1).strip()
+            return compact[:180].strip()
+        return ''
+
+    def _mark_weather_result_not_relevant(self, state: ChatState, structured: Dict[str, Any], query: str) -> None:
+        slots = state.get('slots') if isinstance(state.get('slots'), dict) else {}
+        city = str(slots.get('city') or slots.get('location') or '').strip()
+        date = str(slots.get('date') or '').strip()
+        answerability = dict(structured.get('answerability') or {})
+        missing = list(answerability.get('missing_facts') or structured.get('missing_facts') or [])
+        if 'weather_result' not in missing:
+            missing.append('weather_result')
+        answerability.update(
+            {
+                'can_answer': False,
+                'answer': '',
+                'missing_facts': missing,
+                'stopped_by': 'weather_result_not_relevant',
+            }
+        )
+        structured['ok'] = False
+        structured['error'] = 'weather_result_not_relevant'
+        structured['answerability'] = answerability
+        structured['missing_facts'] = missing
+        logger.info(
+            'weather result not relevant query=%s city=%s date=%s provider=%s reason=weather_result_not_relevant',
+            str(query or '')[:300],
+            city,
+            date,
+            structured.get('provider') or '',
+        )
+
+    @staticmethod
+    def _weather_fallback_response_text(state: ChatState, slots: Mapping[str, Any], tool_results: Mapping[str, Any]) -> str:
+        city = str(slots.get('city') or slots.get('location') or '').strip()
+        llm_failed = ChatGraph._response_generation_failed(state)
+        if not city:
+            return '你想查询哪个城市的天气？'
+        if tool_results.get('error') == 'weather_result_not_relevant':
+            return f'我这次没有拿到可靠的{city}天气结果，刚才查偏了。'
+        if tool_results.get('ok') is False:
+            if llm_failed:
+                return '天气查询和回复生成都失败了，请稍后再试。'
+            return f'我这次没有拿到可靠的{city}天气结果，刚才查偏了。'
+        if tool_results.get('ok') is True:
+            if ChatGraph._weather_result_has_weather_semantics(tool_results):
+                answer = ChatGraph._best_weather_tool_answer(tool_results)
+                if answer:
+                    return answer
+            return f'我这次没有拿到可靠的{city}天气结果，刚才查偏了。'
+        if llm_failed:
+            return f'我这次没有拿到可靠的{city}天气结果，刚才查偏了。'
+        return f'我这次没有拿到可靠的{city}天气结果，刚才查偏了。'
+
+    @staticmethod
+    def _fallback_response_text(state: ChatState) -> str:
+        intent = canonicalize_intent(state.get('intent', 'chat'))
+        slots = state.get('slots') if isinstance(state.get('slots'), dict) else {}
+        if state.get('high_risk_intervention') or state.get('risk_level') == 'high':
+            return '先不要慌，马上停下手里的事，坐下或躺下慢慢呼吸。请立刻联系家属或护理中心，情况紧急就拨打120。'
+        if state.get('missing_slots') or state.get('need_clarification'):
+            question = str(state.get('clarification_question') or '').strip()
+            if question:
+                return question
+            if intent == 'weather_query':
+                return '你想查询哪个城市的天气？'
+            if intent == 'reminder_create':
+                return '你希望我什么时候提醒你？'
+            if intent == 'content_request':
+                return '你想听故事、新闻、音乐，还是其他内容？'
+        tool_results = state.get('tool_results') if isinstance(state.get('tool_results'), dict) else {}
+        if intent == 'weather_query':
+            return ChatGraph._weather_fallback_response_text(state, slots, tool_results)
+        if tool_results.get('ok') is False:
+            data = tool_results.get('data') if isinstance(tool_results.get('data'), dict) else {}
+            if (tool_results.get('action_type') == 'mcp_reminder' or data.get('action_type') == 'mcp_reminder') and (
+                tool_results.get('message_hint') or data.get('message_hint')
+            ):
+                return str(tool_results.get('message_hint') or data.get('message_hint') or '')
+            return '我这边暂时没拿到可靠结果，先不乱说。你可以稍后再问一次，或者把问题说得更具体一点。'
+        if state.get('memory_results') and not (state.get('memory_results') or {}).get('items'):
+            return '我认真找了一下，目前还没有找到你之前说过的相关记忆。你可以再告诉我一次，我会尽量记住。'
+        return '你刚才说的我收到了，我们可以接着聊这个。'
 
     def _send_high_risk_notification(self, state: ChatState, reason: str = '') -> Dict[str, Any]:
         existing = state.get('notification_result') or {}
@@ -2530,13 +2987,34 @@ class ChatGraph:
                 memory_bits.append(f"摘要: {summary}")
         else:
             memory_bits = self._flatten_memory_text(memory_payload)
+        scope_answer = state.get('scope_memory_answer') if isinstance(state.get('scope_memory_answer'), dict) else {}
+        if not scope_answer and isinstance(memory_payload, dict):
+            nested_scope_answer = memory_payload.get('scope_memory_answer')
+            if isinstance(nested_scope_answer, dict):
+                scope_answer = nested_scope_answer
+        scope_answer_text = str(scope_answer.get('response') or '').strip()
+        if scope_answer_text and scope_answer_text.upper() != 'N/A':
+            memory_bits.append(f"ScopeMem回答参考: {_to_simplified_chinese(scope_answer_text)}")
         memory_str = ' | '.join(memory_bits[:6]) if memory_bits else '无'
         logger.info(
             'response generator read memory_retrieved session=%s memory_str=%s',
             state.get('session_id'),
             memory_str,
         )
-        mcp_str = state.get('mcp_context', search_context) or '无'
+        context_bits: List[str] = []
+        base_context = str(state.get('mcp_context', search_context) or '').strip()
+        if base_context:
+            context_bits.append(base_context)
+        tool_results = state.get('tool_results') if isinstance(state.get('tool_results'), dict) else {}
+        fact_answer = str(tool_results.get('fact_answer') or '').strip()
+        if fact_answer:
+            context_bits.append(f"联网答案参考: {_to_simplified_chinese(fact_answer)}")
+        if tool_results.get('tool_type') == 'mcp_content':
+            data = tool_results.get('data') if isinstance(tool_results.get('data'), dict) else {}
+            mcp_answer = str(tool_results.get('answer') or data.get('answer') or '').strip()
+            if mcp_answer:
+                context_bits.append(f"MCP内容答案参考: {_to_simplified_chinese(mcp_answer)}")
+        mcp_str = '\n'.join(context_bits) if context_bits else '无'
         persona_block = _persona_prompt_block(state.get('persona') or {})
         tool_router = state.get('tool_router_decision') or {}
         tool_router_str = json.dumps(tool_router, ensure_ascii=False)
@@ -2660,6 +3138,9 @@ class ChatGraph:
             'requires_clarification': False,
             'memory_candidates': [],
             'pending_before': {},
+            'working_context_before': {},
+            'working_context_after': {},
+            'intent_dialog_context': [],
             'llm_prompt_summary': '',
             'llm_raw_output': '',
             'persona': persona_data,
@@ -2848,6 +3329,9 @@ class ChatGraph:
             'memory_candidates': state.get('memory_candidates', []),
             'raw_text': state.get('raw_text', user_text),
             'pending_before': state.get('pending_before', {}),
+            'working_context_before': state.get('working_context_before', self._working_context_snapshot(session_id)),
+            'working_context_after': state.get('working_context_after', self._working_context_snapshot(session_id)),
+            'intent_dialog_context': state.get('intent_dialog_context', []),
             'llm_prompt_summary': state.get('llm_prompt_summary', ''),
             'llm_raw_output': state.get('llm_raw_output', ''),
             'intent_result_before_validation': state.get('intent_result_before_validation', {}),
@@ -3031,19 +3515,13 @@ class ChatGraph:
                 state.get('response')
                 or '先不要慌，马上停下手里的事，坐下或躺下慢慢呼吸。请立刻联系家属或护理中心，情况紧急就拨打120。'
             )
-        elif tool_results.get('fact_answer'):
-            state['response_draft'] = str(tool_results.get('fact_answer') or '').strip()
+        elif canonicalize_intent(state.get('intent', 'chat')) == 'weather_query' and tool_results.get('ok') is False:
+            state['response_draft'] = self._fallback_response_text(state)
         elif tool_results.get('ok') is False:
             state['response_draft'] = '我这边暂时没拿到可靠的最新信息，先不乱说。你可以稍后再问我一次，或者把问题说得更具体一点。'
         elif tool_results.get('tool_type') == 'tavily_search' and (tool_results.get('answerability') or {}).get('can_answer') is False:
             missing = '、'.join(str(x) for x in ((tool_results.get('answerability') or {}).get('missing_facts') or []))
             state['response_draft'] = f'我查到了一些相关资料，但还缺少{missing or "关键事实"}的可靠证据，所以不能确定最终答案。'
-        elif tool_results.get('tool_type') == 'mcp_content':
-            answer = str(tool_results.get('answer') or ((tool_results.get('data') or {}) if isinstance(tool_results.get('data'), dict) else {}).get('answer') or '').strip()
-            if answer:
-                state['response_draft'] = answer
-        elif self._scope_memory_answer_draft(state):
-            state['response_draft'] = self._scope_memory_answer_draft(state)
         elif state.get('memory_results') and (state.get('memory_results') or {}).get('ok') is False:
             state['response_draft'] = '我这边暂时没法读取之前的记忆，所以不能乱猜你以前说过什么。你可以再告诉我一次，我会继续陪你聊。'
         elif state.get('memory_results') and not (state.get('memory_results') or {}).get('items') and (
@@ -3176,12 +3654,12 @@ class ChatGraph:
                 ):
                     yield evt
             llm_thread.join(timeout=0.1)
-            answer = ''.join(pieces).strip() or '我在认真听，请再说一次。'
+            answer = ''.join(pieces).strip() or self._fallback_response_text(state)
         except Exception as exc:
-            logger.warning('response llm stream failed session=%s err=%s', state.get('session_id'), exc)
+            logger.warning('response_generator.stream failed session=%s err=%s', state.get('session_id'), exc)
             llm_meta = f'stream_fail {exc}'
             state.setdefault('errors', []).append({'step': 'response_generator.stream', 'error': str(exc)})
-            answer = ''.join(pieces).strip() or '我在听，你慢慢说。'
+            answer = ''.join(pieces).strip() or self._fallback_response_text(state)
             if not pieces:
                 tts_streamer.push_final_text(answer)
 
@@ -3226,16 +3704,19 @@ class ChatGraph:
         ):
             return None
         session_id = str(state.get('session_id') or 'default')
+        face_profile = {} if persona_avatar else (get_active_digital_human_face(session_id) or {})
         return DigitalHumanSegmentEventStreamer(
             session_id=session_id,
             turn_id=int(state.get('turn_id') or 0),
             emotion=str(state.get('emotion') or 'neutral'),
             mode=mode,
-            face_profile=get_active_digital_human_face(session_id) or {},
+            face_profile=face_profile,
             persona_avatar=persona_avatar or {},
         )
 
     def _segment_stream_start_event(self, state: ChatState, streamer: DigitalHumanSegmentEventStreamer) -> Dict[str, Any]:
+        stream_mode = str(globals().get('DIGITAL_HUMAN_STREAM_MODE') or '').strip().lower()
+        flashhead_frame_stream = bool(_is_flashhead_2d_mode(streamer.mode) and stream_mode == 'flashhead_frames')
         return {
             'type': 'digital_human_start',
             'mode': streamer.mode,
@@ -3243,15 +3724,16 @@ class ChatGraph:
             'flashhead_session_id': streamer.flashhead_session_id if _is_flashhead_2d_mode(streamer.mode) else '',
             'turn_id': int(state.get('turn_id') or 0),
             'segment_mode': True,
-            'stream_url': f'/ws/avatar/{str(state.get("session_id") or "default")}' if _is_realtime_2d_mode(streamer.mode) else '',
-            'stream_mode': 'websocket' if _is_realtime_2d_mode(streamer.mode) else '',
+            'stream_url': f'/ws/avatar/{str(state.get("session_id") or "default")}' if (_is_realtime_2d_mode(streamer.mode) or flashhead_frame_stream) else '',
+            'stream_mode': stream_mode if (_is_realtime_2d_mode(streamer.mode) or flashhead_frame_stream) else '',
+            'frame_stream_primary': flashhead_frame_stream,
             'avatar_id_requested': str((streamer.persona_avatar_requested or {}).get('avatar_id') or ''),
             'avatar_provider_requested': str((streamer.persona_avatar_requested or {}).get('avatar_provider') or 'default'),
             'avatar_id': str((streamer.persona_avatar or {}).get('avatar_id') or ''),
             'avatar_provider': str((streamer.persona_avatar or {}).get('avatar_provider') or 'default'),
             'avatar_fallback': streamer.avatar_fallback,
             'avatar_fallback_reason': streamer.avatar_fallback_reason,
-            'message': '2D 数字人已切换为 LiveTalking + MuseTalk 1.5 实时流模式。' if _is_realtime_2d_mode(streamer.mode) else '2D 数字人已切换为音频片段驱动的视频片段队列模式。',
+            'message': '2D 数字人已切换为 FlashHead WebSocket 逐帧流模式。' if flashhead_frame_stream else ('2D 数字人已切换为实时流模式。' if _is_realtime_2d_mode(streamer.mode) else '2D 数字人已切换为音频片段驱动的视频片段队列模式。'),
         }
 
     def _run_full_digital_human_stream(self, state: ChatState, *, fallback_full_video: bool = False) -> Iterator[Dict[str, Any]]:
@@ -3314,7 +3796,8 @@ class ChatGraph:
         _sync_runtime_dynamic()
         t_wall = time.perf_counter()
         s = self._init_run_state(session_id, user_text, units, persona=persona)
-        voice_profile = get_active_voice_profile(session_id)
+        persona_voice = _normalize_persona_voice(s.get('persona'))
+        voice_profile = None if persona_voice else get_active_voice_profile(session_id)
         digital_human_segment_streamer = self._maybe_create_digital_human_segment_streamer(s)
         if voice_profile:
             s['tts_mode'] = 'voice_clone'
@@ -3581,7 +4064,7 @@ class ChatGraph:
                     ):
                         yield evt
             llm_thread.join(timeout=0.1)
-            answer = _ensure_assistant_output_style(''.join(pieces).strip() or '我在认真听，请再说一次。', s, user_text)
+            answer = _ensure_assistant_output_style(''.join(pieces).strip() or self._fallback_response_text(s), s, user_text)
         except Exception as e:
             logger.warning('llm stream failed session=%s err=%s', session_id, e)
             answer = _to_simplified_chinese(f'LLM流式异常：{e}')
@@ -3662,7 +4145,8 @@ class ChatGraph:
             init_state['emotion_preset'] = emotion_preset
         t_wall = time.perf_counter()
         result = self._app.invoke(init_state)
-        voice_profile = get_active_voice_profile(session_id)
+        persona_voice = _normalize_persona_voice(result.get('persona'))
+        voice_profile = None if persona_voice else get_active_voice_profile(session_id)
         result['response'] = _ensure_assistant_output_style(result.get('response', ''), result, user_text)
         result['final_response'] = _ensure_assistant_output_style(result.get('final_response') or result.get('response', ''), result, user_text)
         if TTS_STREAM_ENABLED and result.get('response'):
@@ -3794,6 +4278,9 @@ class ChatGraph:
             'memory_candidates': result.get('memory_candidates', []),
             'raw_text': result.get('raw_text', user_text),
             'pending_before': result.get('pending_before', {}),
+            'working_context_before': result.get('working_context_before', self._working_context_snapshot(session_id)),
+            'working_context_after': result.get('working_context_after', self._working_context_snapshot(session_id)),
+            'intent_dialog_context': result.get('intent_dialog_context', []),
             'llm_prompt_summary': result.get('llm_prompt_summary', ''),
             'llm_raw_output': result.get('llm_raw_output', ''),
             'intent_result_before_validation': result.get('intent_result_before_validation', {}),

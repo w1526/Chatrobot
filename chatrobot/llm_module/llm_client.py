@@ -89,4 +89,4 @@ def _fallback_answer(prompt: str) -> str:
         return "我给你推荐舒缓一点的内容，节奏慢些，适合现在放松。"
     if "提醒我" in text or "设个提醒" in text or "创建提醒" in text:
         return "好的，我会根据你说的时间和事情生成提醒计划。"
-    return "我在听，你慢慢说。"
+    return "你刚才说的我收到了，我会顺着这个话题继续帮你想。"

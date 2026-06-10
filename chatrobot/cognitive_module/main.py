@@ -247,7 +247,7 @@ def _memory_or_reminder_fallback_text(state: Optional[Mapping[str, Any]], user_t
     if intent in {'memory_update', 'memory_candidate', 'preference_share', 'self_disclosure'} or state.get('memory_candidate'):
         content = clean_user or '您刚才说的这个事情'
         return f'要得，我给您记到咯：{content}。'
-    return '要得，我用中文给您说：我在听，您慢慢讲，我会尽量帮您处理好。'
+    return '要得，我已经收到，会接着帮您处理这个事。'
 
 
 def _apply_sichuan_output_tone(text: str, state: Optional[Mapping[str, Any]] = None) -> str:
@@ -258,7 +258,11 @@ def _apply_sichuan_output_tone(text: str, state: Optional[Mapping[str, Any]] = N
     state = state or {}
     risk = str(state.get('risk_level') or '').lower()
     intent = str(state.get('intent') or '').strip()
+    tool_payload = state.get('tool_results') if isinstance(state.get('tool_results'), Mapping) else state.get('mcp_result')
+    tool_type = str(state.get('tool_type') or ((tool_payload or {}).get('tool_type') if isinstance(tool_payload, Mapping) else '') or '')
     if any(marker in value for marker in ('要得', '莫慌', '晓得', '记到', '巴适')):
+        return value
+    if tool_type == 'tavily_search':
         return value
     if risk in {'high', 'critical', 'emergency'} or intent == 'health_emergency':
         return value
@@ -352,6 +356,7 @@ TTS_SEGMENT_MAX_CHARS = max(12, int(os.getenv('TTS_SEGMENT_MAX_CHARS', '120')))
 TTS_ENABLED = os.getenv('TTS_ENABLED', os.getenv('CHATROBOT_TTS_ENABLED', '1')).strip().lower() in ('1', 'true', 'yes', 'on', '开')
 TTS_STREAM_ENABLED = TTS_ENABLED and os.getenv('TTS_STREAM_ENABLED', '1').strip().lower() in ('1', 'true', 'yes', 'on', '开')
 TTS_REALTIME_STREAM_ENABLED = TTS_STREAM_ENABLED and os.getenv('TTS_REALTIME_STREAM_ENABLED', '1').strip().lower() in ('1', 'true', 'yes', 'on', '开')
+DASHSCOPE_TTS_VC_REALTIME_MODEL = os.getenv('DASHSCOPE_TTS_VC_REALTIME_MODEL', 'qwen3-tts-vc-realtime-2026-01-15').strip() or 'qwen3-tts-vc-realtime-2026-01-15'
 ENABLE_TTS_CACHE = os.getenv('ENABLE_TTS_CACHE', '1').strip().lower() in ('1', 'true', 'yes', 'on')
 TTS_CACHE_MAX_ITEMS = max(8, min(1024, int(os.getenv('TTS_CACHE_MAX_ITEMS', '128'))))
 TTS_SPEAK_SUMMARY_ONLY = os.getenv('TTS_SPEAK_SUMMARY_ONLY', '0').strip().lower() in ('1', 'true', 'yes', 'on')
@@ -417,11 +422,9 @@ def _normalize_digital_human_2d(value: str | None, fallback: str = 'flashhead_2d
         'soulx_flashhead': 'flashhead_2d',
         'soulx_flashhead_2d': 'flashhead_2d',
         '2d_clone': 'flashhead_2d',
-        'musetalk': 'livetalking_musetalk',
-        'livetalking': 'livetalking_musetalk',
-        'livetalking_musetalk': 'livetalking_musetalk',
-        'musetalk_v15': 'livetalking_musetalk',
-        'realtime_2d': 'livetalking_musetalk',
+        'musetalk': 'musetalk',
+        'musetalk_v15': 'musetalk',
+        'realtime_2d': 'musetalk',
         'mock': 'mock',
         'none': 'none',
         'off': 'none',
@@ -434,6 +437,7 @@ DIGITAL_HUMAN_MODE = _normalize_digital_human_2d(
     os.getenv('DIGITAL_HUMAN_2D'),
     os.getenv('DIGITAL_HUMAN_MODE', 'flashhead_2d'),
 )
+DIGITAL_HUMAN_STREAM_MODE = os.getenv('DIGITAL_HUMAN_STREAM_MODE', 'flashhead_frames').strip().lower() or 'flashhead_frames'
 DIGITAL_HUMAN_2D_ENABLED = os.getenv(
     'DIGITAL_HUMAN_2D_ENABLED',
     '1' if DIGITAL_HUMAN_CLIENT_ENABLED else '0',
@@ -838,6 +842,11 @@ def resolve_session_id(raw_session_id: Optional[str]) -> str:
     return sid or 'default'
 
 
+def resolve_person_id(raw_person_id: Optional[str]) -> str:
+    """Compatibility alias for the resolved owner/person id used by chat state."""
+    return resolve_session_id(raw_person_id)
+
+
 def requested_or_primary_user_id(raw_user_id: Optional[str]) -> str:
     """单用户模式下允许省略 user_id，多用户模式下仅做原样清洗。"""
     sid = (raw_user_id or '').strip()
@@ -1091,6 +1100,10 @@ def _sanitize_voice_profile_for_api(profile: Optional[Dict[str, Any]]) -> Dict[s
         "transcoded": bool(profile.get("transcoded", False)),
         "uploaded_at": str(profile.get("uploaded_at") or ""),
         "enabled": bool(profile.get("enabled", True)),
+        "realtime_voice_profile_id": str(profile.get("realtime_voice_profile_id") or ""),
+        "realtime_voice": str(profile.get("realtime_voice") or ""),
+        "realtime_target_model": str(profile.get("realtime_target_model") or ""),
+        "realtime_prepared_at": str(profile.get("realtime_prepared_at") or ""),
     }
 
 
@@ -3944,7 +3957,13 @@ class WeatherCache:
         def d(name: str, default: Any = None) -> Any:
             vals = daily.get(name) or []
             return vals[daily_idx] if daily_idx < len(vals) else default
-        code = int(h('weather_code', d('weather_code', -1)) or -1)
+        raw_code = h('weather_code')
+        if raw_code is None:
+            raw_code = d('weather_code', -1)
+        try:
+            code = int(raw_code)
+        except (TypeError, ValueError):
+            code = -1
         weather = WEATHER_CODE_TEXT.get(code, f'天气代码{code}' if code >= 0 else '天气未知')
         temp = h('temperature_2m')
         humidity = h('relative_humidity_2m')
@@ -4406,7 +4425,7 @@ def _extract_research_facts(question: str, evidence_items: List[Mapping[str, Any
         if entity:
             facts['target_entity'] = entity
     if 'hometown_or_birthplace' not in facts:
-        home = _extract_home_from_search(text, str(facts.get('target_entity') or '')) if facts.get('target_entity') else ''
+        home = _extract_home_from_search(text, str(facts.get('target_entity') or ''))
         if home and _is_supported_value(home, evidence_items):
             facts['hometown_or_birthplace'] = home
     if 'province' not in facts:
@@ -4663,7 +4682,7 @@ def call_llm_with_retry(prompt: str, retries: int = 3, interval_s: int = 2) -> t
             dt = int((time.time() - t0) * 1000)
             data = resp.json()
             if resp.status_code == 200 and data.get('ok'):
-                text = (data.get('text') or '').strip() or '我在认真听，请再说一次。'
+                text = (data.get('text') or '').strip() or '刚才这句我没处理完整，请您再说一遍。'
                 return text, f'ok http={resp.status_code} elapsed_ms={dt}'
             last_error = data.get('error', f'status_{resp.status_code}')
         except Exception as e:
@@ -4763,11 +4782,9 @@ def _avatar_mode_from_binding(persona_avatar: Optional[Mapping[str, Any]]) -> tu
         'flashhead_2d': 'flashhead_2d',
         'soulx_flashhead': 'flashhead_2d',
         '2d_clone': 'flashhead_2d',
-        'musetalk': 'livetalking_musetalk',
-        'musetalk_v15': 'livetalking_musetalk',
-        'livetalking': 'livetalking_musetalk',
-        'livetalking_musetalk': 'livetalking_musetalk',
-        'realtime_2d': 'livetalking_musetalk',
+        'musetalk': 'musetalk',
+        'musetalk_v15': 'musetalk',
+        'realtime_2d': 'musetalk',
         'default': DIGITAL_HUMAN_MODE,
         '': DIGITAL_HUMAN_MODE,
     }
@@ -4798,6 +4815,10 @@ def _persona_voice_profile(persona_voice: Optional[Mapping[str, Any]]) -> Option
         'content_type': str(config.get('source_content_type') or ''),
         'ref_text': str(config.get('ref_text') or ''),
         'language': str(config.get('language') or os.getenv('QWEN_TTS_DEFAULT_LANGUAGE', 'Chinese')),
+        'realtime_voice_profile_id': str(config.get('realtime_voice_profile_id') or ''),
+        'realtime_voice': str(config.get('realtime_voice') or ''),
+        'realtime_target_model': str(config.get('realtime_target_model') or ''),
+        'realtime_prepared_at': str(config.get('realtime_prepared_at') or ''),
     }
 
 
@@ -5033,7 +5054,7 @@ def choose_quick_ack_text(state: Mapping[str, Any]) -> str:
     elif intent in {'memory_update', 'memory_candidate', 'preference_share', 'self_disclosure'}:
         text = '好的，我会记住。'
     elif emotion == 'negative':
-        text = '好的，我在听。'
+        text = '我陪着您。'
     elif intent == 'chat':
         text = '嗯，我听到了。'
     else:
@@ -5270,14 +5291,32 @@ def _iter_tts_segment_stream_events(
     if not clean:
         yield {'type': 'tts_error', 'error': 'text_empty'}
         return
-    if voice_profile:
-        yield {'type': 'tts_error', 'error': 'realtime_voice_clone_not_supported'}
-        return
     timeout = max(10, int(os.getenv('CHATROBOT_TTS_SEGMENT_TIMEOUT_SEC', '180')))
     requested_voice_id = str((persona_voice or {}).get('voice_id') or '')
     requested_provider = str((persona_voice or {}).get('voice_provider') or 'default')
+    fallback_to_default = False
+    fallback_reason = ''
+    realtime_prepared: Dict[str, Any] = {}
     request_body = {'text': clean, 'speaker': 'default', 'emotion': emotion or 'neutral'}
-    if persona_voice:
+    if voice_profile or _persona_voice_profile(persona_voice):
+        realtime_prepared = _ensure_realtime_voice_profile_prepared(voice_profile, persona_voice, timeout=timeout)
+        if not realtime_prepared.get('ok') or not str(realtime_prepared.get('voice') or ''):
+            yield {
+                'type': 'tts_error',
+                'error': str(realtime_prepared.get('error') or 'realtime_voice_profile_prepare_failed'),
+                'voice_profile_prepare_ms': realtime_prepared.get('prepare_ms'),
+                'voice_clone_mode': 'realtime_prepare_failed',
+            }
+            return
+        request_body.update({
+            'voice_id': str(realtime_prepared.get('voice') or ''),
+            'voice_provider': 'qwen3_tts_vc_realtime',
+            'voice_config': {
+                'voice_profile_id': str(realtime_prepared.get('voice_profile_id') or ''),
+                'target_model': str(realtime_prepared.get('target_model') or DASHSCOPE_TTS_VC_REALTIME_MODEL),
+            },
+        })
+    elif persona_voice:
         request_body.update({
             'voice_id': requested_voice_id,
             'voice_provider': requested_provider,
@@ -5295,7 +5334,7 @@ def _iter_tts_segment_stream_events(
             detail = str(resp.json().get('detail') or resp.json().get('error') or '')
         except Exception:
             detail = resp.text[:500]
-        if persona_voice:
+        if persona_voice and not realtime_prepared:
             logger.warning(
                 'tts persona stream fallback user_id=%s persona_id=%s voice_id=%s provider=%s reason=%s',
                 str((persona_voice or {}).get('user_id') or ''),
@@ -5316,7 +5355,14 @@ def _iter_tts_segment_stream_events(
             fallback_to_default = True
             fallback_reason = detail or f'http_{resp.status_code}'
         else:
-            yield {'type': 'tts_error', 'error': detail or f'http_{resp.status_code}'}
+            yield {
+                'type': 'tts_error',
+                'error': detail or f'http_{resp.status_code}',
+                'voice_profile_id_used': str(realtime_prepared.get('voice_profile_id') or ''),
+                'voice_profile_prepare_ms': realtime_prepared.get('prepare_ms'),
+                'voice_profile_cache_hit': bool(realtime_prepared.get('cache_hit')),
+                'voice_clone_mode': 'realtime_voice_id' if realtime_prepared else 'none',
+            }
             return
     else:
         fallback_to_default = False
@@ -5330,7 +5376,16 @@ def _iter_tts_segment_stream_events(
             yield {'type': 'tts_error', 'error': f'invalid_tts_stream_event: {exc}'}
             return
         if isinstance(event, dict):
-            if persona_voice:
+            if realtime_prepared:
+                event.setdefault('voice_id_requested', str((voice_profile or persona_voice or {}).get('voice_id') or ''))
+                event.setdefault('voice_provider_requested', str((persona_voice or {}).get('voice_provider') or ('voice_clone' if voice_profile else requested_provider)))
+                event.setdefault('voice_provider_used', 'qwen3_tts_vc_realtime')
+                event.setdefault('voice_profile_id_used', str(realtime_prepared.get('voice_profile_id') or ''))
+                event.setdefault('voice_profile_prepare_ms', realtime_prepared.get('prepare_ms'))
+                event.setdefault('voice_profile_cache_hit', bool(realtime_prepared.get('cache_hit')))
+                event.setdefault('voice_clone_mode', 'realtime_voice_id')
+                event.setdefault('true_model_streaming', True)
+            elif persona_voice:
                 event.setdefault('voice_id_requested', requested_voice_id)
                 event.setdefault('voice_provider_requested', requested_provider)
                 event.setdefault('voice_provider_used', 'default' if fallback_to_default else requested_provider)
@@ -5385,6 +5440,138 @@ def _ensure_voice_profile_prepared(voice_profile: Dict[str, Any], timeout: int) 
                 old = _VOICE_PROFILE_PREPARED_ORDER.pop(0)
                 _VOICE_PROFILE_PREPARED.pop(old, None)
         return {**prepared, 'cache_hit': False}
+    except Exception as exc:
+        return {'ok': False, 'cache_hit': False, 'error': str(exc), 'prepare_ms': round((time.perf_counter() - t0) * 1000, 2)}
+
+
+def _profile_realtime_voice_id(profile: Mapping[str, Any]) -> str:
+    voice = str(profile.get('realtime_voice') or '').strip()
+    target_model = str(profile.get('realtime_target_model') or '').strip()
+    if voice and target_model == DASHSCOPE_TTS_VC_REALTIME_MODEL:
+        return voice
+    return ''
+
+
+def _persist_session_realtime_voice_profile(voice_profile: Dict[str, Any], prepared: Mapping[str, Any]) -> None:
+    voice_id = str(voice_profile.get('voice_id') or '').strip()
+    if not voice_id:
+        return
+    updates = {
+        'realtime_voice_profile_id': str(prepared.get('voice_profile_id') or voice_id),
+        'realtime_voice': str(prepared.get('voice') or ''),
+        'realtime_target_model': str(prepared.get('target_model') or DASHSCOPE_TTS_VC_REALTIME_MODEL),
+        'realtime_prepared_at': datetime.now(_app_timezone()).isoformat(),
+    }
+    voice_profile.update(updates)
+    try:
+        _sync_profile_store_compat()
+        with VOICE_PROFILE_LOCK:
+            existing = dict(VOICE_PROFILES.get(voice_id, {}))
+            if existing:
+                existing.update(updates)
+                VOICE_PROFILES[voice_id] = existing
+            _profile_store._persist_voice_profiles()
+    except Exception as exc:
+        logger.warning('tts realtime voice profile persist failed voice_id=%s err=%s', voice_id, exc)
+
+
+def _persist_persona_realtime_voice_profile(persona_voice: Mapping[str, Any], prepared: Mapping[str, Any]) -> None:
+    user_id = str(persona_voice.get('user_id') or '').strip()
+    persona_id = str(persona_voice.get('persona_id') or '').strip()
+    voice_id = str(persona_voice.get('voice_id') or '').strip()
+    if not user_id or not persona_id or not voice_id:
+        return
+    updates = {
+        'realtime_voice_profile_id': str(prepared.get('voice_profile_id') or voice_id),
+        'realtime_voice': str(prepared.get('voice') or ''),
+        'realtime_target_model': str(prepared.get('target_model') or DASHSCOPE_TTS_VC_REALTIME_MODEL),
+        'realtime_prepared_at': datetime.now(_app_timezone()).isoformat(),
+    }
+    try:
+        config = dict(persona_voice.get('voice_config') or {})
+        config.update(updates)
+        if isinstance(persona_voice, dict):
+            persona_voice['voice_config'] = config
+        asset = persona_asset_service.store.get_voice_asset(user_id, persona_id, voice_id)
+        if asset:
+            asset_config = dict(asset.get('voice_config') or {})
+            asset_config.update(updates)
+            persona_asset_service.store.update_voice_asset(
+                user_id,
+                persona_id,
+                voice_id,
+                {'voice_config': asset_config},
+            )
+        persona_service.bind_persona_voice(
+            user_id,
+            persona_id,
+            {
+                'voice_id': voice_id,
+                'voice_name': str(persona_voice.get('voice_name') or ''),
+                'voice_provider': str(persona_voice.get('voice_provider') or 'qwen3_tts'),
+                'voice_config': config,
+            },
+        )
+    except Exception as exc:
+        logger.warning('tts realtime persona voice persist failed user_id=%s persona_id=%s voice_id=%s err=%s', user_id, persona_id, voice_id, exc)
+
+
+def _ensure_realtime_voice_profile_prepared(
+    voice_profile: Optional[Dict[str, Any]],
+    persona_voice: Optional[Dict[str, Any]] = None,
+    *,
+    timeout: int,
+) -> Dict[str, Any]:
+    source = voice_profile or _persona_voice_profile(persona_voice)
+    if not source:
+        return {'ok': False, 'error': 'missing_voice_profile'}
+    existing_voice = _profile_realtime_voice_id(source)
+    voice_profile_id = str(source.get('realtime_voice_profile_id') or f"{source.get('voice_id') or 'voice'}:realtime")
+    if existing_voice:
+        return {
+            'ok': True,
+            'cache_hit': True,
+            'voice_profile_id': voice_profile_id,
+            'voice': existing_voice,
+            'target_model': DASHSCOPE_TTS_VC_REALTIME_MODEL,
+            'prepare_ms': 0.0,
+        }
+    ref_path = Path(str(source.get('reference_audio_path') or ''))
+    if not ref_path.exists():
+        return {'ok': False, 'cache_hit': False, 'error': f'voice_reference_missing: {ref_path}'}
+    ref_text = str(source.get('ref_text') or '').strip()
+    t0 = time.perf_counter()
+    try:
+        with ref_path.open('rb') as f:
+            resp = requests.post(
+                f'{SPEECH_SERVICE_URL}/tts/voice_profile/prepare',
+                files={'file': (source.get('filename') or ref_path.name, f, source.get('content_type') or 'application/octet-stream')},
+                data={
+                    'voice_profile_id': voice_profile_id,
+                    'ref_text': ref_text,
+                    'language': str(source.get('language') or os.getenv('QWEN_TTS_DEFAULT_LANGUAGE', 'Chinese')),
+                    'x_vector_only_mode': 'true' if not ref_text else 'false',
+                    'target_model': DASHSCOPE_TTS_VC_REALTIME_MODEL,
+                },
+                timeout=timeout,
+            )
+        data = resp.json() if resp.headers.get('content-type', '').startswith('application/json') else {}
+        if resp.status_code != 200 or not data.get('ok') or not str(data.get('voice') or ''):
+            return {'ok': False, 'cache_hit': False, 'error': data.get('error') or data.get('detail') or f'http_{resp.status_code}', 'prepare_ms': round((time.perf_counter() - t0) * 1000, 2)}
+        prepared = {
+            'ok': True,
+            'cache_hit': bool(data.get('cache_hit')),
+            'voice_profile_id': str(data.get('voice_profile_id') or voice_profile_id),
+            'voice': str(data.get('voice') or ''),
+            'target_model': str(data.get('target_model') or DASHSCOPE_TTS_VC_REALTIME_MODEL),
+            'prepare_ms': round((time.perf_counter() - t0) * 1000, 2),
+            'speech_prepare_ms': data.get('prepare_ms'),
+        }
+        if voice_profile:
+            _persist_session_realtime_voice_profile(voice_profile, prepared)
+        elif persona_voice:
+            _persist_persona_realtime_voice_profile(persona_voice, prepared)
+        return prepared
     except Exception as exc:
         return {'ok': False, 'cache_hit': False, 'error': str(exc), 'prepare_ms': round((time.perf_counter() - t0) * 1000, 2)}
 
@@ -5485,7 +5672,7 @@ class TTSAudioEventStreamer:
         self.persona_voice_requested = _normalize_persona_voice(self.persona)
         self.persona_voice = self.persona_voice_requested if self.voice_profile is None else None
         self.persona_voice_profile = _persona_voice_profile(self.persona_voice)
-        self.realtime_allowed = TTS_REALTIME_STREAM_ENABLED and self.voice_profile is None and self.persona_voice_profile is None
+        self.realtime_allowed = bool(TTS_REALTIME_STREAM_ENABLED)
         self.tts_mode = 'voice_clone' if self.voice_profile else ('persona_voice' if self.persona_voice else 'preset')
         self.speak_policy = dict(speak_policy or get_tts_speak_policy('chat'))
         self.speak_max_chars = int(self.speak_policy.get('max_chars') or TTS_SPEAK_MAX_CHARS)
@@ -5637,6 +5824,8 @@ class TTSAudioEventStreamer:
                 self.metrics['persona_voice_fallback'] = True
             if payload.get('voice_provider_used'):
                 self.metrics['tts_mode_effective'] = 'voice_clone' if self.voice_profile else ('persona_voice' if payload.get('voice_provider_used') != 'default' else 'preset')
+            if payload.get('true_model_streaming'):
+                self.metrics['true_model_streaming'] = True
             sample_rate = int(payload.get('sample_rate') or TTS_SAMPLE_RATE)
             pcm_bytes = int(payload.get('pcm_bytes') or 0)
             self.metrics['tts_output_bytes'] = int(self.metrics.get('tts_output_bytes') or 0) + pcm_bytes
@@ -5735,6 +5924,7 @@ class TTSAudioEventStreamer:
                 pcm_bytes = 0
                 audio_url = ''
                 sample_rate = TTS_SAMPLE_RATE
+                stream_payload: Dict[str, Any] = {}
                 try:
                     stream_iter = _iter_tts_segment_stream_events(text, emotion, self.voice_profile, self.persona_voice)
                 except TypeError:
@@ -5759,6 +5949,16 @@ class TTSAudioEventStreamer:
                     elif event_type == 'tts_error':
                         saw_error = str(evt.get('error') or 'tts_stream_failed')
                         break
+                    for key in (
+                        'voice_provider_used',
+                        'voice_profile_id_used',
+                        'voice_profile_prepare_ms',
+                        'voice_profile_cache_hit',
+                        'voice_clone_mode',
+                        'true_model_streaming',
+                    ):
+                        if key in evt:
+                            stream_payload[key] = evt.get(key)
                     self.event_queue.put(evt)
                 elapsed_ms = (time.perf_counter() - t0) * 1000
                 if saw_error and not saw_audio:
@@ -5784,6 +5984,7 @@ class TTSAudioEventStreamer:
                     'pcm_bytes': pcm_bytes,
                     'audio_url': audio_url,
                     '_segment_id': segment_id,
+                    **stream_payload,
                 }
                 self._record_segment_timing(elapsed_ms, payload)
             except Exception as exc:
@@ -6045,10 +6246,12 @@ def _is_realtime_2d_mode(mode: str) -> bool:
     return str(mode or '').strip().lower() in {
         'musetalk',
         'musetalk_v15',
-        'livetalking',
-        'livetalking_musetalk',
         'realtime_2d',
     }
+
+
+def _is_flashhead_frame_stream_mode() -> bool:
+    return (DIGITAL_HUMAN_STREAM_MODE or '').strip().lower() == 'flashhead_frames'
 
 
 class DigitalHumanSegmentEventStreamer:
@@ -6133,14 +6336,19 @@ class DigitalHumanSegmentEventStreamer:
             'avatar_provider': str((self.persona_avatar or {}).get('avatar_provider') or 'default'),
             'avatar_fallback': self.avatar_fallback,
             'avatar_fallback_reason': self.avatar_fallback_reason,
-            'message': '2D 数字人已切换为实时流模式。' if _is_realtime_2d_mode(self.mode) else '2D 数字人已切换为按 TTS 片段生成并队列播放。',
+            'message': (
+                '2D 数字人已切换为 FlashHead WebSocket 逐帧流模式。'
+                if _is_flashhead_2d_mode(self.mode) and _is_flashhead_frame_stream_mode()
+                else ('2D 数字人已切换为实时流模式。' if _is_realtime_2d_mode(self.mode) else '2D 数字人已切换为按 TTS 片段生成并队列播放。')
+            ),
             'segment_mode_active': True,
             'real_request_sent': True,
             'turn_id': self.turn_id,
             'session_id': self.session_id,
             'flashhead_session_id': self.flashhead_session_id if _is_flashhead_2d_mode(self.mode) else '',
-            'stream_url': f'/ws/avatar/{self.session_id}' if _is_realtime_2d_mode(self.mode) else '',
-            'stream_mode': 'websocket' if _is_realtime_2d_mode(self.mode) else '',
+            'stream_url': f'/ws/avatar/{self.session_id}' if (_is_realtime_2d_mode(self.mode) or (_is_flashhead_2d_mode(self.mode) and _is_flashhead_frame_stream_mode())) else '',
+            'stream_mode': DIGITAL_HUMAN_STREAM_MODE if (_is_realtime_2d_mode(self.mode) or (_is_flashhead_2d_mode(self.mode) and _is_flashhead_frame_stream_mode())) else '',
+            'frame_stream_primary': bool(_is_flashhead_2d_mode(self.mode) and _is_flashhead_frame_stream_mode()),
             'video_url': '',
             'metrics': self._metrics_snapshot(),
         }
@@ -6464,71 +6672,6 @@ class DigitalHumanSegmentEventStreamer:
             raise RuntimeError(str(data.get('message') or data.get('status') or f'http_{resp.status_code}'))
         self.flashhead_session_started = True
 
-    def _register_segment_video(self, video_url: str, data: Mapping[str, Any], mode: str) -> Tuple[str, str]:
-        public_url = _public_vision_url(video_url)
-        if not public_url:
-            return '', ''
-        resource = register_remote_resource(
-            owner_user_id=self.session_id,
-            session_id=self.session_id,
-            resource_type='digital_human_video',
-            upstream_url=_internal_service_url(VISION_SERVICE_URL, public_url),
-            content_type='video/mp4',
-            metadata={
-                'remote_task_id': str(data.get('task_id') or ''),
-                'mode': mode,
-                'turn_id': self.turn_id,
-            },
-        )
-        resource_id = str(resource.get('resource_id') or '')
-        return (resource_access_url(resource_id), resource_id) if resource_id else (public_url, '')
-
-    def _request_realtime_fallback_segment(self, item: Mapping[str, Any], reason: str) -> Dict[str, Any]:
-        payload = self._segment_payload(item)
-        fallback_mode = 'flashhead_2d'
-        payload['mode'] = fallback_mode
-        segment_index = int(item.get('segment_index') or 0)
-        audio_url = str(item.get('audio_url') or '')
-        resp = requests.post(
-            f'{VISION_SERVICE_URL}/vision/clone2d',
-            json=payload,
-            timeout=DIGITAL_HUMAN_CLIENT_TIMEOUT,
-        )
-        data = resp.json() if resp.headers.get('content-type', '').startswith('application/json') else {}
-        video_url, resource_id = self._register_segment_video(
-            str(data.get('video_url') or ''),
-            data,
-            str(data.get('mode') or fallback_mode),
-        )
-        if resp.status_code < 400 and str(data.get('status') or '') == 'success' and video_url:
-            self.success_count += 1
-            return {
-                'type': 'digital_human_segment',
-                'session_id': self.session_id,
-                'turn_id': self.turn_id,
-                'segment_index': segment_index,
-                'text': str(item.get('text') or ''),
-                'audio_url': audio_url,
-                'video_url': video_url,
-                'resource_id': resource_id,
-                'mode': data.get('mode') or fallback_mode,
-                'avatar_id_requested': str((self.persona_avatar_requested or {}).get('avatar_id') or ''),
-                'avatar_provider_requested': str((self.persona_avatar_requested or {}).get('avatar_provider') or 'default'),
-                'avatar_id': str((self.persona_avatar or {}).get('avatar_id') or ''),
-                'avatar_provider': str((self.persona_avatar or {}).get('avatar_provider') or 'default'),
-                'avatar_fallback': self.avatar_fallback,
-                'avatar_fallback_reason': self.avatar_fallback_reason,
-                'realtime_fallback': True,
-                'fallback_from_mode': self.mode,
-                'fallback_reason': reason,
-                'message': data.get('message') or 'LiveTalking 实时流不可用，已回退到 FlashHead 分片。',
-                'details': data.get('details') or {},
-                'video_includes_audio': True,
-                'is_final': False,
-            }
-        status = str(data.get('status') or f'http_{resp.status_code}')
-        raise RuntimeError(str(data.get('message') or status or 'digital_human_realtime_fallback_failed'))
-
     def _request_segment(self, item: Mapping[str, Any]) -> Dict[str, Any]:
         payload = self._segment_payload(item)
         segment_index = int(item.get('segment_index') or 0)
@@ -6556,6 +6699,7 @@ class DigitalHumanSegmentEventStreamer:
                 data = resp.json() if resp.headers.get('content-type', '').startswith('application/json') else {}
                 video_url = _public_vision_url(str(data.get('video_chunk_url') or data.get('video_url') or ''))
                 if resp.status_code < 400 and str(data.get('status') or '') == 'success' and video_url:
+                    frame_stream_primary = _is_flashhead_frame_stream_mode()
                     self.success_count += 1
                     self._record_first_video_segment()
                     return {
@@ -6568,6 +6712,9 @@ class DigitalHumanSegmentEventStreamer:
                         'audio_url': audio_url,
                         'video_url': video_url,
                         'mode': data.get('mode') or self.mode,
+                        'stream_mode': DIGITAL_HUMAN_STREAM_MODE if frame_stream_primary else '',
+                        'frame_stream_primary': frame_stream_primary,
+                        'mp4_fallback': frame_stream_primary,
                         'avatar_id_requested': str((self.persona_avatar_requested or {}).get('avatar_id') or ''),
                         'avatar_provider_requested': str((self.persona_avatar_requested or {}).get('avatar_provider') or 'default'),
                         'avatar_id': str((self.persona_avatar or {}).get('avatar_id') or ''),
@@ -6594,14 +6741,11 @@ class DigitalHumanSegmentEventStreamer:
             video_url = _public_vision_url(str(data.get('video_url') or ''))
             stream_url = _public_vision_url(str(data.get('stream_url') or ''))
             stream_mode = str(data.get('stream_mode') or '').strip().lower()
-            webrtc = data.get('webrtc') if isinstance(data.get('webrtc'), Mapping) else {}
-            offer_url = str(webrtc.get('offer_url') or data.get('offer_url') or '')
-            speak_url = str(webrtc.get('speak_url') or data.get('speak_url') or '')
             if (
                 resp.status_code < 400
                 and _is_realtime_2d_mode(self.mode)
                 and str(data.get('status') or '') in {'streaming', 'queued', 'success'}
-                and (stream_url or (stream_mode == 'webrtc' and offer_url))
+                and stream_url
             ):
                 self.success_count += 1
                 return {
@@ -6613,9 +6757,6 @@ class DigitalHumanSegmentEventStreamer:
                     'audio_url': audio_url,
                     'stream_url': stream_url,
                     'stream_mode': stream_mode or 'websocket',
-                    'offer_url': offer_url,
-                    'speak_url': speak_url,
-                    'webrtc': dict(webrtc or {}),
                     'task_id': data.get('task_id') or '',
                     'poll_url': data.get('poll_url') or '',
                     'mode': data.get('mode') or self.mode,
@@ -6656,28 +6797,6 @@ class DigitalHumanSegmentEventStreamer:
             message = str(data.get('message') or status or 'digital_human_segment_failed')
             raise RuntimeError(message)
         except Exception as exc:
-            if _is_realtime_2d_mode(self.mode):
-                try:
-                    fallback_event = self._request_realtime_fallback_segment(item, str(exc))
-                    logger.warning(
-                        'digital human realtime fallback session=%s turn=%s segment=%s mode=%s err=%s',
-                        self.session_id,
-                        self.turn_id,
-                        segment_index,
-                        self.mode,
-                        exc,
-                    )
-                    return fallback_event
-                except Exception as fallback_exc:
-                    logger.warning(
-                        'digital human realtime fallback failed session=%s turn=%s segment=%s mode=%s err=%s fallback_err=%s',
-                        self.session_id,
-                        self.turn_id,
-                        segment_index,
-                        self.mode,
-                        exc,
-                        fallback_exc,
-                    )
             if self.persona_avatar and not self.avatar_fallback:
                 self.avatar_fallback = True
                 self.avatar_fallback_reason = str(exc)
@@ -6812,13 +6931,13 @@ def _generate_digital_human(state: Dict[str, Any]) -> Dict[str, Any]:
     audio_urls = [str(url) for url in (state.get('tts_audio_urls') or []) if str(url or '').strip()]
     audio_url = str(state.get('tts_audio_url') or (audio_urls[0] if audio_urls else '') or '')
     session_id = str(state.get('session_id') or 'default')
-    face_profile = get_active_digital_human_face(session_id) or {}
     persona_avatar = _normalize_persona_avatar(state.get('persona'))
     persona_avatar_image_path = _persona_avatar_source_image_path(persona_avatar)
     requested_avatar_id = str((persona_avatar or {}).get('avatar_id') or '')
     requested_avatar_provider = str((persona_avatar or {}).get('avatar_provider') or 'default')
     mode, provider_fallback, provider_fallback_reason = _avatar_mode_from_binding(persona_avatar)
     effective_avatar = {} if provider_fallback_reason.startswith('unsupported_avatar_provider:') else dict(persona_avatar or {})
+    face_profile = {} if effective_avatar else (get_active_digital_human_face(session_id) or {})
     payload = {
         'text': str(state.get('response') or state.get('tts_text') or ''),
         'emotion': str(state.get('emotion') or 'neutral'),
@@ -6980,7 +7099,6 @@ def _generate_digital_human(state: Dict[str, Any]) -> Dict[str, Any]:
             'resource_id': output_resource_id,
             'stream_url': stream_url,
             'stream_mode': data.get('stream_mode') or '',
-            'webrtc': data.get('webrtc') or {},
             'animation_data': data.get('animation_data') or {'talking': bool(audio_urls or audio_url)},
             'available': data.get('available') or {},
             'details': data.get('details') or {},

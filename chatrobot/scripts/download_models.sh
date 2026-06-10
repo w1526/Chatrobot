@@ -25,7 +25,6 @@ USE_HF_MIRROR="${USE_HF_MIRROR:-1}"
 DOWNLOAD_DIGITAL_HUMAN="${DOWNLOAD_DIGITAL_HUMAN:-1}"
 DOWNLOAD_TTS_CODE="${DOWNLOAD_TTS_CODE:-1}"
 DOWNLOAD_FLASHHEAD_CODE="${DOWNLOAD_FLASHHEAD_CODE:-1}"
-DOWNLOAD_LIVETALKING_CODE="${DOWNLOAD_LIVETALKING_CODE:-1}"
 DOWNLOAD_MUSETALK_CODE="${DOWNLOAD_MUSETALK_CODE:-1}"
 DOWNLOAD_MUSETALK_WEIGHTS="${DOWNLOAD_MUSETALK_WEIGHTS:-0}"
 DOWNLOAD_MUSETALK_AUX_WEIGHTS="${DOWNLOAD_MUSETALK_AUX_WEIGHTS:-1}"
@@ -350,12 +349,6 @@ main() {
   # Digital human models. SoulX has a known public HF repo; IDOL/EmoTalk are
   # left configurable because different projects use different checkpoint sets.
   if [[ "${DOWNLOAD_DIGITAL_HUMAN}" == "1" ]]; then
-    download_git_repo \
-      "LiveTalking realtime digital human service code" \
-      "https://github.com/lipku/LiveTalking.git" \
-      "${MODEL_ROOT}/digital_human/LiveTalking" \
-      "${DOWNLOAD_LIVETALKING_CODE}"
-
     download_git_repo \
       "MuseTalk inference code" \
       "https://github.com/TMElyralab/MuseTalk.git" \

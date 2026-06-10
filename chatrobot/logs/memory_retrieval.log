@@ -2996,10 +2996,90 @@ merged_window_count=6  # 长期+短期合并后供决策的窗口
   [w5] 用户: 你好，你知道我是谁吗？
   [w6] 助手: 我记得，你是春昂王。
 
-========================================================================
 本地 2026-06-07 22:16:11 (Asia/Shanghai)，UTC 2026-06-07 14:16:11 | utc_iso=2026-06-07T14:16:11.321439+00:00
 session_id=user_d19db04e614d42a0a6e616cb6b18eac2
 phase=city_slot_hint
 query=我住在 用户现在住在 所在地
 hits_count=0
   (无命中)
+
+本地 2026-06-08 15:25:29 (Asia/Shanghai)，UTC 2026-06-08 07:25:29 | utc_iso=2026-06-08T07:25:29.940375+00:00
+session_id=user_d1ae86ed96434a5bbe4051ebefb1a6df
+phase=memory_retriever
+query=你知道我是谁不？ 姓名 名字 我是谁 用户姓名 用户叫
+hits_count=1
+  [1] 用户姓名是春昂王
+merged_window_count=2  # 长期+短期合并后供决策的窗口
+  [w1] 用户: 你好
+  [w2] 助手: 要得，我在听，你慢慢说。
+
+本地 2026-06-08 17:15:10 (Asia/Shanghai)，UTC 2026-06-08 09:15:10 | utc_iso=2026-06-08T09:15:10.568073+00:00
+session_id=user_d1ae86ed96434a5bbe4051ebefb1a6df
+phase=city_slot_hint
+query=我住在 用户现在住在 所在地
+hits_count=1
+  [1] 用户姓名是春昂王
+
+本地 2026-06-08 19:55:13 (Asia/Shanghai)，UTC 2026-06-08 11:55:13 | utc_iso=2026-06-08T11:55:13.261164+00:00
+session_id=user_d1ae86ed96434a5bbe4051ebefb1a6df
+phase=city_slot_hint
+query=我住在 用户现在住在 所在地
+hits_count=1
+  [1] 用户姓名是春昂王
+
+本地 2026-06-08 19:55:13 (Asia/Shanghai)，UTC 2026-06-08 11:55:13 | utc_iso=2026-06-08T11:55:13.284315+00:00
+session_id=user_d1ae86ed96434a5bbe4051ebefb1a6df
+phase=city_slot_hint
+query=我住在 用户现在住在 所在地
+hits_count=1
+  [1] 用户姓名是春昂王
+
+本地 2026-06-08 19:55:13 (Asia/Shanghai)，UTC 2026-06-08 11:55:13 | utc_iso=2026-06-08T11:55:13.320817+00:00
+session_id=user_d1ae86ed96434a5bbe4051ebefb1a6df
+phase=city_slot_hint
+query=我住在 用户现在住在 所在地
+hits_count=1
+  [1] 用户姓名是春昂王
+
+本地 2026-06-08 19:56:44 (Asia/Shanghai)，UTC 2026-06-08 11:56:44 | utc_iso=2026-06-08T11:56:44.082770+00:00
+session_id=user_d1ae86ed96434a5bbe4051ebefb1a6df
+phase=city_slot_hint
+query=我住在 用户现在住在 所在地
+hits_count=1
+  [1] 用户姓名是春昂王
+
+本地 2026-06-08 20:39:21 (Asia/Shanghai)，UTC 2026-06-08 12:39:21 | utc_iso=2026-06-08T12:39:21.327639+00:00
+session_id=user_d1ae86ed96434a5bbe4051ebefb1a6df
+phase=city_slot_hint
+query=我住在 用户现在住在 所在地
+hits_count=1
+  [1] 用户姓名是春昂王
+
+本地 2026-06-08 20:39:21 (Asia/Shanghai)，UTC 2026-06-08 12:39:21 | utc_iso=2026-06-08T12:39:21.350371+00:00
+session_id=user_d1ae86ed96434a5bbe4051ebefb1a6df
+phase=city_slot_hint
+query=我住在 用户现在住在 所在地
+hits_count=1
+  [1] 用户姓名是春昂王
+
+本地 2026-06-08 20:39:21 (Asia/Shanghai)，UTC 2026-06-08 12:39:21 | utc_iso=2026-06-08T12:39:21.372230+00:00
+session_id=user_d1ae86ed96434a5bbe4051ebefb1a6df
+phase=city_slot_hint
+query=我住在 用户现在住在 所在地
+hits_count=1
+  [1] 用户姓名是春昂王
+
+本地 2026-06-08 20:52:23 (Asia/Shanghai)，UTC 2026-06-08 12:52:23 | utc_iso=2026-06-08T12:52:23.123267+00:00
+session_id=user_d1ae86ed96434a5bbe4051ebefb1a6df
+phase=city_slot_hint
+query=我住在 用户现在住在 所在地
+hits_count=1
+  [1] 用户姓名是春昂王
+
+========================================================================
+本地 2026-06-10 18:30:00 (Asia/Shanghai)，UTC 2026-06-10 10:30:00 | utc_iso=2026-06-10T10:30:00.548654+00:00
+session_id=user_d1ae86ed96434a5bbe4051ebefb1a6df
+phase=city_slot_hint
+query=我住在 用户现在住在 所在地
+hits_count=1
+  [1] 用户姓名是春昂王

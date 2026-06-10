@@ -184,6 +184,216 @@ class PersonaAssetService:
         self._schedule_avatar_task(owner_id, persona_id, str(asset.get('id') or ''))
         return self._sanitize_avatar_asset(asset)
 
+    def create_ready_voice_asset_from_upload(
+        self,
+        user_id: str,
+        persona_id: str,
+        *,
+        filename: str,
+        content_type: str,
+        file_bytes: bytes,
+        voice_name: str = '',
+        voice_provider: str = 'qwen3_tts',
+        ref_text: str = '',
+        legacy_voice_id: str = '',
+        migration_conflict: bool = False,
+        bind_to_persona: bool = True,
+    ) -> dict[str, Any]:
+        owner_id = self._require_owner_and_persona(user_id, persona_id)
+        validate_reference_audio(filename, len(file_bytes))
+        source_dir = _persona_asset_dir(owner_id, persona_id, 'voice', 'source')
+        source_path = source_dir / _safe_name('source', filename)
+        source_path.write_bytes(file_bytes)
+        return self.create_ready_voice_asset_from_source(
+            owner_id,
+            persona_id,
+            source_audio_path=source_path,
+            source_filename=filename or source_path.name,
+            source_content_type=content_type or '',
+            size_bytes=len(file_bytes),
+            voice_name=voice_name or Path(filename or '').stem or '会话兼容音色',
+            voice_provider=voice_provider,
+            ref_text=ref_text,
+            legacy_voice_id=legacy_voice_id,
+            migration_conflict=migration_conflict,
+            bind_to_persona=bind_to_persona,
+            task_mode='legacy_api_compat_upload',
+        )
+
+    def create_ready_voice_asset_from_source(
+        self,
+        user_id: str,
+        persona_id: str,
+        *,
+        source_audio_path: str | Path,
+        source_filename: str = '',
+        source_content_type: str = '',
+        size_bytes: int = 0,
+        voice_name: str = '',
+        voice_provider: str = 'qwen3_tts',
+        ref_text: str = '',
+        legacy_voice_id: str = '',
+        migration_conflict: bool = False,
+        bind_to_persona: bool = True,
+        task_mode: str = 'legacy_session_profile_migration',
+    ) -> dict[str, Any]:
+        owner_id = self._require_owner_and_persona(user_id, persona_id)
+        source_path = Path(source_audio_path)
+        if not source_path.exists():
+            raise FileNotFoundError('source_audio_missing')
+        generated_path = _persona_asset_dir(owner_id, persona_id, 'voice', 'output') / f'{uuid4().hex}.json'
+        voice_config = {
+            'source_audio_path': str(source_path),
+            'source_filename': source_filename or source_path.name,
+            'source_content_type': source_content_type or '',
+            'ref_text': ref_text or '',
+            'task_mode': task_mode,
+            'generated_at': _utc_now_iso(),
+        }
+        if legacy_voice_id:
+            voice_config['legacy_voice_id'] = str(legacy_voice_id)
+        if migration_conflict:
+            voice_config['migration_conflict'] = True
+        generated_path.write_text(json.dumps(voice_config, ensure_ascii=False, indent=2), encoding='utf-8')
+        asset = self.store.create_voice_asset(
+            owner_id,
+            persona_id,
+            voice_name=str(voice_name or source_path.stem or '历史音色').strip(),
+            voice_provider=str(voice_provider or 'qwen3_tts').strip().lower() or 'qwen3_tts',
+            source_audio_path=str(source_path),
+            source_filename=source_filename or source_path.name,
+            source_content_type=source_content_type or '',
+            size_bytes=int(size_bytes or source_path.stat().st_size),
+            generated_voice_path=str(generated_path),
+            voice_config=voice_config,
+            status='ready',
+            error_message='',
+            consent_confirmed=True,
+        )
+        if bind_to_persona:
+            self.persona_service.bind_persona_voice(
+                owner_id,
+                persona_id,
+                {
+                    'voice_id': str(asset.get('id') or ''),
+                    'voice_name': str(asset.get('voice_name') or voice_name or source_path.stem),
+                    'voice_provider': str(asset.get('voice_provider') or voice_provider or 'qwen3_tts'),
+                    'voice_config': voice_config,
+                },
+            )
+        return self._sanitize_voice_asset(asset)
+
+    def create_ready_avatar_asset_from_upload(
+        self,
+        user_id: str,
+        persona_id: str,
+        *,
+        filename: str,
+        content_type: str,
+        file_bytes: bytes,
+        avatar_name: str = '',
+        avatar_provider: str = 'flashhead',
+        legacy_face_id: str = '',
+        migration_conflict: bool = False,
+        bind_to_persona: bool = True,
+    ) -> dict[str, Any]:
+        owner_id = self._require_owner_and_persona(user_id, persona_id)
+        ext = validate_digital_human_face(filename, content_type, file_bytes)
+        source_dir = _persona_asset_dir(owner_id, persona_id, 'avatar', 'source')
+        preview_dir = _persona_asset_dir(owner_id, persona_id, 'avatar', 'preview')
+        source_path = source_dir / _safe_name('source', filename)
+        preview_path = preview_dir / f'preview_{uuid4().hex}{ext}'
+        source_path.write_bytes(file_bytes)
+        preview_path.write_bytes(file_bytes)
+        return self.create_ready_avatar_asset_from_source(
+            owner_id,
+            persona_id,
+            source_image_path=source_path,
+            source_filename=filename or source_path.name,
+            source_content_type=content_type or f'image/{ext.lstrip(".")}',
+            size_bytes=len(file_bytes),
+            avatar_name=avatar_name or Path(filename or '').stem or '会话兼容形象',
+            avatar_provider=avatar_provider,
+            preview_path=preview_path,
+            legacy_face_id=legacy_face_id,
+            migration_conflict=migration_conflict,
+            bind_to_persona=bind_to_persona,
+            task_mode='legacy_api_compat_upload',
+        )
+
+    def create_ready_avatar_asset_from_source(
+        self,
+        user_id: str,
+        persona_id: str,
+        *,
+        source_image_path: str | Path,
+        source_filename: str = '',
+        source_content_type: str = '',
+        size_bytes: int = 0,
+        avatar_name: str = '',
+        avatar_provider: str = 'flashhead',
+        preview_path: str | Path | None = None,
+        legacy_face_id: str = '',
+        migration_conflict: bool = False,
+        bind_to_persona: bool = True,
+        task_mode: str = 'legacy_session_profile_migration',
+    ) -> dict[str, Any]:
+        owner_id = self._require_owner_and_persona(user_id, persona_id)
+        source_path = Path(source_image_path)
+        if not source_path.exists():
+            raise FileNotFoundError('source_image_missing')
+        preview = Path(preview_path) if preview_path else source_path
+        generated_path = _persona_asset_dir(owner_id, persona_id, 'avatar', 'output') / f'{uuid4().hex}.json'
+        avatar_config = {
+            'source_image_path': str(source_path),
+            'source_filename': source_filename or source_path.name,
+            'source_content_type': source_content_type or '',
+            'preview_path': str(preview),
+            'task_mode': task_mode,
+            'generated_at': _utc_now_iso(),
+        }
+        if legacy_face_id:
+            avatar_config['legacy_face_id'] = str(legacy_face_id)
+        if migration_conflict:
+            avatar_config['migration_conflict'] = True
+        generated_path.write_text(json.dumps(avatar_config, ensure_ascii=False, indent=2), encoding='utf-8')
+        asset = self.store.create_avatar_asset(
+            owner_id,
+            persona_id,
+            avatar_name=str(avatar_name or source_path.stem or '历史形象').strip(),
+            avatar_provider=str(avatar_provider or 'flashhead').strip().lower() or 'flashhead',
+            source_image_path=str(source_path),
+            source_filename=source_filename or source_path.name,
+            source_content_type=source_content_type or '',
+            size_bytes=int(size_bytes or source_path.stat().st_size),
+            generated_avatar_path=str(generated_path),
+            avatar_config=avatar_config,
+            avatar_preview_url='',
+            status='ready',
+            error_message='',
+            consent_confirmed=True,
+        )
+        preview_url = self.avatar_preview_url(persona_id, str(asset.get('id') or ''))
+        updated = self.store.update_avatar_asset(
+            owner_id,
+            persona_id,
+            str(asset.get('id') or ''),
+            {'avatar_preview_url': preview_url},
+        ) or asset
+        if bind_to_persona:
+            self.persona_service.bind_persona_avatar(
+                owner_id,
+                persona_id,
+                {
+                    'avatar_id': str(updated.get('id') or ''),
+                    'avatar_name': str(updated.get('avatar_name') or avatar_name or source_path.stem),
+                    'avatar_provider': str(updated.get('avatar_provider') or avatar_provider or 'flashhead'),
+                    'avatar_config': avatar_config,
+                    'avatar_preview_url': preview_url,
+                },
+            )
+        return self._sanitize_avatar_asset(updated)
+
     def get_voice_asset_status(self, user_id: str, persona_id: str, voice_id: str) -> dict[str, Any] | None:
         owner_id = self._require_owner_and_persona(user_id, persona_id)
         asset = self.store.get_voice_asset(owner_id, persona_id, voice_id)

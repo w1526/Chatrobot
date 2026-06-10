@@ -1,6 +1,7 @@
 """Application-facing authentication service."""
 from __future__ import annotations
 
+import hmac
 import os
 import re
 import time
@@ -115,10 +116,44 @@ class AuthService:
         self.store.mark_login(str(user["id"]))
         return self._issue_auth_result(user)
 
-    def issue_session_token(self, session_id: str, display_name: str = "", ttl_seconds: int | None = None) -> dict[str, Any]:
-        clean_session_id = validate_service_session_id(session_id)
-        user = self.store.upsert_service_session_user(clean_session_id, display_name=display_name or clean_session_id)
+    def issue_person_token(self, person_id: str, display_name: str = "", ttl_seconds: int | None = None) -> dict[str, Any]:
+        clean_person_id = validate_service_person_id(person_id)
+        user = self.store.upsert_service_session_user(clean_person_id, display_name=display_name or clean_person_id)
         return self._issue_auth_result(user, ttl_seconds=ttl_seconds)
+
+    def init_device_session(self, device_sn: str, secret_key: str, person_id: str, elder_info: dict[str, Any] | None = None) -> dict[str, Any]:
+        clean_device_sn = str(device_sn or "").strip()
+        if not clean_device_sn:
+            raise AuthError("device_sn_required", status_code=400)
+        configured_secret = os.getenv("DEVICE_SECRET_KEY", "").strip()
+        if not configured_secret:
+            raise AuthError("device_secret_not_configured", status_code=500)
+        supplied_secret = str(secret_key or "").strip()
+        if not supplied_secret or not hmac.compare_digest(configured_secret, supplied_secret):
+            raise AuthError("invalid_secret_key", status_code=401)
+        clean_person_id = validate_service_person_id(person_id)
+        info = elder_info if isinstance(elder_info, dict) else {}
+
+        existing = self.store.get_device_binding(clean_device_sn)
+        if existing:
+            if str(existing.get("status") or "") != "active":
+                raise AuthError("device_disabled", status_code=403)
+
+        display_name = str(info.get("name") or info.get("display_name") or info.get("displayName") or clean_person_id).strip() or clean_person_id
+        user = self.store.upsert_service_session_user(clean_person_id, display_name=display_name)
+        binding = self.store.upsert_device_binding(clean_device_sn, clean_person_id, info, status="active")
+        bound_person_id = validate_service_person_id(str(binding.get("person_id") or clean_person_id))
+        return {
+            "ok": True,
+            "success": True,
+            "token_type": "bearer",
+            "access_token": configured_secret,
+            "expires_at": 0,
+            "user": sanitize_user(user),
+            "deviceSn": clean_device_sn,
+            "person_id": bound_person_id,
+            "session_id": bound_person_id,
+        }
 
     def logout(self, token: str) -> dict[str, Any]:
         if not token:
@@ -229,12 +264,12 @@ def sanitize_user(user: dict[str, Any]) -> dict[str, Any]:
     }
 
 
-def validate_service_session_id(session_id: str) -> str:
-    cleaned = str(session_id or "").strip()
+def validate_service_person_id(person_id: str) -> str:
+    cleaned = str(person_id or "").strip()
     if not cleaned:
-        raise AuthError("session_id_required", status_code=400)
+        raise AuthError("person_id_required", status_code=400)
     if not SERVICE_SESSION_ID_RE.fullmatch(cleaned):
-        raise AuthError("session_id_invalid", status_code=400)
+        raise AuthError("person_id_invalid", status_code=400)
     return cleaned
 
 
