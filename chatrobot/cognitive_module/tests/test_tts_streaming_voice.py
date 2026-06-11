@@ -1,6 +1,7 @@
 import base64
 import asyncio
 import io
+import json
 import os
 import tempfile
 import time
@@ -254,6 +255,79 @@ class VoiceProfileTest(unittest.TestCase):
         dockerfile = Path(__file__).resolve().parents[1] / "Dockerfile"
         content = dockerfile.read_text(encoding="utf-8")
         self.assertIn("ffmpeg", content)
+
+    def test_realtime_persona_prepare_failure_streams_default_voice(self):
+        old_post = main.requests.post
+        ref = Path(tempfile.gettempdir()) / f"persona-prepare-fallback-{time.time():.6f}.wav"
+        ref.write_bytes(tiny_wav_bytes())
+        pcm = b"\x09\x00" * 128
+        calls = []
+
+        class FakeResponse:
+            def __init__(self, status_code, payload=None, lines=None, text=""):
+                self.status_code = status_code
+                self._payload = payload or {}
+                self._lines = lines or []
+                self.text = text
+                self.headers = {"content-type": "application/json"}
+
+            def json(self):
+                return dict(self._payload)
+
+            def iter_lines(self, decode_unicode=False):
+                for event in self._lines:
+                    line = json.dumps(event)
+                    yield line if decode_unicode else line.encode("utf-8")
+
+        def fake_post(url, **kwargs):
+            calls.append({"url": url, "json": kwargs.get("json"), "data": kwargs.get("data")})
+            if url.endswith("/tts/voice_profile/prepare"):
+                return FakeResponse(500, {"error": "Required input 'preferred_name' is invalid"})
+            if url.endswith("/tts/synthesize_stream"):
+                self.assertEqual(kwargs["json"]["speaker"], "default")
+                self.assertNotIn("voice_id", kwargs["json"])
+                return FakeResponse(
+                    200,
+                    {},
+                    [
+                        {"type": "audio_meta", "sample_rate": 24000, "channels": 1, "format": "pcm_s16le"},
+                        {
+                            "type": "audio_chunk",
+                            "pcm_b64": base64.b64encode(pcm).decode("ascii"),
+                            "byte_length": len(pcm),
+                            "sample_rate": 24000,
+                        },
+                        {"type": "tts_segment_end", "audio_url": "/audio/default-fallback.wav"},
+                    ],
+                )
+            return FakeResponse(404, {"error": "unexpected_url"}, text="unexpected_url")
+
+        try:
+            main.requests.post = fake_post
+            events = list(
+                main._iter_tts_segment_stream_events(
+                    "第一段。",
+                    "neutral",
+                    None,
+                    {
+                        "user_id": "user_demo",
+                        "persona_id": "persona_son",
+                        "voice_id": "son_voice_001",
+                        "voice_provider": "qwen3_tts",
+                        "voice_config": {"source_audio_path": str(ref), "source_filename": ref.name},
+                    },
+                )
+            )
+        finally:
+            main.requests.post = old_post
+            ref.unlink(missing_ok=True)
+
+        self.assertIn("audio_chunk", [event["type"] for event in events])
+        self.assertEqual([call["url"].rsplit("/", 1)[-1] for call in calls], ["prepare", "synthesize_stream"])
+        end = [event for event in events if event["type"] == "tts_segment_end"][-1]
+        self.assertTrue(end["voice_fallback"])
+        self.assertEqual(end["voice_provider_used"], "default")
+        self.assertIn("preferred_name", end["voice_fallback_reason"])
 
     def test_voice_http_upload_status_reset(self):
         class FakeUploadFile:
@@ -519,6 +593,66 @@ class TTSAudioEventStreamerTest(unittest.TestCase):
             main._iter_tts_segment_stream_events = old_stream
             main.TTS_REALTIME_STREAM_ENABLED = old_realtime
             ref.unlink(missing_ok=True)
+
+    def test_persona_voice_overrides_session_clone_voice_profile(self):
+        old_tts = main._post_tts_segment_pcm
+        old_realtime = main.TTS_REALTIME_STREAM_ENABLED
+        session_ref = Path(tempfile.gettempdir()) / f"session-override-{time.time():.6f}.wav"
+        persona_ref = Path(tempfile.gettempdir()) / f"persona-override-{time.time():.6f}.wav"
+        session_ref.write_bytes(tiny_wav_bytes())
+        persona_ref.write_bytes(tiny_wav_bytes())
+        calls = []
+
+        def fake_tts(text, emotion, voice_profile, persona_voice=None, cache_enabled=True):
+            calls.append({
+                "voice_profile": dict(voice_profile or {}),
+                "persona_voice": dict(persona_voice or {}),
+            })
+            return {
+                "ok": True,
+                "sample_rate": 24000,
+                "channels": 1,
+                "format": "pcm_s16le",
+                "pcm_b64": "AAAAAA==",
+                "pcm_bytes": 4,
+                "audio_url": "/audio/persona-override.wav",
+                "voice_provider_used": "qwen3_tts",
+            }
+
+        try:
+            main._post_tts_segment_pcm = fake_tts
+            main.TTS_REALTIME_STREAM_ENABLED = False
+            streamer = main.TTSAudioEventStreamer(
+                "unit-session",
+                "neutral",
+                {
+                    "voice_id": "session_voice_001",
+                    "session_id": "unit-session",
+                    "reference_audio_path": str(session_ref),
+                    "filename": session_ref.name,
+                    "content_type": "audio/wav",
+                    "ref_text": "",
+                },
+                persona={
+                    "id": "persona_son",
+                    "user_id": "unit-session",
+                    "voice_id": "son_voice_001",
+                    "voice_provider": "qwen3_tts",
+                    "voice_config": {"source_audio_path": str(persona_ref), "source_filename": persona_ref.name},
+                },
+            )
+            streamer._enqueue_segment("第一段。")
+            streamer.segment_queue.put(None)
+            events = list(streamer.iter_until_done())
+            self.assertEqual(calls[0]["voice_profile"], {})
+            self.assertEqual(calls[0]["persona_voice"]["voice_id"], "son_voice_001")
+            self.assertEqual(streamer.tts_mode, "persona_voice")
+            self.assertIn("audio_chunk", [event["type"] for event in events])
+        finally:
+            main._post_tts_segment_pcm = old_tts
+            main.TTS_REALTIME_STREAM_ENABLED = old_realtime
+            session_ref.unlink(missing_ok=True)
+            persona_ref.unlink(missing_ok=True)
 
     def test_realtime_clone_stream_falls_back_to_pcm_when_no_audio(self):
         old_stream = main._iter_tts_segment_stream_events

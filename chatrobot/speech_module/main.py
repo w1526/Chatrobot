@@ -1137,11 +1137,9 @@ def _dashscope_language_type(language: str) -> str:
 
 
 def _dashscope_voice_name(seed: str) -> str:
-    clean = re.sub(r'[^a-z0-9-]+', '-', (seed or '').strip().lower())
-    clean = re.sub(r'-{2,}', '-', clean).strip('-')
-    if not clean:
-        clean = hashlib.sha256(f'{time.time():.6f}'.encode('utf-8')).hexdigest()[:12]
-    return f'chatrobot-{clean[:32]}'
+    raw = (seed or '').strip() or f'{time.time():.6f}'
+    digest = hashlib.sha256(raw.encode('utf-8')).hexdigest()[:12]
+    return f'cr{digest}'
 
 
 def _audio_path_to_data_uri(audio_path: Path) -> str:

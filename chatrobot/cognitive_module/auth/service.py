@@ -86,7 +86,12 @@ class AuthService:
             "auth_enabled": self.enabled,
             "allow_anonymous": self.allow_anonymous,
             "password_min_length": 6,
+            "person_id_login_enabled": self.person_id_login_enabled(),
         }
+
+    def person_id_login_enabled(self) -> bool:
+        default_value = "0" if production_mode() else "1"
+        return bool_env("AUTH_PERSON_ID_LOGIN_ENABLED", default_value)
 
     def register(self, username: str, password: str, display_name: str = "") -> dict[str, Any]:
         try:

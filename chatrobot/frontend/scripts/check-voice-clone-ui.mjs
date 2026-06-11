@@ -29,6 +29,7 @@ assert.match(hook, /refreshVoiceStatus/, 'chat hook should refresh voice clone s
 assert.match(hook, /resetVoiceCloneReference/, 'chat hook should expose a voice clone reset action');
 
 const page = readFileSync(src('pages', 'ChatPage.tsx'), 'utf8');
-assert.match(page, /VoiceCloneControls/, 'ChatPage should render the voice clone controls');
+assert.doesNotMatch(page, /VoiceCloneControls/, 'ChatPage should not render legacy session voice clone controls');
+assert.match(page, /克隆家属语音/, 'ChatPage should keep persona voice clone upload available');
 
 console.log('voice clone UI checks passed');

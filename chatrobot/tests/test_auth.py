@@ -216,6 +216,27 @@ def test_session_token_binds_business_person_id_to_runtime_owner(monkeypatch, tm
     assert '"person_id": "10086:elder_001"' in done
 
 
+def test_person_id_login_issues_token_for_elder_id(monkeypatch, tmp_path):
+    client = _install_temp_auth(monkeypatch, tmp_path)
+
+    login = client.post(
+        "/api/auth/person-login",
+        json={"person_id": "10086:elder_001", "display_name": "张阿姨"},
+    )
+
+    assert login.status_code == 200
+    data = login.json()
+    assert data["ok"] is True
+    assert data["user"]["id"] == "10086:elder_001"
+    assert data["user"]["username"] == "10086:elder_001"
+    assert data["user"]["display_name"] == "张阿姨"
+    assert data["access_token"]
+
+    me = client.get("/api/auth/me", headers={"Authorization": f"Bearer {data['access_token']}"})
+    assert me.status_code == 200
+    assert me.json()["user"]["id"] == "10086:elder_001"
+
+
 def test_session_token_rejects_missing_or_invalid_service_secret(monkeypatch, tmp_path):
     monkeypatch.setenv("CHATROBOT_SERVICE_TOKEN", "service-secret")
     client = _install_temp_auth(monkeypatch, tmp_path)

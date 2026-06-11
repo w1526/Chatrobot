@@ -1,5 +1,6 @@
 import base64
 import asyncio
+import re
 import sys
 import unittest
 from pathlib import Path
@@ -204,6 +205,14 @@ class TTSPCMEndpointTest(unittest.TestCase):
         self.assertEqual(data['voice'], 'voice-unit-test')
         self.assertEqual(data['target_model'], 'qwen3-tts-vc-realtime-2026-01-15')
         self.assertEqual(self.created_voice_calls[-1]['target_model'], 'qwen3-tts-vc-realtime-2026-01-15')
+
+    def test_voice_enrollment_preferred_name_uses_safe_identifier(self):
+        name = main._dashscope_voice_name('voice_8e72a82483874df5b868ee321087720c::qwen3-tts-vc-realtime-2026-01-15')
+
+        self.assertLessEqual(len(name), 16)
+        self.assertRegex(name, re.compile(r'^[a-z][a-z0-9]+$'))
+        self.assertNotIn('-', name)
+        self.assertNotIn('_', name)
 
     def test_realtime_voice_clone_stream_uses_vc_realtime_model(self):
         req = main.TTSRequest(

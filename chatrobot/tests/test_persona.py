@@ -312,6 +312,20 @@ def test_persona_asset_upload_status_and_auto_bind(monkeypatch, tmp_path):
     assert persona_detail.json()["persona"]["voice_id"] == voice_id
     assert persona_detail.json()["persona"]["voice_config"]["source_audio_path"]
 
+    rebound = client.put(
+        f"/api/personas/{persona['id']}/voice",
+        json={
+            "voice_id": voice_id,
+            "voice_name": voice_id,
+            "voice_provider": "qwen3_tts",
+            "voice_config": {},
+        },
+        headers=_auth_headers(owner["access_token"]),
+    )
+    assert rebound.status_code == 200
+    assert rebound.json()["persona"]["voice_id"] == voice_id
+    assert rebound.json()["persona"]["voice_config"]["source_audio_path"]
+
     reject_avatar = client.post(
         f"/api/personas/{persona['id']}/avatar/upload",
         files={"file": ("photo.jpg", b"\xff\xd8\xff\xe0avatar\xff\xd9", "image/jpeg")},

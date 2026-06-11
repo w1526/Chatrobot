@@ -166,6 +166,45 @@ h3 {
   outline: none;
 }
 
+.persona-create-form {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  min-height: 34px;
+  padding: 6px;
+  border: 1px solid #cad7c9;
+  border-radius: 8px;
+  background: #f8fbf4;
+}
+
+.persona-create-form label {
+  display: flex;
+  align-items: center;
+  gap: 6px;
+  min-width: 0;
+  color: #66736d;
+  font-size: 13px;
+}
+
+.persona-create-form input,
+.persona-create-form select {
+  height: 30px;
+  border: 1px solid #d8e0d4;
+  border-radius: 8px;
+  background: #fffef9;
+  color: #1f342d;
+  outline: none;
+  padding: 0 8px;
+}
+
+.persona-create-form input {
+  width: 96px;
+}
+
+.persona-create-form select {
+  width: 84px;
+}
+
 .connection-pill {
   gap: 6px;
 }
@@ -482,6 +521,16 @@ h3 {
   font-size: 13px;
 }
 
+.mini-link-button {
+  min-height: 28px;
+  padding: 4px 8px;
+  border: 1px solid #d8e0d4;
+  border-radius: 8px;
+  background: #fffef9;
+  color: #315447;
+  font-size: 13px;
+}
+
 .persona-voice-actions {
   gap: 8px;
   flex-wrap: wrap;
@@ -513,15 +562,6 @@ h3 {
   height: 100%;
   object-fit: cover;
   display: block;
-}
-
-.persona-consent {
-  display: flex;
-  align-items: flex-start;
-  gap: 10px;
-  margin: 4px 0 14px;
-  color: #41514a;
-  font-size: 13px;
 }
 
 .persona-assets-grid {

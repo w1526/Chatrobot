@@ -1,6 +1,6 @@
 import { useCallback, useEffect, useMemo, useRef, useState, type RefObject } from 'react';
 import type { ChatMessage, Persona, PersonaAvatarAsset, PersonaVoiceAsset, ReminderItem, StatusCardState, StatusKind, StreamEvent } from '../types';
-import { bindPersonaAvatar, bindPersonaVoice, clearPersonaAvatar, clearPersonaVoice, consumeNdjsonStream, fetchAuthenticatedObjectUrl, getFaceStatus, getMemoryHealth, getPersonaAssets, getPersonas, getReminders, getVoiceStatus, pollReminders, resetFace, resetVoiceReference, sendAudioChunk, sendAudioStream, sendTextStream, uploadFace, uploadPersonaAvatarAsset, uploadPersonaVoiceAsset, uploadVoiceReference } from '../services/api';
+import { bindPersonaAvatar, bindPersonaVoice, clearPersonaAvatar, clearPersonaVoice, consumeNdjsonStream, createPersona, fetchAuthenticatedObjectUrl, getFaceStatus, getMemoryHealth, getPersonaAssets, getPersonas, getReminders, getVoiceStatus, pollReminders, resetFace, resetVoiceReference, sendAudioChunk, sendAudioStream, sendTextStream, uploadFace, uploadPersonaAvatarAsset, uploadPersonaVoiceAsset, uploadVoiceReference } from '../services/api';
 import { asDisplay, assetStatusLabel, digitalHumanEngineLabel, publicUrl } from '../services/format';
 import { getPersonId } from '../config';
 import { useTtsPlayer } from './useTtsPlayer';
@@ -17,6 +17,14 @@ const statusTitles: Record<string, string> = {
   playback: '音频播放',
   avatar: '2D 数字人',
   trace: '流程耗时',
+};
+
+const relationDefaults: Record<string, { name: string; userCall: string }> = {
+  son: { name: '儿子', userCall: '爸' },
+  daughter: { name: '女儿', userCall: '妈' },
+  grandson: { name: '孙子', userCall: '爷爷' },
+  granddaughter: { name: '孙女', userCall: '奶奶' },
+  family: { name: '家属', userCall: '长辈' },
 };
 
 function defaultStatuses(): Record<string, StatusCardState> {
@@ -94,9 +102,10 @@ export function useChatRobot(
   const [personaAvatarPreviewDraft, setPersonaAvatarPreviewDraft] = useState('');
   const [personaAvatarBusy, setPersonaAvatarBusy] = useState(false);
   const [personaAssets, setPersonaAssets] = useState<{ voices: PersonaVoiceAsset[]; avatars: PersonaAvatarAsset[] }>({ voices: [], avatars: [] });
-  const [personaAssetConsentConfirmed, setPersonaAssetConsentConfirmed] = useState(false);
   const [personaVoiceUploadBusy, setPersonaVoiceUploadBusy] = useState(false);
   const [personaAvatarUploadBusy, setPersonaAvatarUploadBusy] = useState(false);
+  const [newPersonaDraft, setNewPersonaDraft] = useState({ relation_type: 'son', name: '儿子', user_call: '爸' });
+  const [newPersonaBusy, setNewPersonaBusy] = useState(false);
   const abortRef = useRef<AbortController | null>(null);
   const currentTurnRef = useRef(0);
   const botMessageIdRef = useRef('');
@@ -578,6 +587,46 @@ export function useChatRobot(
     setMemoryHealth(data);
   }, []);
 
+  const updateNewPersonaDraft = useCallback((patch: Partial<typeof newPersonaDraft>) => {
+    setNewPersonaDraft((prev) => {
+      const next = { ...prev, ...patch };
+      if (patch.relation_type) {
+        const defaults = relationDefaults[patch.relation_type] || relationDefaults.family;
+        next.name = defaults.name;
+        next.user_call = defaults.userCall;
+      }
+      return next;
+    });
+  }, []);
+
+  const saveNewPersona = useCallback(async () => {
+    const relationType = newPersonaDraft.relation_type || 'family';
+    const defaults = relationDefaults[relationType] || relationDefaults.family;
+    const name = newPersonaDraft.name.trim() || defaults.name;
+    const userCall = newPersonaDraft.user_call.trim() || defaults.userCall;
+    try {
+      setNewPersonaBusy(true);
+      const persona = await createPersona({
+        name,
+        relation_type: relationType,
+        display_name: name,
+        self_call: '我',
+        user_call: userCall,
+        is_active: true,
+        is_default: false,
+      });
+      await refreshPersonas();
+      setSelectedRoleId(persona.id);
+      setStatus('avatar', 'success', '角色已创建', `${name} 已创建，可继续绑定形象和音色。`);
+      return persona;
+    } catch (error) {
+      setStatus('avatar', 'error', '角色创建失败', error instanceof Error ? error.message : String(error));
+      throw error;
+    } finally {
+      setNewPersonaBusy(false);
+    }
+  }, [newPersonaDraft.name, newPersonaDraft.relation_type, newPersonaDraft.user_call, refreshPersonas, setStatus]);
+
   const updateSelectedPersonaVoice = useCallback(async () => {
     if (!selectedRoleId) return;
     const voiceId = personaVoiceDraft.trim();
@@ -664,7 +713,7 @@ export function useChatRobot(
 
   useEffect(() => {
     let cancelled = false;
-    const rawUrl = sessionFaceUrl || selectedPersonaAvatarPreview || '';
+    const rawUrl = selectedPersonaAvatarPreview || sessionFaceUrl || '';
     const previousObjectUrl = avatarFaceObjectUrlRef.current;
     avatarFaceObjectUrlRef.current = '';
     if (previousObjectUrl) URL.revokeObjectURL(previousObjectUrl);
@@ -747,11 +796,13 @@ export function useChatRobot(
       return undefined;
     }
     void refreshPersonaAssets();
+    void refreshPersonas();
     const timer = window.setInterval(() => {
       void refreshPersonaAssets();
+      void refreshPersonas();
     }, 2500);
     return () => window.clearInterval(timer);
-  }, [refreshPersonaAssets, selectedRoleId]);
+  }, [refreshPersonaAssets, refreshPersonas, selectedRoleId]);
 
   const saveSelectedPersonaVoice = useCallback(async () => {
     try {
@@ -811,7 +862,7 @@ export function useChatRobot(
       const result = await uploadPersonaVoiceAsset(
         selectedRoleId,
         file,
-        personaAssetConsentConfirmed,
+        true,
         file.name.replace(/\.[^.]+$/, ''),
         selectedPersona?.voice_provider || 'qwen3_tts',
       );
@@ -823,7 +874,7 @@ export function useChatRobot(
     } finally {
       setPersonaVoiceUploadBusy(false);
     }
-  }, [personaAssetConsentConfirmed, refreshPersonaAssets, refreshPersonas, selectedPersona?.voice_provider, selectedRoleId, setStatus]);
+  }, [refreshPersonaAssets, refreshPersonas, selectedPersona?.voice_provider, selectedRoleId, setStatus]);
 
   const uploadSelectedPersonaAvatarImage = useCallback(async (file: File) => {
     if (!selectedRoleId) return;
@@ -832,7 +883,7 @@ export function useChatRobot(
       const result = await uploadPersonaAvatarAsset(
         selectedRoleId,
         file,
-        personaAssetConsentConfirmed,
+        true,
         file.name.replace(/\.[^.]+$/, ''),
         selectedPersona?.avatar_provider || 'flashhead',
       );
@@ -844,7 +895,7 @@ export function useChatRobot(
     } finally {
       setPersonaAvatarUploadBusy(false);
     }
-  }, [personaAssetConsentConfirmed, refreshPersonaAssets, refreshPersonas, selectedPersona?.avatar_provider, selectedRoleId, setStatus]);
+  }, [refreshPersonaAssets, refreshPersonas, selectedPersona?.avatar_provider, selectedRoleId, setStatus]);
 
   const statusList = useMemo(() => Object.values(statuses), [statuses]);
   const canInterrupt = busy || tts.status === 'playing' || avatar.state.playing || avatar.state.queueSize > 0;
@@ -874,13 +925,16 @@ export function useChatRobot(
     personaAvatarPreviewDraft,
     personaAvatarBusy,
     personaAssets,
-    personaAssetConsentConfirmed,
     personaVoiceUploadBusy,
     personaAvatarUploadBusy,
+    newPersonaDraft,
+    newPersonaBusy,
     avatarState: avatar.state,
     sendText,
     sendAudioBlob,
     setSelectedRoleId,
+    updateNewPersonaDraft,
+    saveNewPersona,
     setPersonaVoiceDraft,
     saveSelectedPersonaVoice,
     clearSelectedPersonaVoice: resetSelectedPersonaVoice,
@@ -888,7 +942,6 @@ export function useChatRobot(
     setPersonaAvatarPreviewDraft,
     saveSelectedPersonaAvatar,
     clearSelectedPersonaAvatar: resetSelectedPersonaAvatar,
-    setPersonaAssetConsentConfirmed,
     uploadSelectedPersonaVoiceSample,
     uploadSelectedPersonaAvatarImage,
     uploadVoiceCloneReference,

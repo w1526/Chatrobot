@@ -359,6 +359,20 @@ def auth_login(payload: dict) -> dict:
         raise HTTPException(status_code=exc.status_code, detail=exc.code)
 
 
+@router.post('/api/auth/person-login')
+def auth_person_login(payload: dict) -> dict:
+    if not auth_service.person_id_login_enabled():
+        raise HTTPException(status_code=403, detail='person_id_login_disabled')
+    payload = payload or {}
+    try:
+        return _auth_response(auth_service.issue_person_token(
+            person_id=str(payload.get('person_id') or ''),
+            display_name=str(payload.get('display_name') or ''),
+        ))
+    except AuthError as exc:
+        raise HTTPException(status_code=exc.status_code, detail=exc.code)
+
+
 @router.post('/api/auth/person-token')
 def auth_person_token(request: Request, payload: dict) -> dict:
     configured = str(os.getenv('CHATROBOT_SERVICE_TOKEN') or '').strip()

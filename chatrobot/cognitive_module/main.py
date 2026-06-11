@@ -5301,21 +5301,25 @@ def _iter_tts_segment_stream_events(
     if voice_profile or _persona_voice_profile(persona_voice):
         realtime_prepared = _ensure_realtime_voice_profile_prepared(voice_profile, persona_voice, timeout=timeout)
         if not realtime_prepared.get('ok') or not str(realtime_prepared.get('voice') or ''):
-            yield {
-                'type': 'tts_error',
-                'error': str(realtime_prepared.get('error') or 'realtime_voice_profile_prepare_failed'),
-                'voice_profile_prepare_ms': realtime_prepared.get('prepare_ms'),
-                'voice_clone_mode': 'realtime_prepare_failed',
-            }
-            return
-        request_body.update({
-            'voice_id': str(realtime_prepared.get('voice') or ''),
-            'voice_provider': 'qwen3_tts_vc_realtime',
-            'voice_config': {
-                'voice_profile_id': str(realtime_prepared.get('voice_profile_id') or ''),
-                'target_model': str(realtime_prepared.get('target_model') or DASHSCOPE_TTS_VC_REALTIME_MODEL),
-            },
-        })
+            fallback_to_default = True
+            fallback_reason = str(realtime_prepared.get('error') or 'realtime_voice_profile_prepare_failed')
+            logger.warning(
+                'tts realtime voice prepare fallback user_id=%s persona_id=%s voice_id=%s provider=%s reason=%s',
+                str((persona_voice or {}).get('user_id') or ''),
+                str((persona_voice or {}).get('persona_id') or ''),
+                str((voice_profile or persona_voice or {}).get('voice_id') or '')[:64],
+                requested_provider[:32],
+                fallback_reason[:200],
+            )
+        else:
+            request_body.update({
+                'voice_id': str(realtime_prepared.get('voice') or ''),
+                'voice_provider': 'qwen3_tts_vc_realtime',
+                'voice_config': {
+                    'voice_profile_id': str(realtime_prepared.get('voice_profile_id') or ''),
+                    'target_model': str(realtime_prepared.get('target_model') or DASHSCOPE_TTS_VC_REALTIME_MODEL),
+                },
+            })
     elif persona_voice:
         request_body.update({
             'voice_id': requested_voice_id,
@@ -5364,9 +5368,6 @@ def _iter_tts_segment_stream_events(
                 'voice_clone_mode': 'realtime_voice_id' if realtime_prepared else 'none',
             }
             return
-    else:
-        fallback_to_default = False
-        fallback_reason = ''
     for line in resp.iter_lines(decode_unicode=True):
         if not line:
             continue
@@ -5379,12 +5380,14 @@ def _iter_tts_segment_stream_events(
             if realtime_prepared:
                 event.setdefault('voice_id_requested', str((voice_profile or persona_voice or {}).get('voice_id') or ''))
                 event.setdefault('voice_provider_requested', str((persona_voice or {}).get('voice_provider') or ('voice_clone' if voice_profile else requested_provider)))
-                event.setdefault('voice_provider_used', 'qwen3_tts_vc_realtime')
+                event.setdefault('voice_provider_used', 'default' if fallback_to_default else 'qwen3_tts_vc_realtime')
                 event.setdefault('voice_profile_id_used', str(realtime_prepared.get('voice_profile_id') or ''))
                 event.setdefault('voice_profile_prepare_ms', realtime_prepared.get('prepare_ms'))
                 event.setdefault('voice_profile_cache_hit', bool(realtime_prepared.get('cache_hit')))
-                event.setdefault('voice_clone_mode', 'realtime_voice_id')
-                event.setdefault('true_model_streaming', True)
+                event.setdefault('voice_clone_mode', 'realtime_prepare_failed' if fallback_to_default else 'realtime_voice_id')
+                event.setdefault('voice_fallback', fallback_to_default)
+                event.setdefault('voice_fallback_reason', fallback_reason)
+                event.setdefault('true_model_streaming', not fallback_to_default)
             elif persona_voice:
                 event.setdefault('voice_id_requested', requested_voice_id)
                 event.setdefault('voice_provider_requested', requested_provider)
@@ -5668,8 +5671,8 @@ class TTSAudioEventStreamer:
         self.session_id = session_id
         self.emotion = emotion or 'neutral'
         self.persona = dict(persona or {})
-        self.voice_profile = voice_profile if VOICE_CLONE_ENABLED else None
         self.persona_voice_requested = _normalize_persona_voice(self.persona)
+        self.voice_profile = None if self.persona_voice_requested else (voice_profile if VOICE_CLONE_ENABLED else None)
         self.persona_voice = self.persona_voice_requested if self.voice_profile is None else None
         self.persona_voice_profile = _persona_voice_profile(self.persona_voice)
         self.realtime_allowed = bool(TTS_REALTIME_STREAM_ENABLED)

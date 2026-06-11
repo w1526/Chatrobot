@@ -1,6 +1,6 @@
 import type { RefObject } from 'react';
-import { Bot, BrainCircuit, Database, LogOut, Square, Send, UserRound, Wifi, WifiOff } from 'lucide-react';
-import { useRef, useState } from 'react';
+import { Bot, BrainCircuit, Database, LogOut, Square, Send, UserPlus, UserRound, Wifi, WifiOff } from 'lucide-react';
+import { useEffect, useRef, useState } from 'react';
 import { useChatRobot } from '../hooks/useChatRobot';
 import { ChatWindow } from '../components/ChatWindow';
 import { Composer } from '../components/Composer';
@@ -9,7 +9,6 @@ import { SystemStatusPanel } from '../components/SystemStatusPanel';
 import { DebugLogPanel } from '../components/DebugLogPanel';
 import { VoiceRecorder } from '../components/VoiceRecorder';
 import { FaceControls } from '../components/FaceControls';
-import { VoiceCloneControls } from '../components/VoiceCloneControls';
 import { InsightPanels } from '../components/InsightPanels';
 import { assetStatusLabel, providerLabel, runtimeStateLabel } from '../services/format';
 
@@ -24,8 +23,26 @@ export function ChatPage({ videoRef, canvasRef, currentUser, onLogout }: Props) 
   const standbyVideoRef = useRef<HTMLVideoElement | null>(null);
   const robot = useChatRobot(videoRef, currentUser?.id, standbyVideoRef, canvasRef);
   const [logOpen, setLogOpen] = useState(false);
+  const [personaCreateOpen, setPersonaCreateOpen] = useState(false);
+  const [personaAvatarExpanded, setPersonaAvatarExpanded] = useState(true);
+  const [personaAssetsExpanded, setPersonaAssetsExpanded] = useState(true);
   const voiceUploadRef = useRef<HTMLInputElement | null>(null);
   const avatarUploadRef = useRef<HTMLInputElement | null>(null);
+
+  useEffect(() => {
+    if (!robot.selectedPersona || robot.selectedPersona.is_builtin) {
+      setPersonaAvatarExpanded(true);
+      setPersonaAssetsExpanded(true);
+      return;
+    }
+    if (robot.selectedPersona.avatar_id || robot.selectedPersona.avatar_preview_url) {
+      setPersonaAvatarExpanded(false);
+      setPersonaAssetsExpanded(false);
+      return;
+    }
+    setPersonaAvatarExpanded(true);
+    setPersonaAssetsExpanded(true);
+  }, [robot.selectedPersona?.avatar_id, robot.selectedPersona?.avatar_preview_url, robot.selectedPersona?.id, robot.selectedPersona?.is_builtin]);
 
   return (
     <main className="app-shell">
@@ -61,6 +78,51 @@ export function ChatPage({ videoRef, canvasRef, currentUser, onLogout }: Props) 
               ))}
             </select>
           </label>
+          <button className="icon-button" type="button" onClick={() => setPersonaCreateOpen((value) => !value)} title="新增家属角色">
+            <UserPlus size={16} />
+          </button>
+          {personaCreateOpen ? (
+            <form
+              className="persona-create-form"
+              onSubmit={(event) => {
+                event.preventDefault();
+                void robot.saveNewPersona().then(() => setPersonaCreateOpen(false)).catch(() => undefined);
+              }}
+            >
+              <label>
+                <span>关系类型</span>
+                <select
+                  value={robot.newPersonaDraft.relation_type}
+                  onChange={(event) => robot.updateNewPersonaDraft({ relation_type: event.target.value })}
+                >
+                  <option value="son">儿子</option>
+                  <option value="daughter">女儿</option>
+                  <option value="grandson">孙子</option>
+                  <option value="granddaughter">孙女</option>
+                  <option value="family">家属</option>
+                </select>
+              </label>
+              <label>
+                <span>显示名</span>
+                <input
+                  value={robot.newPersonaDraft.name}
+                  onChange={(event) => robot.updateNewPersonaDraft({ name: event.target.value })}
+                  placeholder="例如 儿子"
+                />
+              </label>
+              <label>
+                <span>称呼老人</span>
+                <input
+                  value={robot.newPersonaDraft.user_call}
+                  onChange={(event) => robot.updateNewPersonaDraft({ user_call: event.target.value })}
+                  placeholder="例如 爸"
+                />
+              </label>
+              <button className="send-button" type="submit" disabled={robot.newPersonaBusy}>
+                新增角色
+              </button>
+            </form>
+          ) : null}
           <a className="icon-button" href="/memory.html" target="_blank" rel="noreferrer" title="打开记忆库">
             <Database size={16} />
           </a>
@@ -79,12 +141,6 @@ export function ChatPage({ videoRef, canvasRef, currentUser, onLogout }: Props) 
         <aside className="left-rail">
           <AvatarPanel ref={videoRef} canvasRef={canvasRef} standbyVideoRef={standbyVideoRef} state={robot.avatarState} />
           <FaceControls onUpload={robot.uploadDigitalHumanFace} onReset={robot.resetDigitalHumanFace} />
-          <VoiceCloneControls
-            voiceStatus={robot.voiceStatus}
-            voiceCloneEnabled={robot.voiceCloneEnabled}
-            onUpload={robot.uploadVoiceCloneReference}
-            onReset={robot.resetVoiceCloneReference}
-          />
           <VoiceRecorder recording={robot.recording} partialTranscript={robot.partialTranscript} onToggle={robot.toggleRecording} />
         </aside>
 
@@ -115,6 +171,9 @@ export function ChatPage({ videoRef, canvasRef, currentUser, onLogout }: Props) 
                   <button type="button" className="send-button" onClick={robot.saveSelectedPersonaVoice} disabled={robot.personaVoiceBusy}>
                     保存音色
                   </button>
+                  <button type="button" className="icon-text-button" onClick={() => voiceUploadRef.current?.click()} disabled={robot.personaVoiceUploadBusy}>
+                    克隆家属语音
+                  </button>
                   <button type="button" className="icon-text-button" onClick={robot.clearSelectedPersonaVoice} disabled={robot.personaVoiceBusy}>
                     恢复默认
                   </button>
@@ -128,8 +187,13 @@ export function ChatPage({ videoRef, canvasRef, currentUser, onLogout }: Props) 
             <div className="persona-voice-head">
               <strong>家属形象</strong>
               <span>{robot.selectedPersona ? `${robot.selectedPersona.display_name || robot.selectedPersona.name}` : '系统默认数字人'}</span>
+              {robot.selectedPersona && !robot.selectedPersona.is_builtin ? (
+                <button type="button" className="mini-link-button" onClick={() => setPersonaAvatarExpanded((value) => !value)}>
+                  {personaAvatarExpanded ? '收起' : '展开'}
+                </button>
+              ) : null}
             </div>
-            {robot.selectedPersona && !robot.selectedPersona.is_builtin ? (
+            {robot.selectedPersona && !robot.selectedPersona.is_builtin && personaAvatarExpanded ? (
               <div className="persona-voice-body">
                 <p>
                   当前绑定：
@@ -169,17 +233,14 @@ export function ChatPage({ videoRef, canvasRef, currentUser, onLogout }: Props) 
             <div className="persona-voice-head">
               <strong>上传素材与任务</strong>
               <span>{robot.selectedPersona ? '支持当前家属角色' : '请先选择家属角色'}</span>
+              {robot.selectedPersona && !robot.selectedPersona.is_builtin ? (
+                <button type="button" className="mini-link-button" onClick={() => setPersonaAssetsExpanded((value) => !value)}>
+                  {personaAssetsExpanded ? '收起' : '展开'}
+                </button>
+              ) : null}
             </div>
-            {robot.selectedPersona && !robot.selectedPersona.is_builtin ? (
+            {robot.selectedPersona && !robot.selectedPersona.is_builtin && personaAssetsExpanded ? (
               <div className="persona-voice-body">
-                <label className="persona-consent">
-                  <input
-                    type="checkbox"
-                    checked={robot.personaAssetConsentConfirmed}
-                    onChange={(event) => robot.setPersonaAssetConsentConfirmed(event.target.checked)}
-                  />
-                  <span>我已确认获得亲属授权，可上传其照片或音频样本用于音色/形象生成。</span>
-                </label>
                 <div className="persona-voice-actions">
                   <input
                     ref={voiceUploadRef}
@@ -203,9 +264,6 @@ export function ChatPage({ videoRef, canvasRef, currentUser, onLogout }: Props) 
                       event.currentTarget.value = '';
                     }}
                   />
-                  <button type="button" className="icon-text-button" onClick={() => voiceUploadRef.current?.click()} disabled={robot.personaVoiceUploadBusy}>
-                    上传音频样本
-                  </button>
                   <button type="button" className="icon-text-button" onClick={() => avatarUploadRef.current?.click()} disabled={robot.personaAvatarUploadBusy}>
                     上传亲属照片
                   </button>

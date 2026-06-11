@@ -131,10 +131,54 @@
       "transcoded": false,
       "uploaded_at": "2026-06-10T19:46:11.796049+08:00",
       "enabled": true
+    },
+    "elder_9_1781102175_28eba9c26b": {
+      "voice_id": "elder_9_1781102175_28eba9c26b",
+      "session_id": "elder_9",
+      "reference_audio_path": "/app/data/voice_clone/elder_9_1781102175_28eba9c26b.mp3",
+      "filename": "qpbia5sRDiq27221d3fa788023adf9d23a610a9ce0b4.durationTime=2928_1781029014035.mp3",
+      "content_type": "audio/mpeg",
+      "size_bytes": 19357,
+      "duration_sec": null,
+      "ref_text": "今天天气很好，我正在和智能助手进行一次语音克隆测试。请保持自然语速，清楚地读完这段文字，让系统学习我的音色、语调、停顿和说话节奏。读完后请停止录音，谢谢。",
+      "source_format": ".mp3",
+      "stored_format": ".mp3",
+      "transcoded": false,
+      "uploaded_at": "2026-06-10T22:36:16.041071+08:00",
+      "enabled": true
+    },
+    "elder_9_1781151189_4695b62635": {
+      "voice_id": "elder_9_1781151189_4695b62635",
+      "session_id": "elder_9",
+      "reference_audio_path": "/app/data/voice_clone/elder_9_1781151189_4695b62635.mp3",
+      "filename": "tmp_ecaf16d068bf8a260bcc9d35b5b78ec4_1781151047787.mp3",
+      "content_type": "audio/mpeg",
+      "size_bytes": 28045,
+      "duration_sec": 4.674,
+      "ref_text": "今天天气很好，我正在和智能助手进行一次语音克隆测试。请保持自然语速，清楚地读完这段文字，让系统学习我的音色、语调、停顿和说话节奏。读完后请停止录音，谢谢。",
+      "source_format": ".mp3",
+      "stored_format": ".mp3",
+      "transcoded": false,
+      "uploaded_at": "2026-06-11T12:13:11.566143+08:00",
+      "enabled": true
+    },
+    "elder_9_1781164379_2899dbc483": {
+      "voice_id": "elder_9_1781164379_2899dbc483",
+      "session_id": "elder_9",
+      "reference_audio_path": "/app/data/voice_clone/elder_9_1781164379_2899dbc483.mp3",
+      "filename": "tmp_c7330c4c9abea6f0e340a702c96cbaeb_1781163274604.mp3",
+      "content_type": "audio/mpeg",
+      "size_bytes": 118535,
+      "duration_sec": 19.756,
+      "ref_text": "今天天气很好，我正在和智能助手进行一次语音克隆测试。请保持自然语速，清楚地读完这段文字，让系统学习我的音色、语调、停顿和说话节奏。读完后请停止录音，谢谢。",
+      "source_format": ".mp3",
+      "stored_format": ".mp3",
+      "transcoded": false,
+      "uploaded_at": "2026-06-11T15:52:59.762740+08:00",
+      "enabled": true
     }
   },
   "sessions": {
-    "debug:local_device_001": "debug:local_device_001_1781089630_2d61670e90",
-    "elder_9": "elder_9_1781091971_f43cf57bc1"
+    "debug:local_device_001": "debug:local_device_001_1781089630_2d61670e90"
   }
 }

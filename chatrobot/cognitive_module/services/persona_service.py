@@ -104,6 +104,7 @@ class PersonaService:
         if not existing:
             return None
         clean = self._normalize_voice_payload(payload or {}, existing=existing, require_voice_id=True)
+        clean = self._hydrate_local_voice_asset_binding(owner_id, pid, clean)
         persona = self.store.update_persona(owner_id, pid, clean)
         return self._sanitize_persona(persona) if persona else None
 
@@ -336,6 +337,45 @@ class PersonaService:
             "voice_provider": voice_provider if voice_id else "default",
             "voice_config": raw_config if voice_id else {},
         }
+
+    def _hydrate_local_voice_asset_binding(self, user_id: str, persona_id: str, clean: dict[str, Any]) -> dict[str, Any]:
+        voice_id = str(clean.get("voice_id") or "").strip()
+        if not voice_id:
+            return clean
+        current_config = clean.get("voice_config") if isinstance(clean.get("voice_config"), dict) else {}
+        if current_config.get("source_audio_path"):
+            return clean
+        asset = self.store.get_voice_asset(user_id, persona_id, voice_id)
+        if not asset or str(asset.get("status") or "").strip().lower() != "ready":
+            return clean
+        asset_config = self._decode_json_object(asset.get("voice_config"))
+        if not asset_config.get("source_audio_path"):
+            source_path = str(asset.get("source_audio_path") or "").strip()
+            if not source_path:
+                return clean
+            asset_config = {
+                **asset_config,
+                "source_audio_path": source_path,
+                "source_filename": str(asset.get("source_filename") or ""),
+                "source_content_type": str(asset.get("source_content_type") or ""),
+            }
+        hydrated = dict(clean)
+        hydrated["voice_name"] = str(asset.get("voice_name") or clean.get("voice_name") or voice_id)
+        hydrated["voice_provider"] = str(asset.get("voice_provider") or clean.get("voice_provider") or "qwen3_tts").strip().lower() or "qwen3_tts"
+        hydrated["voice_config"] = asset_config
+        return hydrated
+
+    @staticmethod
+    def _decode_json_object(value: Any) -> dict[str, Any]:
+        if isinstance(value, dict):
+            return dict(value)
+        if isinstance(value, str):
+            try:
+                parsed = json.loads(value or "{}")
+            except Exception:
+                return {}
+            return dict(parsed) if isinstance(parsed, dict) else {}
+        return {}
 
     def _normalize_avatar_payload(
         self,

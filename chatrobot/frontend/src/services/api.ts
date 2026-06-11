@@ -208,6 +208,7 @@ export interface AuthConfig {
   auth_enabled: boolean;
   allow_anonymous: boolean;
   password_min_length: number;
+  person_id_login_enabled?: boolean;
 }
 
 export interface AuthResult {
@@ -276,6 +277,17 @@ export async function loginUser(username: string, password: string): Promise<Aut
   return data;
 }
 
+export async function loginPerson(personId: string): Promise<AuthResult> {
+  const resp = await fetch(apiUrl('/api/auth/person-login'), {
+    method: 'POST',
+    headers: { 'Content-Type': 'application/json' },
+    body: JSON.stringify({ person_id: personId }),
+  });
+  const data = await readJson<AuthResult>(resp);
+  setAuthSession(data.access_token, data.user.id);
+  return data;
+}
+
 export async function logoutUser(): Promise<void> {
   await fetch(apiUrl('/api/auth/logout'), { method: 'POST', headers: authHeaders() }).catch(() => undefined);
   clearAuthSession();
@@ -286,6 +298,25 @@ export async function getPersonas(includeInactive = true): Promise<PersonaListRe
     headers: authHeaders(),
   });
   return readJson<PersonaListResult>(resp);
+}
+
+export async function createPersona(payload: {
+  name: string;
+  relation_type: string;
+  display_name?: string;
+  self_call?: string;
+  user_call?: string;
+  prompt_style?: string;
+  is_default?: boolean;
+  is_active?: boolean;
+}): Promise<Persona> {
+  const resp = await fetch(apiUrl('/api/personas'), {
+    method: 'POST',
+    headers: authHeaders({ 'Content-Type': 'application/json' }),
+    body: JSON.stringify(payload),
+  });
+  const data = await readJson<{ ok: boolean; persona: Persona }>(resp);
+  return data.persona;
 }
 
 export async function bindPersonaVoice(
