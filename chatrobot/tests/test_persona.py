@@ -390,6 +390,212 @@ def test_persona_asset_upload_status_and_auto_bind(monkeypatch, tmp_path):
     assert forbidden_avatar_status.status_code == 404
 
 
+def test_persona_asset_upload_accepts_device_secret(monkeypatch, tmp_path):
+    monkeypatch.setenv("DEVICE_SECRET_KEY", "configured-secret-key")
+    client = _install_temp_auth(monkeypatch, tmp_path)
+    owner = _register(client, "asset_secret_owner")
+
+    created = client.post(
+        "/api/personas",
+        json={
+            "name": "女儿小王",
+            "relation_type": "daughter",
+            "display_name": "女儿",
+            "user_call": "妈",
+            "prompt_style": "像女儿一样温柔、自然、关心日常起居。",
+        },
+        headers=_auth_headers(owner["access_token"]),
+    )
+    assert created.status_code == 200
+    persona = created.json()["persona"]
+    person_id = owner["user"]["id"]
+
+    voice_upload = client.post(
+        f"/api/personas/{persona['id']}/voice/upload",
+        files={"file": ("secret.wav", _tiny_wav_bytes(), "audio/wav")},
+        data={
+            "person_id": person_id,
+            "secretKey": "configured-secret-key",
+            "voice_name": "设备上传音色",
+            "voice_provider": "qwen3_tts",
+            "consent_confirmed": "true",
+        },
+    )
+    assert voice_upload.status_code == 200
+    voice_id = voice_upload.json()["voice_id"]
+    voice_status = _wait_until_ready(
+        client,
+        f"/api/personas/{persona['id']}/voice/{voice_id}/status",
+        _auth_headers(owner["access_token"]),
+    )
+    assert voice_status["asset"]["bound_to_persona"] is True
+
+    avatar_upload = client.post(
+        f"/api/personas/{persona['id']}/avatar/upload",
+        files={"file": ("secret.jpg", b"\xff\xd8\xff\xe0avatar\xff\xd9", "image/jpeg")},
+        data={
+            "person_id": person_id,
+            "secretKey": "configured-secret-key",
+            "avatar_name": "设备上传形象",
+            "avatar_provider": "flashhead",
+            "consent_confirmed": "true",
+        },
+    )
+    assert avatar_upload.status_code == 200
+    avatar_id = avatar_upload.json()["avatar_id"]
+    avatar_status = _wait_until_ready(
+        client,
+        f"/api/personas/{persona['id']}/avatar/{avatar_id}/status",
+        _auth_headers(owner["access_token"]),
+    )
+    assert avatar_status["asset"]["bound_to_persona"] is True
+
+
+def test_persona_list_returns_chat_relation_presets_without_self(monkeypatch, tmp_path):
+    client = _install_temp_auth(monkeypatch, tmp_path)
+    owner = _register(client, "preset_list_owner")
+
+    listed = client.get("/api/personas?include_inactive=false", headers=_auth_headers(owner["access_token"]))
+
+    assert listed.status_code == 200
+    presets = listed.json()["relation_presets"]
+    labels_by_code = {item["relation_code"]: item["label"] for item in presets}
+    assert labels_by_code == {
+        1: "儿子",
+        2: "女儿",
+        3: "配偶",
+        4: "儿媳",
+        5: "女婿",
+        6: "孙辈",
+        7: "侄甥辈",
+        9: "其他",
+        99: "未知",
+    }
+    assert all(item["chat_selectable"] is True for item in presets)
+    assert 0 not in labels_by_code
+
+
+def test_chat_relation_code_materializes_and_reuses_preset_persona(monkeypatch, tmp_path):
+    client = _install_temp_auth(monkeypatch, tmp_path)
+    owner = _register(client, "preset_chat_owner")
+
+    import cognitive_module.api.routes as routes
+
+    seen: list[dict] = []
+
+    def fake_run(person_id, user_text, units=None, persona=None, emotion_preset=None):
+        seen.append({"person_id": person_id, "user_text": user_text, "persona": persona or {}})
+        return {
+            "ok": True,
+            "person_id": person_id,
+            "user_text": user_text,
+            "response": "我在。",
+            "persona": persona or {},
+            "persona_source": (persona or {}).get("persona_source", ""),
+        }
+
+    monkeypatch.setattr(routes.chat_graph, "run", fake_run)
+
+    first = client.post(
+        "/api/chat/text",
+        json={"person_id": "spoofed", "text": "你好", "relation_code": 3},
+        headers=_auth_headers(owner["access_token"]),
+    )
+    second = client.post(
+        "/api/chat/text",
+        json={"person_id": "spoofed", "text": "再聊聊", "relation_code": 3},
+        headers=_auth_headers(owner["access_token"]),
+    )
+
+    assert first.status_code == 200
+    assert second.status_code == 200
+    assert seen[0]["persona"]["relation_code"] == 3
+    assert seen[0]["persona"]["relation_type"] == "spouse"
+    assert seen[0]["persona"]["display_name"] == "配偶"
+    assert seen[0]["persona"]["persona_source"] == "relation_preset"
+    assert seen[1]["persona"]["id"] == seen[0]["persona"]["id"]
+    listed = client.get("/api/personas?include_inactive=false", headers=_auth_headers(owner["access_token"]))
+    spouse_items = [item for item in listed.json()["items"] if item["relation_code"] == 3]
+    assert len(spouse_items) == 1
+
+
+def test_materialize_preset_then_uploads_assets_to_that_persona(monkeypatch, tmp_path):
+    client = _install_temp_auth(monkeypatch, tmp_path)
+    owner = _register(client, "preset_asset_owner")
+    headers = _auth_headers(owner["access_token"])
+
+    materialized = client.post("/api/personas/presets/1/materialize", headers=headers)
+
+    assert materialized.status_code == 200
+    persona = materialized.json()["persona"]
+    assert persona["relation_code"] == 1
+    assert persona["relation_type"] == "son"
+    assert persona["display_name"] == "儿子"
+
+    voice_upload = client.post(
+        f"/api/personas/{persona['id']}/voice/upload",
+        files={"file": ("son.wav", _tiny_wav_bytes(), "audio/wav")},
+        data={"voice_name": "儿子音色", "voice_provider": "qwen3_tts", "consent_confirmed": "true"},
+        headers=headers,
+    )
+    assert voice_upload.status_code == 200
+    voice_id = voice_upload.json()["voice_id"]
+    voice_status = _wait_until_ready(client, f"/api/personas/{persona['id']}/voice/{voice_id}/status", headers)
+    assert voice_status["asset"]["bound_to_persona"] is True
+
+    again = client.post("/api/personas/presets/1/materialize", headers=headers)
+    assert again.status_code == 200
+    assert again.json()["persona"]["id"] == persona["id"]
+
+
+def test_persona_list_hydrates_default_avatar_from_legacy_face(monkeypatch, tmp_path):
+    client = _install_temp_auth(monkeypatch, tmp_path)
+    owner = _register(client, "legacy_face_owner")
+    headers = _auth_headers(owner["access_token"])
+    image_path = tmp_path / "legacy-face.jpg"
+    image_path.write_bytes(b"\xff\xd8\xff\xe0legacy-face\xff\xd9")
+
+    created = client.post(
+        "/api/personas",
+        json={
+            "name": "儿子小王",
+            "relation_type": "son",
+            "display_name": "儿子",
+            "user_call": "爸",
+            "prompt_style": "像儿子一样亲切、自然、关心日常起居。",
+            "is_default": True,
+        },
+        headers=headers,
+    )
+    assert created.status_code == 200
+    persona_id = created.json()["persona"]["id"]
+
+    import cognitive_module.api.routes as routes
+
+    monkeypatch.setattr(
+        routes,
+        "get_active_digital_human_face",
+        lambda user_id: {
+            "face_id": "legacy_face_001",
+            "session_id": user_id,
+            "reference_image_path": str(image_path),
+            "filename": "legacy-face.jpg",
+            "content_type": "image/jpeg",
+            "size_bytes": image_path.stat().st_size,
+            "image_url": "/api/digital-human/face/file/legacy_face_001",
+        },
+    )
+
+    listed = client.get("/api/personas?include_inactive=false", headers=headers)
+
+    assert listed.status_code == 200
+    son = next(item for item in listed.json()["items"] if item["id"] == persona_id)
+    assert son["avatar_id"].startswith("avatar_")
+    assert son["avatar_preview_url"].endswith(f"/api/personas/{persona_id}/avatar/{son['avatar_id']}/preview")
+    assert son["avatar_config"]["source_image_path"] == str(image_path)
+    assert son["avatar_config"]["legacy_face_id"] == "legacy_face_001"
+
+
 def test_chat_route_uses_builtin_or_explicit_persona_and_rejects_cross_user(monkeypatch, tmp_path):
     client = _install_temp_auth(monkeypatch, tmp_path)
     owner = _register(client, "chat_persona_owner")
@@ -579,7 +785,12 @@ def test_chat_graph_tts_chain_receives_persona_voice(monkeypatch, tmp_path):
     monkeypatch.setattr(main, "TTS_STREAM_ENABLED", True)
     monkeypatch.setattr(main, "TTS_REALTIME_STREAM_ENABLED", False)
     monkeypatch.setattr(main, "_generate_digital_human", lambda state: {"ok": True, "mode": "test"})
-    monkeypatch.setattr(main, "call_llm_with_retry", lambda prompt: ("好的，我在。", "test-llm"))
+    def fake_llm(prompt, **kwargs):
+        if "JSON 字段" in prompt or "action(str)" in prompt:
+            return ('{"action":"respond","reason":"test","is_complete":true,"response_plan":"直接回应"}', "test-decision")
+        return ("好的，我在。", "test-llm")
+
+    monkeypatch.setattr(main, "call_llm_with_retry", fake_llm)
     monkeypatch.setattr(main, "_post_tts_segment_pcm", fake_tts)
     monkeypatch.setattr(main, "get_active_voice_profile", lambda person_id: None)
     main.chat_graph._mem0 = FakeMemoryService()

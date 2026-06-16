@@ -2874,6 +2874,10 @@ class ChatState(TypedDict):
     intent: str
     slots: Dict[str, str]
     decision_result: Dict[str, Any]
+    decision_status: str
+    react_error: Dict[str, Any]
+    llm_decision_raw: str
+    llm_decision_error: str
     is_complete: bool
     missing_slots: List[str]
     need_clarification: bool
@@ -2918,6 +2922,7 @@ class ChatState(TypedDict):
     tool_type: str
     tool_name: str
     tool_query: str
+    tool_args: Dict[str, Any]
     tool_results: Dict[str, Any]
     tool_rounds: int
     research_trace: List[Dict[str, Any]]
@@ -3430,6 +3435,13 @@ _RESULT_HINTS: Tuple[str, ...] = (
 )
 _NUMERIC_FACT_HINTS: Tuple[str, ...] = (
     '多少',
+    '几场',
+    '几轮',
+    '几局',
+    '几盘',
+    '几次',
+    '两场',
+    '2场',
     '几比几',
     '比分',
     '得分',
@@ -3443,6 +3455,19 @@ _NUMERIC_FACT_HINTS: Tuple[str, ...] = (
     '日期',
     '规模',
     '数量',
+)
+_SCHEDULE_FACT_HINTS: Tuple[str, ...] = (
+    '赛程',
+    '日程',
+    '场次',
+    '开赛',
+    '几点',
+    '什么时候',
+    '谁打谁',
+    '谁对谁',
+    '对阵',
+    '对战',
+    '名单',
 )
 _EVENT_ENTITY_HINTS: Tuple[str, ...] = (
     '比赛',
@@ -3523,10 +3548,12 @@ def _looks_like_dynamic_fact_query(text: str) -> bool:
     has_time = _looks_like_time_sensitive_query(value)
     has_result = any(hint in value for hint in _RESULT_HINTS)
     has_numeric = any(hint in value for hint in _NUMERIC_FACT_HINTS)
+    has_schedule = any(hint in value for hint in _SCHEDULE_FACT_HINTS)
     has_event = any(hint in value for hint in _EVENT_ENTITY_HINTS) or any(hint in value for hint in _SPORTS_FACT_HINTS)
     has_versus = any(hint in value for hint in ('vs', 'v.s', '对战', '对阵'))
     return bool(
         (has_time and (has_result or has_numeric))
+        or (has_time and has_event and has_schedule)
         or (has_result and (has_event or has_versus))
         or (has_numeric and has_event)
     )
@@ -4135,6 +4162,7 @@ def _tavily_result_items(data: Mapping[str, Any], limit: int = 5) -> List[Dict[s
                 'url': str(raw.get('url') or '').strip(),
                 'content': str(raw.get('content') or raw.get('snippet') or '').strip(),
                 'score': raw.get('score'),
+                'published_date': str(raw.get('published_date') or raw.get('date') or '').strip(),
             }
         )
     return items
@@ -4182,6 +4210,7 @@ def _research_evidence_items(data: Mapping[str, Any], query: str, limit: int = 5
                 'source': 'tavily_result',
                 'trusted': True,
                 'score': item.get('score'),
+                'published_date': str(item.get('published_date') or '').strip(),
             }
         )
     return items
@@ -4237,6 +4266,191 @@ def _relative_query_year(text: str) -> str:
         return str(now_year)
     m = re.search(r'(20\d{2})', t)
     return m.group(1) if m else ''
+
+
+_RELATIVE_DAY_MARKERS: Tuple[Tuple[str, int], ...] = (
+    ('大前天', -3),
+    ('the day before yesterday', -2),
+    ('前天', -2),
+    ('昨天晚上', -1),
+    ('昨晚', -1),
+    ('昨日', -1),
+    ('昨天', -1),
+    ('last night', -1),
+    ('yesterday', -1),
+    ('今天', 0),
+    ('今日', 0),
+    ('今晚', 0),
+    ('today', 0),
+    ('tonight', 0),
+    ('明天', 1),
+    ('明日', 1),
+    ('tomorrow', 1),
+    ('后天', 2),
+    ('the day after tomorrow', 2),
+)
+
+_EN_MONTH_NAMES = (
+    '',
+    'January',
+    'February',
+    'March',
+    'April',
+    'May',
+    'June',
+    'July',
+    'August',
+    'September',
+    'October',
+    'November',
+    'December',
+)
+
+
+def resolve_relative_date_focus(text: str, now: Optional[datetime] = None) -> Dict[str, Any]:
+    """Resolve day-level relative time words into an absolute Asia/Shanghai date."""
+    raw = str(text or '').strip()
+    if not raw:
+        return {}
+    hay = raw.lower()
+    matched_label = ''
+    offset_days = 0
+    for marker, offset in _RELATIVE_DAY_MARKERS:
+        if marker.lower() in hay:
+            matched_label = marker
+            offset_days = offset
+            break
+    if not matched_label:
+        return {}
+    tz = ZoneInfo('Asia/Shanghai')
+    current = now or datetime.now(tz)
+    if current.tzinfo is None:
+        current = current.replace(tzinfo=tz)
+    else:
+        current = current.astimezone(tz)
+    target = current.date() + timedelta(days=offset_days)
+    return {
+        'label': matched_label,
+        'offset_days': offset_days,
+        'iso_date': target.isoformat(),
+        'zh_date': f'{target.year}年{target.month}月{target.day}日',
+        'zh_date_padded': f'{target.year}年{target.month:02d}月{target.day:02d}日',
+        'zh_month_day': f'{target.month}月{target.day}日',
+        'zh_month_day_padded': f'{target.month:02d}月{target.day:02d}日',
+        'slash_date': f'{target.month}/{target.day}',
+        'slash_date_padded': f'{target.month:02d}/{target.day:02d}',
+        'year_slash_date': f'{target.year}/{target.month}/{target.day}',
+        'year_slash_date_padded': f'{target.year}/{target.month:02d}/{target.day:02d}',
+        'compact_date': f'{target.year}{target.month:02d}{target.day:02d}',
+        'english_month_day': f'{_EN_MONTH_NAMES[target.month]} {target.day}',
+        'english_month_day_year': f'{_EN_MONTH_NAMES[target.month]} {target.day}, {target.year}',
+        'english_day_month': f'{target.day} {_EN_MONTH_NAMES[target.month]}',
+    }
+
+
+def _time_focus_variants(focus: Mapping[str, Any]) -> List[str]:
+    variants: List[str] = []
+    for key in (
+        'iso_date',
+        'zh_date',
+        'zh_date_padded',
+        'zh_month_day',
+        'zh_month_day_padded',
+        'slash_date',
+        'slash_date_padded',
+        'year_slash_date',
+        'year_slash_date_padded',
+        'compact_date',
+        'english_month_day',
+        'english_month_day_year',
+        'english_day_month',
+    ):
+        value = str(focus.get(key) or '').strip()
+        if value:
+            variants.append(value)
+    iso_date = str(focus.get('iso_date') or '').strip()
+    m = re.fullmatch(r'(20\d{2})-(\d{2})-(\d{2})', iso_date)
+    if m:
+        year, month, day = m.groups()
+        month_i = int(month)
+        day_i = int(day)
+        month_name = _EN_MONTH_NAMES[month_i]
+        variants.extend(
+            [
+                f'{year}.{month}.{day}',
+                f'{year}.{month_i}.{day_i}',
+                f'{month_name[:3]} {day_i}',
+                f'{month_name[:3]} {day_i}, {year}',
+                f'{day_i} {month_name[:3]}',
+            ]
+        )
+    unique: List[str] = []
+    seen: set = set()
+    for value in variants:
+        key = value.lower()
+        if value and key not in seen:
+            seen.add(key)
+            unique.append(value)
+    return unique
+
+
+def enrich_search_query_with_time_focus(query: str, user_text: str = '', now: Optional[datetime] = None) -> str:
+    """Add absolute date terms when the user or query uses relative day words."""
+    clean_query = re.sub(r'\s+', ' ', str(query or '')).strip()
+    clean_user_text = re.sub(r'\s+', ' ', str(user_text or '')).strip()
+    focus = resolve_relative_date_focus(f'{clean_user_text} {clean_query}'.strip(), now=now)
+    if not focus:
+        return clean_query
+    parts = [clean_user_text, clean_query]
+    parts.extend(
+        [
+            str(focus.get('iso_date') or ''),
+            str(focus.get('zh_date') or ''),
+            str(focus.get('zh_month_day') or ''),
+            str(focus.get('english_month_day_year') or ''),
+        ]
+    )
+    unique: List[str] = []
+    seen: set = set()
+    for part in parts:
+        value = re.sub(r'\s+', ' ', str(part or '')).strip()
+        if not value:
+            continue
+        key = value.lower()
+        if key in seen:
+            continue
+        seen.add(key)
+        unique.append(value)
+    return ' '.join(unique)
+
+
+def evidence_supports_time_focus(evidence_items: List[Mapping[str, Any]], focus: Mapping[str, Any]) -> bool:
+    """Return true only when trusted evidence carries the target absolute date."""
+    if not focus:
+        return True
+    pieces: List[str] = []
+    for item in evidence_items:
+        if not isinstance(item, Mapping):
+            continue
+        if str(item.get('source') or '') == 'tavily_answer':
+            continue
+        for key in ('title', 'content', 'url', 'published_date', 'date', 'datetime'):
+            value = str(item.get(key) or '').strip()
+            if value:
+                pieces.append(value)
+    hay = '\n'.join(pieces).lower()
+    if not hay:
+        return False
+    hay_collapsed = re.sub(r'\s+', '', hay)
+    for variant in _time_focus_variants(focus):
+        needle = str(variant or '').strip().lower()
+        if not needle:
+            continue
+        if needle in hay:
+            return True
+        if re.sub(r'\s+', '', needle) in hay_collapsed:
+            return True
+    return False
 
 
 def _initial_entity_query(question: str) -> str:
@@ -5056,7 +5270,7 @@ def choose_quick_ack_text(state: Mapping[str, Any]) -> str:
     elif emotion == 'negative':
         text = '我陪着您。'
     elif intent == 'chat':
-        text = '嗯，我听到了。'
+        text = ''
     else:
         text = '好的，我来看看。'
     return text[:TTS_QUICK_ACK_MAX_CHARS]

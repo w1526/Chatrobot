@@ -46,6 +46,16 @@ def _require_current_user(request: Request | None) -> dict:
     raise HTTPException(status_code=401, detail='authentication_required')
 
 
+def _current_or_device_secret_user_id(request: Request | None, raw_person_id: str = '', secret_key: str = '') -> str:
+    current_user = _current_user(request)
+    if current_user:
+        return str(current_user.get('id') or '')
+    user_id = _device_secret_user_id(raw_person_id, request, secret_key=secret_key)
+    if user_id:
+        return user_id
+    raise HTTPException(status_code=401, detail='authentication_required')
+
+
 def _authorize_owner_scope(owner_user_id: str, request: Request | None, scope: str, *, permission: str = 'read') -> str:
     if SINGLE_USER_MODE:
         return resolve_session_id(owner_user_id or PRIMARY_USER_ID or 'default')
@@ -174,6 +184,7 @@ def _persona_http_exception(code: str) -> HTTPException:
         'persona_inactive': 400,
         'persona_name_required': 400,
         'relation_type_required': 400,
+        'relation_code_invalid': 400,
         'prompt_style_too_long': 400,
         'inactive_persona_cannot_be_default': 400,
         'user_id_required': 400,
@@ -199,12 +210,19 @@ def _persona_http_exception(code: str) -> HTTPException:
     return HTTPException(status_code=status_map.get(code, 400), detail=code)
 
 
-def _resolve_chat_persona(person_id: str, request: Request | None, persona_id: str = '', secret_key: str = '') -> dict:
+def _resolve_chat_persona(
+    person_id: str,
+    request: Request | None,
+    persona_id: str = '',
+    secret_key: str = '',
+    relation_code: Any = None,
+) -> dict:
     resolved_user_id = effective_user_id(person_id, request, secret_key=secret_key)
     try:
         return persona_service.resolve_chat_persona(
             resolved_user_id,
             persona_id=str(persona_id or '').strip(),
+            relation_code=relation_code,
             session_id=resolved_user_id,
         )
     except ValueError as exc:
@@ -214,6 +232,11 @@ def _resolve_chat_persona(person_id: str, request: Request | None, persona_id: s
 def _chat_role_id_from_payload(payload: dict | None) -> str:
     data = payload or {}
     return str(data.get('role_id') or data.get('persona_id') or '').strip()
+
+
+def _chat_relation_code_from_payload(payload: dict | None) -> str:
+    data = payload or {}
+    return str(data.get('relation_code') or data.get('preset_role_code') or '').strip()
 
 
 def _chat_role_id(role_id: str = '', persona_id: str = '') -> str:
@@ -329,6 +352,65 @@ def _legacy_face_asset_response(asset: dict, user_id: str) -> dict:
     return data
 
 
+def _hydrate_active_persona_avatar_from_legacy_face(user_id: str) -> None:
+    """Bind the active legacy face profile to the current persona once.
+
+    Older installs stored the digital-human reference image at user/session
+    scope. The current UI reads persona avatar fields, so hydrate the active
+    persona before returning persona lists.
+    """
+    owner_id = str(user_id or '').strip()
+    if not owner_id:
+        return
+    try:
+        persona = persona_service.resolve_chat_persona(owner_id, session_id=owner_id)
+    except Exception as exc:
+        logger.debug('legacy face persona hydrate skipped user_id=%s err=%s', owner_id, exc)
+        return
+    if not persona or persona.get('is_builtin') or not str(persona.get('id') or '').strip():
+        return
+    if str(persona.get('avatar_id') or '').strip():
+        return
+    try:
+        profile = get_active_digital_human_face(owner_id) or {}
+    except Exception as exc:
+        logger.debug('legacy face profile hydrate skipped user_id=%s err=%s', owner_id, exc)
+        return
+    source_path = Path(str(profile.get('reference_image_path') or ''))
+    if not profile or not source_path.exists():
+        return
+    try:
+        asset = persona_asset_service.create_ready_avatar_asset_from_source(
+            owner_id,
+            str(persona.get('id') or ''),
+            source_image_path=source_path,
+            source_filename=str(profile.get('filename') or source_path.name),
+            source_content_type=str(profile.get('content_type') or ''),
+            size_bytes=int(profile.get('size_bytes') or source_path.stat().st_size),
+            avatar_name=str(profile.get('avatar_name') or profile.get('filename') or source_path.stem),
+            avatar_provider=str(profile.get('avatar_provider') or 'flashhead'),
+            preview_path=source_path,
+            legacy_face_id=str(profile.get('face_id') or ''),
+            bind_to_persona=True,
+            task_mode='legacy_runtime_face_hydration',
+        )
+        logger.info(
+            'legacy face hydrated to persona user_id=%s persona_id=%s avatar_id=%s legacy_face_id=%s',
+            owner_id,
+            str(persona.get('id') or ''),
+            str(asset.get('avatar_id') or ''),
+            str(profile.get('face_id') or ''),
+        )
+    except Exception as exc:
+        logger.warning(
+            'legacy face hydrate failed user_id=%s persona_id=%s legacy_face_id=%s err=%s',
+            owner_id,
+            str(persona.get('id') or ''),
+            str(profile.get('face_id') or ''),
+            exc,
+        )
+
+
 @router.get('/api/auth/config')
 def auth_config() -> dict:
     return auth_service.public_config()
@@ -425,6 +507,7 @@ def auth_me(request: Request) -> dict:
 def list_personas(request: Request, include_inactive: bool = True) -> dict:
     current_user = _require_current_user(request)
     user_id = str(current_user.get('id') or '')
+    _hydrate_active_persona_avatar_from_legacy_face(user_id)
     items = persona_service.list_personas(user_id, include_inactive=include_inactive)
     active_persona = persona_service.resolve_chat_persona(user_id, session_id=user_id)
     default_persona_id = next((str(item.get('id') or '') for item in items if item.get('is_default')), '')
@@ -432,6 +515,7 @@ def list_personas(request: Request, include_inactive: bool = True) -> dict:
         'ok': True,
         'items': items,
         'count': len(items),
+        'relation_presets': persona_service.relation_presets(),
         'default_role_id': default_persona_id,
         'default_persona_id': default_persona_id,
         'active_persona': active_persona,
@@ -445,6 +529,17 @@ def create_persona(request: Request, payload: dict) -> dict:
     user_id = str(current_user.get('id') or '')
     try:
         persona = persona_service.create_persona(user_id, payload or {})
+    except ValueError as exc:
+        raise _persona_http_exception(str(exc))
+    return {'ok': True, 'persona': persona}
+
+
+@router.post('/api/personas/presets/{relation_code}/materialize')
+def materialize_preset_persona(request: Request, relation_code: int) -> dict:
+    current_user = _require_current_user(request)
+    user_id = str(current_user.get('id') or '')
+    try:
+        persona = persona_service.materialize_relation_persona(user_id, relation_code)
     except ValueError as exc:
         raise _persona_http_exception(str(exc))
     return {'ok': True, 'persona': persona}
@@ -563,12 +658,13 @@ async def upload_persona_voice_asset(
     request: Request,
     persona_id: str,
     file: UploadFile = File(...),
+    person_id: str = Form(''),
+    secretKey: str = Form(''),
     voice_name: str = Form(''),
     voice_provider: str = Form('qwen3_tts'),
     consent_confirmed: str = Form('false'),
 ) -> dict:
-    current_user = _require_current_user(request)
-    user_id = str(current_user.get('id') or '')
+    user_id = _current_or_device_secret_user_id(request, person_id, secretKey)
     payload = await file.read()
     try:
         asset = persona_asset_service.create_voice_upload(
@@ -591,12 +687,13 @@ async def upload_persona_avatar_asset(
     request: Request,
     persona_id: str,
     file: UploadFile = File(...),
+    person_id: str = Form(''),
+    secretKey: str = Form(''),
     avatar_name: str = Form(''),
     avatar_provider: str = Form('flashhead'),
     consent_confirmed: str = Form('false'),
 ) -> dict:
-    current_user = _require_current_user(request)
-    user_id = str(current_user.get('id') or '')
+    user_id = _current_or_device_secret_user_id(request, person_id, secretKey)
     payload = await file.read()
     try:
         asset = persona_asset_service.create_avatar_upload(
@@ -1126,7 +1223,10 @@ def run_graph_node(request: Request, node_name: str, payload: dict) -> dict:
     if node == 'emotion':
         return _node_response(node, state, chat_graph._node_timed(node, chat_graph._emotion_node, state))
     if node == 'intent_slot':
-        return _node_response(node, state, chat_graph._node_timed(node, chat_graph._intent_slot_node, state))
+        out = _node_response(node, state, chat_graph._node_timed(node, chat_graph._intent_slot_node, state))
+        out['legacy_debug_only'] = True
+        out['message'] = 'intent_slot is retained only for legacy node debugging and is not used by the final ReACT runtime.'
+        return out
     if node == 'clarify':
         return _node_response(node, state, chat_graph._node_timed(node, chat_graph._clarify_node, state))
     if node == 'memory_retriever':
@@ -1649,7 +1749,13 @@ def chat_text(request: Request, payload: dict):
     """文本对话：body 含 person_id、text。"""
     units = _coerce_units(payload)
     person_id = _effective_person_id((payload or {}).get('person_id'), request, secret_key=_payload_secret(payload))
-    persona = _resolve_chat_persona(person_id, request, _chat_role_id_from_payload(payload), secret_key=_payload_secret(payload))
+    persona = _resolve_chat_persona(
+        person_id,
+        request,
+        _chat_role_id_from_payload(payload),
+        secret_key=_payload_secret(payload),
+        relation_code=_chat_relation_code_from_payload(payload),
+    )
     return _external_person_payload(chat_graph.run(
         person_id,
         payload.get('text', '').strip() or '你好',
@@ -1664,7 +1770,13 @@ def chat_text_stream(request: Request, payload: dict):
     units = _coerce_units(payload)
     person_id = _effective_person_id((payload or {}).get('person_id'), request, secret_key=_payload_secret(payload))
     text = payload.get('text', '').strip() or '你好'
-    persona = _resolve_chat_persona(person_id, request, _chat_role_id_from_payload(payload), secret_key=_payload_secret(payload))
+    persona = _resolve_chat_persona(
+        person_id,
+        request,
+        _chat_role_id_from_payload(payload),
+        secret_key=_payload_secret(payload),
+        relation_code=_chat_relation_code_from_payload(payload),
+    )
 
     def gen() -> Iterator[str]:
         for evt in chat_graph.iter_stream_events(person_id, text, units=units, persona=persona):
@@ -1680,6 +1792,7 @@ async def chat_audio(
     person_id: str = Form(''),
     role_id: str = Form(''),
     persona_id: str = Form(''),
+    relation_code: str = Form(''),
     secretKey: str = Form(''),
 ):
     """上传音频 → ASR 与 SenseVoice 情绪（默认可并行）→ 与文本链路相同的图推理。"""
@@ -1688,7 +1801,7 @@ async def chat_audio(
     t_upload = time.perf_counter()
     audio_bytes = await file.read()
     resolved_person_id = _effective_person_id(person_id, request, secret_key=secretKey)
-    persona = _resolve_chat_persona(resolved_person_id, request, _chat_role_id(role_id, persona_id), secret_key=secretKey)
+    persona = _resolve_chat_persona(resolved_person_id, request, _chat_role_id(role_id, persona_id), secret_key=secretKey, relation_code=relation_code)
     pre_asr.extend(timing_chunk('asr.upload_read', t_upload))
     ok_asr, raw_text, err_detail, emotion_preset, asr_emo_chunks = run_asr_and_emotion_for_audio(
         audio_bytes,
@@ -1727,6 +1840,7 @@ async def chat_audio_stream(
     person_id: str = Form(''),
     role_id: str = Form(''),
     persona_id: str = Form(''),
+    relation_code: str = Form(''),
     secretKey: str = Form(''),
 ):
     """上传音频 → ASR 与 SenseVoice（默认可并行）→ NDJSON 流；首行可为 transcript。"""
@@ -1735,7 +1849,7 @@ async def chat_audio_stream(
     t_upload = time.perf_counter()
     audio_bytes = await file.read()
     resolved_person_id = _effective_person_id(person_id, request, secret_key=secretKey)
-    persona = _resolve_chat_persona(resolved_person_id, request, _chat_role_id(role_id, persona_id), secret_key=secretKey)
+    persona = _resolve_chat_persona(resolved_person_id, request, _chat_role_id(role_id, persona_id), secret_key=secretKey, relation_code=relation_code)
     pre_asr.extend(timing_chunk('asr.upload_read', t_upload))
     ok_asr, raw_text, err_detail, emotion_preset, asr_emo_chunks = run_asr_and_emotion_for_audio(
         audio_bytes,
@@ -1787,6 +1901,7 @@ async def chat_audio_chunk(
     is_final: bool = Form(False),
     role_id: str = Form(''),
     persona_id: str = Form(''),
+    relation_code: str = Form(''),
     secretKey: str = Form(''),
 ):
     """VAD流式支持：接收前端VAD分片的音频chunk，进行ASR并累积transcript。
@@ -1796,7 +1911,7 @@ async def chat_audio_chunk(
     """
     t_start = time.perf_counter()
     sid = _effective_person_id(person_id, request, secret_key=secretKey)
-    persona = _resolve_chat_persona(sid, request, _chat_role_id(role_id, persona_id), secret_key=secretKey)
+    persona = _resolve_chat_persona(sid, request, _chat_role_id(role_id, persona_id), secret_key=secretKey, relation_code=relation_code)
     pre_asr: List[Dict[str, Any]] = []
     logger.info('audio_chunk session=%s chunk=%s final=%s', sid, chunk_id, is_final)
 
@@ -1908,7 +2023,7 @@ LEGACY_MAIN_ROUTE_EXPORTS = (
     'digital_human_face_status', 'digital_human_face_file', 'chat_text',
     'chat_text_stream', 'chat_audio', 'chat_audio_stream', 'chat_audio_chunk',
     'list_personas', 'create_persona', 'get_persona', 'update_persona',
-    'delete_persona', 'activate_persona', 'bind_persona_voice', 'clear_persona_voice',
+    'materialize_preset_persona', 'delete_persona', 'activate_persona', 'bind_persona_voice', 'clear_persona_voice',
     'bind_persona_avatar', 'clear_persona_avatar',
     'upload_persona_voice_asset', 'upload_persona_avatar_asset',
     'get_persona_voice_asset_status', 'get_persona_avatar_asset_status',

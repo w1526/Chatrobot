@@ -2180,7 +2180,6 @@ Action result (L): 已通过内容服务完成信息类查询。
   url=https://www.shanghai.gov.cn/nw2318
   content=上海概览. 面向2035年，上海的目标是建设卓越的全球城市和社会主义现代化国际大都市，成为具有世界影响力的经济、金融、贸易、航运、科技创新中心和令人向往的创新之城、
 
-========================================================================
 本地 2026-06-11 17:02:37 (Asia/Shanghai)，UTC 2026-06-11 09:02:37 | utc_iso=2026-06-11T09:02:37.187876+00:00
 [session] elder_9
 [user] 小班，小班。
@@ -2190,3 +2189,150 @@ Action result (L): 已通过内容服务完成信息类查询。
 [Tavily result 1] title=小班科学教案：天气预报【精品文档】
   url=http://form.baidu.com/view/efaf755677eeaeaad1f34693daef5ef7ba0d1286.html
   content=一、观察天气 1、小朋友看，今天是什么天气呀？ 2、引导幼儿观察窗外的情景，说说今天是晴天还是雨天，有没有刮风，风大不大。 3、如果是下雨是大雨还是小雨。 二、认识天气牌。
+
+本地 2026-06-13 13:29:33 (Asia/Shanghai)，UTC 2026-06-13 05:29:33 | utc_iso=2026-06-13T05:29:33.079324+00:00
+[session] user_d1ae86ed96434a5bbe4051ebefb1a6df
+[user] 今天晚上无畏契约的两场比赛分别是谁打谁
+[Tavily REQUEST] {"url": "https://api.tavily.com/search", "query": "今天晚上无畏契约的两场比赛分别是谁打谁", "search_depth": "basic", "max_results": 3, "include_answer": true, "api_key": "***REDACTED***"}
+[Tavily RESPONSE] status=200 elapsed_ms=2011
+[Tavily answer] 今天晚上无畏契约的两场比赛分别是GEN对阵SEN以及FPX对阵TH。这是2024全球冠军赛的小组赛阶段。
+[Tavily result 1] title=无畏契约冠军赛首日：夺冠热门GEN轻取首胜，FPX双加时惜败！
+  url=https://www.lolfun.cn/news/detail/21063.html
+  content=2024无畏契约全球冠军赛已经于韩国拉开帷幕，作为小组赛阶段的首日比拼，今日的两场比赛分别是B组的GEN对阵SEN以及FPX对阵TH。其中打响揭幕战的比赛是由上届
+[Tavily result 2] title=我们见过的《无畏契约》最高水平的比赛是什么？ - Reddit
+  url=https://www.reddit.com/r/ValorantCompetitive/comments/182h9hh/what_is_the_highest_level_of_valorant_we_have?tl=zh-hans
+  content=对于单支队伍的表现，也许是FNC对阵EG在东京总决赛，或者EG对阵DRX在东京小组赛？在我看来，这两场比赛分别来自FNC和EG，都非常精彩。 赞同 208
+[Tavily result 3] title=[中文流] TLV vs SRG - 总决赛- 2025无畏契约改变者全球冠军赛
+  url=https://www.youtube.com/watch?v=PexlbqJ1C8I
+  content=VALORANT Game Changers Championship is live now! Stay tuned~
+
+本地 2026-06-14 17:47:03 (Asia/Shanghai)，UTC 2026-06-14 09:47:03 | utc_iso=2026-06-14T09:47:03.787119+00:00
+[session] user_d1ae86ed96434a5bbe4051ebefb1a6df
+[user] 昨天晚上无畏契约伦敦大师赛的两场比赛分别是谁打谁，胜者又是谁
+[Tavily REQUEST] {"url": "https://api.tavily.com/search", "query": "昨天晚上无畏契约伦敦大师赛的两场比赛分别是谁打谁，胜者又是谁", "search_depth": "basic", "max_results": 3, "include_answer": true, "api_key": "***REDACTED***"}
+[Tavily RESPONSE] status=200 elapsed_ms=2232
+[Tavily answer] Yesterday's matches in the London Masters were between Team Vitality vs FUT Esports and NRG vs Dragon Ranger Gaming. Team Vitality and NRG won their respective matches.
+[Tavily result 1] title=伦敦大师赛2026首轮对阵揭晓 三场首次交锋引关注 _ 游民星空 GamerSky.com
+  url=https://www.gamersky.com/news/202605/2145804.shtml
+  content=首页 单机游戏 网络游戏 电视游戏 手机游戏. 资讯 攻略 下载 找游戏 专区. 正文内容 游戏视频 游戏图片 评论(0). # 伦敦大师赛2026首轮对阵揭晓 三场首次交锋引关注. 2026-05-26 10:32:47 来源：vlr.gg 作者：jenopelle 编辑：夏目贵志loading. 2026赛季国际赛事VALORANT 伦敦大师赛 2026 瑞士轮抽签结果正式公布，多支来自全球顶级赛区的强队完成分组对位。其中，三场从未出现过的国际对决成为本次抽签最大看点。. 根据官方公布的赛制，本届伦敦大师赛首轮抽签采用分池机制进行，队伍依据各自赛区成绩被划分为不同种子池，同时设置“同赛区回避”规则，以避免国际赛事开局便出现地区内战。. FULL SENSE vs FUT Esports. 其中，Vitality 对阵 DRG、FULL SENSE 对阵 FUT，以及 LEVIATÁN 对阵 Global Esports 三组比赛，均为双方在官方赛事中的首次交锋，令赛事悬念与关注度进一步提升。. 相比之下，XLG 与 NRG 则并非首次碰面。两队曾在今年的 Masters Santiago 瑞士轮阶段有过交手，当时由 NRG 取得胜利。本次再度相遇，也被视为一场“复仇战”。. 按照官方赛程，Masters London 将于 6 月 5 日在英国伦敦正式开赛，比赛地点设于 Copper Box Arena，赛事预计持续至 6 月 21 日。. 作为通往 VALORANT Champions 2026 的关键国际积分赛事，伦敦大师赛不仅关系到各大战队的世界排名，也将成为各赛区实力格局的重要检验。随着抽签结果出炉，全球 VALORANT 电竞观众的关注焦点也正式转向伦敦。. 众评 专区 资讯 攻略 下载 图片 视频. ##### 无畏契约. 昨日，《无畏契约》官方公布了最新英雄“壹决”。后续官方公布了其实机演示，IGN总结了该角色的技能说明。. 今日（7月12日），拳头游戏和腾讯联袂出品的《无畏契约》国服正式上线，宣传CG短片“协同作战”全球首发，大家一起看一下。. 近日，拳头公司发布了旗下FPS游戏《无畏契约》的最新预告片，展示了即将在新更新中上线的新地图“Lotus”，据了解此地图是以印度为背景，计划在1月10日上线。. 今天，《Valorant》发布新干员“哈泊”最新预告，这名新的控场者干员来自印度沿海地区，能够控制潮水来保护队友并打击对手。. 《Valorant》近日释出新特工“钱博尔（Chamber）”在游戏中的实战视频。. TSM官宣组建全新的《Valorant》战队，战队成员Cath， Athxna，Zoe，Mleqt和LunarKats都是《CS：GO》奋战多年的电竞选手。. 6月8日-23日，上B站，看无畏契约多伦多大师赛！BILIBILI旗
+[Tavily result 2] title=八支VCT CN队伍竞争三个伦敦大师赛参赛席位 - 搜狐
+  url=https://www.sohu.com/a/1016820228_121443915
+  content=5月4日胜者组第二轮的两场比赛的胜者，与5月8日败者组半决赛的胜者，这三支队伍将获得代表CN赛区出征无畏契约伦敦大师赛的资格。 图片. 展开剩余39 %.
+[Tavily result 3] title=2026无畏契约伦敦大师赛 - 维基百科，自由的百科全书
+  url=https://zh.wikipedia.org/zh-hans/2026%E6%97%A0%E7%95%8F%E5%A5%91%E7%BA%A6%E4%BC%A6%E6%95%A6%E5%A4%A7%E5%B8%88%E8%B5%9B
+  content=| 第一赛段 无畏契约冠军巡回赛 VCT 2026 | **中国大陆联赛 VCT CN** | 第一赛段冠军 | 中国大陆 EDward Gaming | EDG | CN# | 1 |. | 第一赛段亚军 | 中国大陆 Xi Lai Gaming | XLG | 2 |. |  | Team Vitality | | 2 | FUT Esports | | 1 |  | | |. |  | Dragon Ranger Gaming | | 0 |  |  | NRG | | 1 |  |  | 1 – 1 | | |. |  | FUT Esports | | 2 |  | | | Xi Lai Gaming | | 2 |  |  |. | * **Xi Lai Gaming** * Dragon Ranger Gaming * FULL SENSE * Global Esports * **Team Vitality** * **FUT Esports** * **Leviatán** * NRG |. | 2 | 莲华古城 | XLG | 负 | 11 | **13** | **胜** | **NRG** |. | 1 | 1 | 莲华古城 | **NRG** | **胜** | **13** | 11 | 负 | FUT |.
+
+本地 2026-06-15 16:08:30 (Asia/Shanghai)，UTC 2026-06-15 08:08:30 | utc_iso=2026-06-15T08:08:30.690501+00:00
+[session] user_d1ae86ed96434a5bbe4051ebefb1a6df
+[user] 昨天无畏契约伦敦大师赛的两场比赛都是谁打谁，结果是什么
+[Tavily REQUEST] {"url": "https://api.tavily.com/search", "query": "昨天无畏契约伦敦大师赛的两场比赛都是谁打谁，结果是什么", "search_depth": "basic", "max_results": 3, "include_answer": true, "api_key": "***REDACTED***"}
+[Tavily RESPONSE] status=200 elapsed_ms=2318
+[Tavily answer] 6月9日，XLG战胜DRG，NRG战胜XLG。比赛结果显示NRG和XLG分别获胜和负。
+[Tavily result 1] title=首页 -《无畏契约》赛事官网-腾讯游戏
+  url=https://vct.qq.com
+  content={{ defaultMatchData.secondLevelGameName }}  {{ defaultMatchData.matchType }} {{ defaultMatchData.progress }} {{ defaultMatchData.matchFormat }}. {{ dayjs(match.matchDate).format('HH:mm') }} {{ match.matchStatusId | matchStatusType }}  敬请期待 数据回放. {{ defaultLiveMatchData.matchType }} {{ defaultLiveMatchData.progress }} {{ defaultLiveMatchData.matchFormat }}. {{ defaultLiveMatchData.teamA.teamSpName }} VS {{ defaultLiveMatchData.teamB.teamSpName }}. {{ disposeTagInfo(item.sTagInfo) }} {{ item.sIdxTime | formatDate }}. dayjs(match.matchDate).format('MM月DD日 HH:mm') : '' }}. {{ ['A', 'B', 'C', 'D'][groupIndex] }}组{{ matchIndex + 1 }}号种子. {{ ['A', 'B', 'C', 'D'][groupIndex] }}组. {{ groupItem[0].teamBasicInfo.groupName }} 小组. {{ item.teamRankStatInfo.matchWinCount }}/{{ item.teamRankStatInfo.matchLoseCount }}. {{ item.teamRankStatInfo.gameWinCount }}/{{ item.teamRankStatInfo.gameLoseCount }}. {{ item.rankData.win }}/{{ item.rankData.lose }}. {{ (item.playerDamageStat[playerRankTabIndex] \* 100).toFixed(0) }}%.
+[Tavily result 2] title=2026无畏契约伦敦大师赛 - 维基百科，自由的百科全书
+  url=https://zh.wikipedia.org/zh-hans/2026%E6%97%A0%E7%95%8F%E5%A5%91%E7%BA%A6%E4%BC%A6%E6%95%A6%E5%A4%A7%E5%B8%88%E8%B5%9B
+  content=| 第一赛段 无畏契约冠军巡回赛 VCT 2026 | **中国大陆联赛 VCT CN** | 第一赛段冠军 | 中国大陆 EDward Gaming | EDG | CN# | 1 |. | 第一赛段亚军 | 中国大陆 Xi Lai Gaming | XLG | 2 |. |  | Team Vitality | | 2 | FUT Esports | | 1 |  | | |. |  | Dragon Ranger Gaming | | 0 |  |  | NRG | | 1 |  |  | 1 – 1 | | |. |  | FUT Esports | | 2 |  | | | Xi Lai Gaming | | 2 |  |  |. | * **Xi Lai Gaming** * Dragon Ranger Gaming * FULL SENSE * Global Esports * **Team Vitality** * **FUT Esports** * **Leviatán** * NRG |. | 2 | 莲华古城 | XLG | 负 | 11 | **13** | **胜** | **NRG** |. | 1 | 1 | 莲华古城 | **NRG** | **胜** | **13** | 11 | 负 | FUT |.
+[Tavily result 3] title=无畏契约伦敦大师赛八强诞生，XLG晋级淘汰赛 - 封面新闻
+  url=https://m.thecover.cn/news_details.html?eid=Tp488gPl1laH90qSdq8Jkw%3D%3D
+  content=6月7日，XLG在首场比赛未能找到最佳状态，不敌配合更加默契的NRG。在6月9日比赛中，XLG happywei选手表现出色，带领队伍以2-1艰难战胜同赛区老对手DRG。
+
+本地 2026-06-15 16:23:50 (Asia/Shanghai)，UTC 2026-06-15 08:23:50 | utc_iso=2026-06-15T08:23:50.646806+00:00
+[session] user_d1ae86ed96434a5bbe4051ebefb1a6df
+[user] 昨天无畏契约伦敦大师赛的两场比赛都是谁打谁，结果是什么
+[Tavily REQUEST] {"url": "https://api.tavily.com/search", "query": "昨天无畏契约伦敦大师赛的两场比赛都是谁打谁，结果是什么", "search_depth": "basic", "max_results": 3, "include_answer": true, "api_key": "***REDACTED***"}
+[Tavily RESPONSE] status=200 elapsed_ms=841
+[Tavily answer] 6月9日，XLG战胜DRG，NRG战胜XLG。比赛结果显示NRG和XLG分别获胜和负。
+[Tavily result 1] title=首页 -《无畏契约》赛事官网-腾讯游戏
+  url=https://vct.qq.com
+  content={{ defaultMatchData.secondLevelGameName }}  {{ defaultMatchData.matchType }} {{ defaultMatchData.progress }} {{ defaultMatchData.matchFormat }}. {{ dayjs(match.matchDate).format('HH:mm') }} {{ match.matchStatusId | matchStatusType }}  敬请期待 数据回放. {{ defaultLiveMatchData.matchType }} {{ defaultLiveMatchData.progress }} {{ defaultLiveMatchData.matchFormat }}. {{ defaultLiveMatchData.teamA.teamSpName }} VS {{ defaultLiveMatchData.teamB.teamSpName }}. {{ disposeTagInfo(item.sTagInfo) }} {{ item.sIdxTime | formatDate }}. dayjs(match.matchDate).format('MM月DD日 HH:mm') : '' }}. {{ ['A', 'B', 'C', 'D'][groupIndex] }}组{{ matchIndex + 1 }}号种子. {{ ['A', 'B', 'C', 'D'][groupIndex] }}组. {{ groupItem[0].teamBasicInfo.groupName }} 小组. {{ item.teamRankStatInfo.matchWinCount }}/{{ item.teamRankStatInfo.matchLoseCount }}. {{ item.teamRankStatInfo.gameWinCount }}/{{ item.teamRankStatInfo.gameLoseCount }}. {{ item.rankData.win }}/{{ item.rankData.lose }}. {{ (item.playerDamageStat[playerRankTabIndex] \* 100).toFixed(0) }}%.
+[Tavily result 2] title=2026无畏契约伦敦大师赛 - 维基百科，自由的百科全书
+  url=https://zh.wikipedia.org/zh-hans/2026%E6%97%A0%E7%95%8F%E5%A5%91%E7%BA%A6%E4%BC%A6%E6%95%A6%E5%A4%A7%E5%B8%88%E8%B5%9B
+  content=| 第一赛段 无畏契约冠军巡回赛 VCT 2026 | **中国大陆联赛 VCT CN** | 第一赛段冠军 | 中国大陆 EDward Gaming | EDG | CN# | 1 |. | 第一赛段亚军 | 中国大陆 Xi Lai Gaming | XLG | 2 |. |  | Team Vitality | | 2 | FUT Esports | | 1 |  | | |. |  | Dragon Ranger Gaming | | 0 |  |  | NRG | | 1 |  |  | 1 – 1 | | |. |  | FUT Esports | | 2 |  | | | Xi Lai Gaming | | 2 |  |  |. | * **Xi Lai Gaming** * Dragon Ranger Gaming * FULL SENSE * Global Esports * **Team Vitality** * **FUT Esports** * **Leviatán** * NRG |. | 2 | 莲华古城 | XLG | 负 | 11 | **13** | **胜** | **NRG** |. | 1 | 1 | 莲华古城 | **NRG** | **胜** | **13** | 11 | 负 | FUT |.
+[Tavily result 3] title=无畏契约伦敦大师赛八强诞生，XLG晋级淘汰赛 - 封面新闻
+  url=https://m.thecover.cn/news_details.html?eid=Tp488gPl1laH90qSdq8Jkw%3D%3D
+  content=6月7日，XLG在首场比赛未能找到最佳状态，不敌配合更加默契的NRG。在6月9日比赛中，XLG happywei选手表现出色，带领队伍以2-1艰难战胜同赛区老对手DRG。
+
+本地 2026-06-15 16:24:12 (Asia/Shanghai)，UTC 2026-06-15 08:24:12 | utc_iso=2026-06-15T08:24:12.535966+00:00
+[session] user_d1ae86ed96434a5bbe4051ebefb1a6df
+[user] 昨天无畏契约伦敦大师赛的两场比赛都是谁打谁，结果是什么
+[Tavily REQUEST] {"url": "https://api.tavily.com/search", "query": "昨天无畏契约伦敦大师赛的两场比赛都是谁打谁，结果是什么", "search_depth": "basic", "max_results": 3, "include_answer": true, "api_key": "***REDACTED***"}
+[Tavily RESPONSE] status=200 elapsed_ms=982
+[Tavily answer] 6月9日，XLG战胜DRG，NRG战胜XLG。比赛结果显示NRG和XLG分别获胜和负。
+[Tavily result 1] title=首页 -《无畏契约》赛事官网-腾讯游戏
+  url=https://vct.qq.com
+  content={{ defaultMatchData.secondLevelGameName }}  {{ defaultMatchData.matchType }} {{ defaultMatchData.progress }} {{ defaultMatchData.matchFormat }}. {{ dayjs(match.matchDate).format('HH:mm') }} {{ match.matchStatusId | matchStatusType }}  敬请期待 数据回放. {{ defaultLiveMatchData.matchType }} {{ defaultLiveMatchData.progress }} {{ defaultLiveMatchData.matchFormat }}. {{ defaultLiveMatchData.teamA.teamSpName }} VS {{ defaultLiveMatchData.teamB.teamSpName }}. {{ disposeTagInfo(item.sTagInfo) }} {{ item.sIdxTime | formatDate }}. dayjs(match.matchDate).format('MM月DD日 HH:mm') : '' }}. {{ ['A', 'B', 'C', 'D'][groupIndex] }}组{{ matchIndex + 1 }}号种子. {{ ['A', 'B', 'C', 'D'][groupIndex] }}组. {{ groupItem[0].teamBasicInfo.groupName }} 小组. {{ item.teamRankStatInfo.matchWinCount }}/{{ item.teamRankStatInfo.matchLoseCount }}. {{ item.teamRankStatInfo.gameWinCount }}/{{ item.teamRankStatInfo.gameLoseCount }}. {{ item.rankData.win }}/{{ item.rankData.lose }}. {{ (item.playerDamageStat[playerRankTabIndex] \* 100).toFixed(0) }}%.
+[Tavily result 2] title=2026无畏契约伦敦大师赛 - 维基百科，自由的百科全书
+  url=https://zh.wikipedia.org/zh-hans/2026%E6%97%A0%E7%95%8F%E5%A5%91%E7%BA%A6%E4%BC%A6%E6%95%A6%E5%A4%A7%E5%B8%88%E8%B5%9B
+  content=| 第一赛段 无畏契约冠军巡回赛 VCT 2026 | **中国大陆联赛 VCT CN** | 第一赛段冠军 | 中国大陆 EDward Gaming | EDG | CN# | 1 |. | 第一赛段亚军 | 中国大陆 Xi Lai Gaming | XLG | 2 |. |  | Team Vitality | | 2 | FUT Esports | | 1 |  | | |. |  | Dragon Ranger Gaming | | 0 |  |  | NRG | | 1 |  |  | 1 – 1 | | |. |  | FUT Esports | | 2 |  | | | Xi Lai Gaming | | 2 |  |  |. | * **Xi Lai Gaming** * Dragon Ranger Gaming * FULL SENSE * Global Esports * **Team Vitality** * **FUT Esports** * **Leviatán** * NRG |. | 2 | 莲华古城 | XLG | 负 | 11 | **13** | **胜** | **NRG** |. | 1 | 1 | 莲华古城 | **NRG** | **胜** | **13** | 11 | 负 | FUT |.
+[Tavily result 3] title=无畏契约伦敦大师赛八强诞生，XLG晋级淘汰赛 - 封面新闻
+  url=https://m.thecover.cn/news_details.html?eid=Tp488gPl1laH90qSdq8Jkw%3D%3D
+  content=6月7日，XLG在首场比赛未能找到最佳状态，不敌配合更加默契的NRG。在6月9日比赛中，XLG happywei选手表现出色，带领队伍以2-1艰难战胜同赛区老对手DRG。
+
+本地 2026-06-15 16:35:56 (Asia/Shanghai)，UTC 2026-06-15 08:35:56 | utc_iso=2026-06-15T08:35:56.051944+00:00
+[session] user_d1ae86ed96434a5bbe4051ebefb1a6df
+[user] 昨天无畏契约伦敦大师赛的两场比赛都是谁打谁，结果是什么
+[Tavily REQUEST] {"url": "https://api.tavily.com/search", "query": "昨天无畏契约伦敦大师赛的两场比赛都是谁打谁，结果是什么", "search_depth": "basic", "max_results": 3, "include_answer": true, "api_key": "***REDACTED***"}
+[Tavily RESPONSE] status=200 elapsed_ms=868
+[Tavily answer] 6月9日，XLG战胜DRG，NRG战胜XLG。比赛结果显示NRG和XLG分别获胜和负。
+[Tavily result 1] title=首页 -《无畏契约》赛事官网-腾讯游戏
+  url=https://vct.qq.com
+  content={{ defaultMatchData.secondLevelGameName }}  {{ defaultMatchData.matchType }} {{ defaultMatchData.progress }} {{ defaultMatchData.matchFormat }}. {{ dayjs(match.matchDate).format('HH:mm') }} {{ match.matchStatusId | matchStatusType }}  敬请期待 数据回放. {{ defaultLiveMatchData.matchType }} {{ defaultLiveMatchData.progress }} {{ defaultLiveMatchData.matchFormat }}. {{ defaultLiveMatchData.teamA.teamSpName }} VS {{ defaultLiveMatchData.teamB.teamSpName }}. {{ disposeTagInfo(item.sTagInfo) }} {{ item.sIdxTime | formatDate }}. dayjs(match.matchDate).format('MM月DD日 HH:mm') : '' }}. {{ ['A', 'B', 'C', 'D'][groupIndex] }}组{{ matchIndex + 1 }}号种子. {{ ['A', 'B', 'C', 'D'][groupIndex] }}组. {{ groupItem[0].teamBasicInfo.groupName }} 小组. {{ item.teamRankStatInfo.matchWinCount }}/{{ item.teamRankStatInfo.matchLoseCount }}. {{ item.teamRankStatInfo.gameWinCount }}/{{ item.teamRankStatInfo.gameLoseCount }}. {{ item.rankData.win }}/{{ item.rankData.lose }}. {{ (item.playerDamageStat[playerRankTabIndex] \* 100).toFixed(0) }}%.
+[Tavily result 2] title=2026无畏契约伦敦大师赛 - 维基百科，自由的百科全书
+  url=https://zh.wikipedia.org/zh-hans/2026%E6%97%A0%E7%95%8F%E5%A5%91%E7%BA%A6%E4%BC%A6%E6%95%A6%E5%A4%A7%E5%B8%88%E8%B5%9B
+  content=| 第一赛段 无畏契约冠军巡回赛 VCT 2026 | **中国大陆联赛 VCT CN** | 第一赛段冠军 | 中国大陆 EDward Gaming | EDG | CN# | 1 |. | 第一赛段亚军 | 中国大陆 Xi Lai Gaming | XLG | 2 |. |  | Team Vitality | | 2 | FUT Esports | | 1 |  | | |. |  | Dragon Ranger Gaming | | 0 |  |  | NRG | | 1 |  |  | 1 – 1 | | |. |  | FUT Esports | | 2 |  | | | Xi Lai Gaming | | 2 |  |  |. | * **Xi Lai Gaming** * Dragon Ranger Gaming * FULL SENSE * Global Esports * **Team Vitality** * **FUT Esports** * **Leviatán** * NRG |. | 2 | 莲华古城 | XLG | 负 | 11 | **13** | **胜** | **NRG** |. | 1 | 1 | 莲华古城 | **NRG** | **胜** | **13** | 11 | 负 | FUT |.
+[Tavily result 3] title=无畏契约伦敦大师赛八强诞生，XLG晋级淘汰赛 - 封面新闻
+  url=https://m.thecover.cn/news_details.html?eid=Tp488gPl1laH90qSdq8Jkw%3D%3D
+  content=6月7日，XLG在首场比赛未能找到最佳状态，不敌配合更加默契的NRG。在6月9日比赛中，XLG happywei选手表现出色，带领队伍以2-1艰难战胜同赛区老对手DRG。
+
+本地 2026-06-15 17:03:03 (Asia/Shanghai)，UTC 2026-06-15 09:03:03 | utc_iso=2026-06-15T09:03:03.215198+00:00
+[session] user_d1ae86ed96434a5bbe4051ebefb1a6df
+[user] 昨天无畏契约伦敦大师赛的两场比赛都是谁打谁，结果是什么
+[Tavily REQUEST] {"url": "https://api.tavily.com/search", "query": "昨天无畏契约伦敦大师赛的两场比赛都是谁打谁，结果是什么", "search_depth": "basic", "max_results": 3, "include_answer": true, "api_key": "***REDACTED***"}
+[Tavily RESPONSE] status=200 elapsed_ms=2038
+[Tavily answer] 昨天无畏契约伦敦大师赛的两场比赛分别是XLG对NRG和DRG对FUT。XLG以2-1战胜DRG，NRG胜XLG。
+[Tavily result 1] title=首页-《无畏契约》赛事官网-腾讯游戏
+  url=https://vct.qq.com
+  content={{ defaultMatchData.secondLevelGameName }}  {{ defaultMatchData.matchType }} {{ defaultMatchData.progress }} {{ defaultMatchData.matchFormat }}. {{ dayjs(match.matchDate).format('HH:mm') }} {{ match.matchStatusId | matchStatusType }}  敬请期待 数据回放. {{ defaultLiveMatchData.matchType }} {{ defaultLiveMatchData.progress }} {{ defaultLiveMatchData.matchFormat }}. {{ defaultLiveMatchData.teamA.teamSpName }} VS {{ defaultLiveMatchData.teamB.teamSpName }}. {{ disposeTagInfo(item.sTagInfo) }} {{ item.sIdxTime | formatDate }}. dayjs(match.matchDate).format('MM月DD日 HH:mm') : '' }}. {{ ['A', 'B', 'C', 'D'][groupIndex] }}组{{ matchIndex + 1 }}号种子. {{ ['A', 'B', 'C', 'D'][groupIndex] }}组. {{ groupItem[0].teamBasicInfo.groupName }} 小组. {{ item.teamRankStatInfo.matchWinCount }}/{{ item.teamRankStatInfo.matchLoseCount }}. {{ item.teamRankStatInfo.gameWinCount }}/{{ item.teamRankStatInfo.gameLoseCount }}. {{ item.rankData.win }}/{{ item.rankData.lose }}. {{ (item.playerDamageStat[playerRankTabIndex] \* 100).toFixed(0) }}%.
+[Tavily result 2] title=2026无畏契约伦敦大师赛 - 维基百科
+  url=https://zh.wikipedia.org/zh-hans/2026%E6%97%A0%E7%95%8F%E5%A5%91%E7%BA%A6%E4%BC%A6%E6%95%A6%E5%A4%A7%E5%B8%88%E8%B5%9B
+  content=| 第一赛段 无畏契约冠军巡回赛 VCT 2026 | **中国大陆联赛 VCT CN** | 第一赛段冠军 | 中国大陆 EDward Gaming | EDG | CN# | 1 |. | 第一赛段亚军 | 中国大陆 Xi Lai Gaming | XLG | 2 |. |  | Team Vitality | | 2 | FUT Esports | | 1 |  | | |. |  | Dragon Ranger Gaming | | 0 |  |  | NRG | | 1 |  |  | 1 – 1 | | |. |  | FUT Esports | | 2 |  | | | Xi Lai Gaming | | 2 |  |  |. | * **Xi Lai Gaming** * Dragon Ranger Gaming * FULL SENSE * Global Esports * **Team Vitality** * **FUT Esports** * **Leviatán** * NRG |. | 2 | 莲华古城 | XLG | 负 | 11 | **13** | **胜** | **NRG** |. | 1 | 1 | 莲华古城 | **NRG** | **胜** | **13** | 11 | 负 | FUT |.
+[Tavily result 3] title=无畏契约伦敦大师赛八强诞生，XLG晋级淘汰赛 - 封面新闻
+  url=https://m.thecover.cn/news_details.html?eid=Tp488gPl1laH90qSdq8Jkw%3D%3D
+  content=6月7日，XLG在首场比赛未能找到最佳状态，不敌配合更加默契的NRG。在6月9日比赛中，XLG happywei选手表现出色，带领队伍以2-1艰难战胜同赛区老对手DRG。
+
+本地 2026-06-15 17:13:38 (Asia/Shanghai)，UTC 2026-06-15 09:13:38 | utc_iso=2026-06-15T09:13:38.254544+00:00
+[session] user_d1ae86ed96434a5bbe4051ebefb1a6df
+[user] 昨天无畏契约伦敦大师赛的两场比赛都是谁打谁，结果是什么
+[Tavily REQUEST] {"url": "https://api.tavily.com/search", "query": "昨天无畏契约伦敦大师赛的两场比赛都是谁打谁，结果是什么", "search_depth": "basic", "max_results": 3, "include_answer": true, "api_key": "***REDACTED***"}
+[Tavily RESPONSE] status=200 elapsed_ms=844
+[Tavily answer] 昨天无畏契约伦敦大师赛的两场比赛分别是XLG对NRG和DRG对FUT。XLG以2-1战胜DRG，NRG胜XLG。
+[Tavily result 1] title=首页-《无畏契约》赛事官网-腾讯游戏
+  url=https://vct.qq.com
+  content={{ defaultMatchData.secondLevelGameName }}  {{ defaultMatchData.matchType }} {{ defaultMatchData.progress }} {{ defaultMatchData.matchFormat }}. {{ dayjs(match.matchDate).format('HH:mm') }} {{ match.matchStatusId | matchStatusType }}  敬请期待 数据回放. {{ defaultLiveMatchData.matchType }} {{ defaultLiveMatchData.progress }} {{ defaultLiveMatchData.matchFormat }}. {{ defaultLiveMatchData.teamA.teamSpName }} VS {{ defaultLiveMatchData.teamB.teamSpName }}. {{ disposeTagInfo(item.sTagInfo) }} {{ item.sIdxTime | formatDate }}. dayjs(match.matchDate).format('MM月DD日 HH:mm') : '' }}. {{ ['A', 'B', 'C', 'D'][groupIndex] }}组{{ matchIndex + 1 }}号种子. {{ ['A', 'B', 'C', 'D'][groupIndex] }}组. {{ groupItem[0].teamBasicInfo.groupName }} 小组. {{ item.teamRankStatInfo.matchWinCount }}/{{ item.teamRankStatInfo.matchLoseCount }}. {{ item.teamRankStatInfo.gameWinCount }}/{{ item.teamRankStatInfo.gameLoseCount }}. {{ item.rankData.win }}/{{ item.rankData.lose }}. {{ (item.playerDamageStat[playerRankTabIndex] \* 100).toFixed(0) }}%.
+[Tavily result 2] title=2026无畏契约伦敦大师赛 - 维基百科
+  url=https://zh.wikipedia.org/zh-hans/2026%E6%97%A0%E7%95%8F%E5%A5%91%E7%BA%A6%E4%BC%A6%E6%95%A6%E5%A4%A7%E5%B8%88%E8%B5%9B
+  content=| 第一赛段 无畏契约冠军巡回赛 VCT 2026 | **中国大陆联赛 VCT CN** | 第一赛段冠军 | 中国大陆 EDward Gaming | EDG | CN# | 1 |. | 第一赛段亚军 | 中国大陆 Xi Lai Gaming | XLG | 2 |. |  | Team Vitality | | 2 | FUT Esports | | 1 |  | | |. |  | Dragon Ranger Gaming | | 0 |  |  | NRG | | 1 |  |  | 1 – 1 | | |. |  | FUT Esports | | 2 |  | | | Xi Lai Gaming | | 2 |  |  |. | * **Xi Lai Gaming** * Dragon Ranger Gaming * FULL SENSE * Global Esports * **Team Vitality** * **FUT Esports** * **Leviatán** * NRG |. | 2 | 莲华古城 | XLG | 负 | 11 | **13** | **胜** | **NRG** |. | 1 | 1 | 莲华古城 | **NRG** | **胜** | **13** | 11 | 负 | FUT |.
+[Tavily result 3] title=无畏契约伦敦大师赛八强诞生，XLG晋级淘汰赛 - 封面新闻
+  url=https://m.thecover.cn/news_details.html?eid=Tp488gPl1laH90qSdq8Jkw%3D%3D
+  content=6月7日，XLG在首场比赛未能找到最佳状态，不敌配合更加默契的NRG。在6月9日比赛中，XLG happywei选手表现出色，带领队伍以2-1艰难战胜同赛区老对手DRG。
+
+本地 2026-06-16 14:27:52 (Asia/Shanghai)，UTC 2026-06-16 06:27:52 | utc_iso=2026-06-16T06:27:52.911234+00:00
+[session] user_d1ae86ed96434a5bbe4051ebefb1a6df
+[user] 昨天世界杯战果如何
+[Tavily REQUEST] {"url": "https://api.tavily.com/search", "query": "昨天世界杯战果如何 2026-06-15 2026年6月15日 6月15日 June 15, 2026", "search_depth": "basic", "max_results": 3, "include_answer": true, "api_key": "***REDACTED***"}
+[Tavily ERROR] HTTPSConnectionPool(host='api.tavily.com', port=443): Max retries exceeded with url: /search (Caused by SSLError(SSLEOFError(8, '[SSL: UNEXPECTED_EOF_WHILE_READING] EOF occurred in violation of protocol (_ssl.c:1017)')))
+
+本地 2026-06-16 14:43:25 (Asia/Shanghai)，UTC 2026-06-16 06:43:25 | utc_iso=2026-06-16T06:43:25.318503+00:00
+[session] user_d1ae86ed96434a5bbe4051ebefb1a6df
+[user] 昨天世界杯战果如何
+[Tavily REQUEST] {"url": "https://api.tavily.com/search", "query": "昨天世界杯战果如何 2026-06-15 2026年6月15日 6月15日 June 15, 2026", "search_depth": "basic", "max_results": 3, "include_answer": true, "api_key": "***REDACTED***"}
+[Tavily ERROR] HTTPSConnectionPool(host='api.tavily.com', port=443): Max retries exceeded with url: /search (Caused by SSLError(SSLEOFError(8, '[SSL: UNEXPECTED_EOF_WHILE_READING] EOF occurred in violation of protocol (_ssl.c:1017)')))
+
+========================================================================
+本地 2026-06-16 14:51:49 (Asia/Shanghai)，UTC 2026-06-16 06:51:49 | utc_iso=2026-06-16T06:51:49.398523+00:00
+[session] user_d1ae86ed96434a5bbe4051ebefb1a6df
+[user] 昨天世界杯战果如何
+[Tavily REQUEST] {"url": "https://api.tavily.com/search", "query": "昨天世界杯战果如何 2026-06-15 2026年6月15日 6月15日 June 15, 2026", "search_depth": "basic", "max_results": 3, "include_answer": true, "api_key": "***REDACTED***"}
+[Tavily ERROR] HTTPSConnectionPool(host='api.tavily.com', port=443): Max retries exceeded with url: /search (Caused by SSLError(SSLEOFError(8, '[SSL: UNEXPECTED_EOF_WHILE_READING] EOF occurred in violation of protocol (_ssl.c:1017)')))

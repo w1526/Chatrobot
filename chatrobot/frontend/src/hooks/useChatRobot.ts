@@ -1,6 +1,6 @@
 import { useCallback, useEffect, useMemo, useRef, useState, type RefObject } from 'react';
-import type { ChatMessage, Persona, PersonaAvatarAsset, PersonaVoiceAsset, ReminderItem, StatusCardState, StatusKind, StreamEvent } from '../types';
-import { bindPersonaAvatar, bindPersonaVoice, clearPersonaAvatar, clearPersonaVoice, consumeNdjsonStream, createPersona, fetchAuthenticatedObjectUrl, getFaceStatus, getMemoryHealth, getPersonaAssets, getPersonas, getReminders, getVoiceStatus, pollReminders, resetFace, resetVoiceReference, sendAudioChunk, sendAudioStream, sendTextStream, uploadFace, uploadPersonaAvatarAsset, uploadPersonaVoiceAsset, uploadVoiceReference } from '../services/api';
+import type { ChatMessage, Persona, PersonaAvatarAsset, PersonaVoiceAsset, RelationPreset, ReminderItem, StatusCardState, StatusKind, StreamEvent } from '../types';
+import { bindPersonaAvatar, bindPersonaVoice, clearPersonaAvatar, clearPersonaVoice, consumeNdjsonStream, createPersona, fetchAuthenticatedObjectUrl, getMemoryHealth, getPersonaAssets, getPersonas, getReminders, getVoiceStatus, materializePresetPersona, pollReminders, resetVoiceReference, sendAudioChunk, sendAudioStream, sendTextStream, uploadPersonaAvatarAsset, uploadPersonaVoiceAsset, uploadVoiceReference } from '../services/api';
 import { asDisplay, assetStatusLabel, digitalHumanEngineLabel, publicUrl } from '../services/format';
 import { getPersonId } from '../config';
 import { useTtsPlayer } from './useTtsPlayer';
@@ -8,7 +8,7 @@ import { useAvatarQueue } from './useAvatarQueue';
 
 const statusTitles: Record<string, string> = {
   asr: '语音识别',
-  intent: '意图识别',
+  intent: 'ReACT 决策',
   memory: '长期记忆',
   mcp: '联网搜索',
   emotion: '情绪识别',
@@ -22,10 +22,38 @@ const statusTitles: Record<string, string> = {
 const relationDefaults: Record<string, { name: string; userCall: string }> = {
   son: { name: '儿子', userCall: '爸' },
   daughter: { name: '女儿', userCall: '妈' },
+  spouse: { name: '配偶', userCall: '你' },
+  daughter_in_law: { name: '儿媳', userCall: '您' },
+  son_in_law: { name: '女婿', userCall: '您' },
+  grand_child: { name: '孙辈', userCall: '您' },
+  nephew_niece: { name: '侄甥辈', userCall: '您' },
+  other: { name: '其他', userCall: '您' },
+  unknown: { name: '未知', userCall: '您' },
   grandson: { name: '孙子', userCall: '爷爷' },
   granddaughter: { name: '孙女', userCall: '奶奶' },
   family: { name: '家属', userCall: '长辈' },
 };
+
+const defaultRelationPresets: RelationPreset[] = [
+  { relation_code: 1, symbol: 'SON', relation_type: 'son', label: '儿子', meaning: '儿子', chat_selectable: true },
+  { relation_code: 2, symbol: 'DAUGHTER', relation_type: 'daughter', label: '女儿', meaning: '女儿', chat_selectable: true },
+  { relation_code: 3, symbol: 'SPOUSE', relation_type: 'spouse', label: '配偶', meaning: '配偶', chat_selectable: true },
+  { relation_code: 4, symbol: 'DAUGHTER_IN_LAW', relation_type: 'daughter_in_law', label: '儿媳', meaning: '儿媳', chat_selectable: true },
+  { relation_code: 5, symbol: 'SON_IN_LAW', relation_type: 'son_in_law', label: '女婿', meaning: '女婿', chat_selectable: true },
+  { relation_code: 6, symbol: 'GRAND_CHILD', relation_type: 'grand_child', label: '孙辈', meaning: '孙辈', chat_selectable: true },
+  { relation_code: 7, symbol: 'NEPHEW_NIECE', relation_type: 'nephew_niece', label: '侄甥辈', meaning: '侄甥辈', chat_selectable: true },
+  { relation_code: 9, symbol: 'OTHER', relation_type: 'other', label: '其他', meaning: '其他', chat_selectable: true },
+  { relation_code: 99, symbol: 'UNKNOWN', relation_type: 'unknown', label: '未知', meaning: '未知', chat_selectable: true },
+];
+
+function presetRoleValue(relationCode: number): string {
+  return `preset:${relationCode}`;
+}
+
+function relationCodeFromRoleValue(value: string): number | undefined {
+  const match = /^preset:(\d+)$/.exec(String(value || ''));
+  return match ? Number(match[1]) : undefined;
+}
 
 function defaultStatuses(): Record<string, StatusCardState> {
   return Object.fromEntries(
@@ -40,15 +68,74 @@ function uid(prefix: string): string {
   return `${prefix}_${Date.now()}_${Math.random().toString(16).slice(2)}`;
 }
 
+function personaFromPreset(userId: string, preset?: RelationPreset): Persona | null {
+  if (!preset) return null;
+  return {
+    id: '',
+    role_id: '',
+    persona_id: '',
+    user_id: userId,
+    name: preset.label,
+    relation_type: preset.relation_type,
+    relation_code: preset.relation_code,
+    relation_symbol: preset.symbol,
+    relation_label: preset.label,
+    display_name: preset.label,
+    self_call: '我',
+    user_call: relationDefaults[preset.relation_type]?.userCall || '您',
+    prompt_style: `预设聊天角色：${preset.label}`,
+    voice_id: '',
+    voice_name: '',
+    voice_provider: 'default',
+    voice_config: {},
+    avatar_id: '',
+    avatar_name: '',
+    avatar_provider: 'default',
+    avatar_config: {},
+    avatar_preview_url: '',
+    is_default: false,
+    is_active: true,
+    created_at: '',
+    updated_at: '',
+    is_builtin: false,
+    persona_source: 'relation_preset_pending',
+  };
+}
+
 function summarizeMemory(event: StreamEvent): unknown {
   if (Array.isArray(event.memory_context) && event.memory_context.length) return event.memory_context.slice(0, 5);
   if (event.memory_retrieved && Object.keys(event.memory_retrieved).length) return event.memory_retrieved;
   return '未命中明显长期记忆';
 }
 
+function hasMcpSearchEvidence(event: StreamEvent): boolean {
+  const result = event.mcp_result || {};
+  const provider = String(result.provider || '').toLowerCase();
+  const toolType = String(event.tool_type || result.tool_type || event.mcp_tool_name || result.tool_name || '').toLowerCase();
+  const results = Array.isArray(result.results) ? result.results : [];
+  const toolRounds = Number(event.tool_rounds || 0);
+  const hasResultPayload = Boolean(
+    results.length > 0 ||
+    result.query ||
+    result.answer ||
+    result.preview_text ||
+    result.error ||
+    result.http_status ||
+    result.elapsed_ms ||
+    event.search_preview_text,
+  );
+  const hasExecutionEvidence = event.tool_used === true || toolRounds > 0 || hasResultPayload;
+  const isSearchTool = provider === 'tavily' || toolType === 'tavily_search' || toolType.includes('search') || Boolean(result.query || event.mcp_search_query);
+  return Boolean(
+    hasExecutionEvidence &&
+    isSearchTool
+  );
+}
+
 function summarizeMcp(event: StreamEvent): unknown {
   const result = event.mcp_result || {};
   return {
+    search_invoked: hasMcpSearchEvidence(event),
     need_external_search: !!event.need_external_search,
     query: result.query || event.mcp_search_query || '',
     provider: result.provider || 'tavily',
@@ -93,8 +180,8 @@ export function useChatRobot(
   const [memoryHealth, setMemoryHealth] = useState<unknown>(null);
   const [reminders, setReminders] = useState<ReminderItem[]>([]);
   const [personas, setPersonas] = useState<Persona[]>([]);
+  const [relationPresets, setRelationPresets] = useState<RelationPreset[]>(defaultRelationPresets);
   const [fallbackPersona, setFallbackPersona] = useState<Persona | null>(null);
-  const [sessionFaceUrl, setSessionFaceUrl] = useState('');
   const [selectedRoleId, setSelectedRoleId] = useState('');
   const [personaVoiceDraft, setPersonaVoiceDraft] = useState('');
   const [personaVoiceBusy, setPersonaVoiceBusy] = useState(false);
@@ -177,25 +264,64 @@ export function useChatRobot(
     const data = await getPersonas(false).catch(() => null);
     if (!data) {
       setPersonas([]);
+      setRelationPresets(defaultRelationPresets);
       setFallbackPersona(null);
       setSelectedRoleId('');
       return;
     }
     const items = Array.isArray(data.items) ? data.items.filter((item) => item?.is_active) : [];
+    const presets = Array.isArray(data.relation_presets) && data.relation_presets.length ? data.relation_presets.filter((item) => item.chat_selectable) : defaultRelationPresets;
     const nextFallback = data.fallback_persona || null;
     setPersonas(items);
+    setRelationPresets(presets);
     setFallbackPersona(nextFallback);
     setSelectedRoleId((prev) => {
       if (prev && items.some((item) => item.id === prev)) return prev;
+      const prevRelationCode = relationCodeFromRoleValue(prev);
+      if (prevRelationCode && presets.some((item) => item.relation_code === prevRelationCode)) return prev;
       const activeId = String(data.active_persona?.role_id || data.active_persona?.id || data.default_role_id || data.default_persona_id || '');
       return items.some((item) => item.id === activeId) ? activeId : '';
     });
   }, []);
 
+  const selectedRelationCode = useMemo(() => relationCodeFromRoleValue(selectedRoleId), [selectedRoleId]);
+  const selectedPersonaId = selectedRelationCode ? '' : selectedRoleId;
+  const selectedRelationPreset = useMemo(
+    () => relationPresets.find((item) => item.relation_code === selectedRelationCode) || null,
+    [relationPresets, selectedRelationCode],
+  );
+  const materializedPresetPersona = useMemo(
+    () => selectedRelationCode ? personas.find((item) => Number(item.relation_code || 0) === selectedRelationCode) || null : null,
+    [personas, selectedRelationCode],
+  );
+  const selectedPersona = useMemo(
+    () => {
+      if (selectedRelationCode) return materializedPresetPersona || personaFromPreset(personId, selectedRelationPreset || undefined);
+      return personas.find((item) => item.id === selectedRoleId) || (selectedRoleId ? null : fallbackPersona);
+    },
+    [fallbackPersona, materializedPresetPersona, personId, personas, selectedRelationCode, selectedRelationPreset, selectedRoleId],
+  );
+
+  const ensureSelectedPersonaId = useCallback(async () => {
+    if (!selectedRelationCode) return selectedRoleId;
+    if (materializedPresetPersona?.id) return materializedPresetPersona.id;
+    const persona = await materializePresetPersona(selectedRelationCode);
+    await refreshPersonas();
+    setSelectedRoleId(presetRoleValue(selectedRelationCode));
+    return persona.id;
+  }, [materializedPresetPersona?.id, refreshPersonas, selectedRelationCode, selectedRoleId]);
+
   const applyDone = useCallback((event: StreamEvent) => {
-    setStatus('intent', 'success', '完成', event.intent || '对话');
+    const decision = (event.decision_result || {}) as Record<string, unknown>;
+    setStatus('intent', event.react_error && Object.keys(event.react_error as Record<string, unknown>).length ? 'error' : 'success', '完成', {
+      decision_status: event.decision_status || decision.decision_status || 'ok',
+      action: decision.action || decision.next_action || 'respond',
+      reason: decision.reason || '',
+      error: event.react_error || {},
+    });
     setStatus('memory', 'success', '完成', summarizeMemory(event));
-    setStatus('mcp', event.need_external_search ? 'success' : 'waiting', event.need_external_search ? '已调用' : '未触发', summarizeMcp(event));
+    const mcpSearchInvoked = hasMcpSearchEvidence(event);
+    setStatus('mcp', mcpSearchInvoked ? 'success' : 'waiting', mcpSearchInvoked ? '已调用' : '未触发', summarizeMcp(event));
     setStatus('emotion', 'success', '完成', event.emotion || '平稳');
     const risk = String(event.risk_level || 'low');
     setStatus('health', risk !== 'low' ? 'error' : 'success', risk !== 'low' ? '需关注' : '正常', {
@@ -288,7 +414,10 @@ export function useChatRobot(
       applyDone(event);
     }
     if (event.type === 'tts_error' || event.type === 'error') {
-      setStatus('tts', 'error', '失败', event.error || event.message || event);
+      const phase = String(event.phase || '');
+      const target = phase.startsWith('react.decision') ? 'intent' : (phase.startsWith('react.tool') ? 'mcp' : 'tts');
+      setStatus(target, 'error', '失败', event.error || event.message || event.error_message || event);
+      setRuntimeState('error');
     }
   }, [appendMessage, applyDone, avatar, refreshReminders, setStatus, tts, updateMessage]);
 
@@ -299,7 +428,7 @@ export function useChatRobot(
     const turnId = await beginTurn();
     resetPanels();
     setStatus('asr', 'success', '文本输入', '本轮为文本输入，已跳过语音识别');
-    setStatus('intent', 'processing', '处理中', '正在执行意图识别与槽位提取');
+    setStatus('intent', 'processing', '处理中', '正在由 ReACT 判断下一步');
     appendMessage('user', clean);
     botMessageIdRef.current = appendMessage('assistant', '', { streaming: true });
     setBusy(true);
@@ -307,7 +436,7 @@ export function useChatRobot(
     const controller = new AbortController();
     abortRef.current = controller;
     try {
-      const resp = await sendTextStream(personId, clean, controller.signal, selectedRoleId || undefined);
+      const resp = await sendTextStream(personId, clean, controller.signal, selectedPersonaId || undefined, selectedRelationCode);
       if (!resp.ok) throw new Error(`服务状态码 ${resp.status}`);
       await consumeNdjsonStream(resp, async (event) => {
         if (currentTurnRef.current !== turnId) return;
@@ -325,7 +454,7 @@ export function useChatRobot(
         setRuntimeState('idle');
       }
     }
-  }, [appendMessage, beginTurn, busy, handleEvent, resetPanels, selectedRoleId, personId, setStatus]);
+  }, [appendMessage, beginTurn, busy, handleEvent, resetPanels, selectedPersonaId, selectedRelationCode, personId, setStatus]);
 
   const sendAudioBlob = useCallback(async (blob: Blob) => {
     const turnId = await beginTurn();
@@ -337,7 +466,7 @@ export function useChatRobot(
     const controller = new AbortController();
     abortRef.current = controller;
     try {
-      const resp = await sendAudioStream(personId, blob, controller.signal, selectedRoleId || undefined);
+      const resp = await sendAudioStream(personId, blob, controller.signal, selectedPersonaId || undefined, selectedRelationCode);
       if (!resp.ok) throw new Error(`服务状态码 ${resp.status}`);
       await consumeNdjsonStream(resp, async (event) => {
         if (currentTurnRef.current !== turnId) return;
@@ -355,7 +484,7 @@ export function useChatRobot(
         setRuntimeState('idle');
       }
     }
-  }, [appendMessage, beginTurn, handleEvent, resetPanels, selectedRoleId, personId, setStatus]);
+  }, [appendMessage, beginTurn, handleEvent, resetPanels, selectedPersonaId, selectedRelationCode, personId, setStatus]);
 
   const currentRms = useCallback(() => {
     const analyser = analyserRef.current;
@@ -392,7 +521,8 @@ export function useChatRobot(
         isFinal,
         true,
         isFinal ? controller?.signal : undefined,
-        selectedRoleId || undefined,
+        selectedPersonaId || undefined,
+        selectedRelationCode,
       );
       if (!resp.ok) throw new Error(`服务状态码 ${resp.status}`);
       if (isFinal) {
@@ -414,7 +544,7 @@ export function useChatRobot(
         setRuntimeState('idle');
       }
     }
-  }, [appendMessage, beginTurn, handleEvent, selectedRoleId, personId, setStatus]);
+  }, [appendMessage, beginTurn, handleEvent, selectedPersonaId, selectedRelationCode, personId, setStatus]);
 
   const stopSpeechSegment = useCallback(() => {
     const recorder = mediaRecorderRef.current;
@@ -524,18 +654,6 @@ export function useChatRobot(
     });
   }, [recording, setStatus, startRecording, stopRecording]);
 
-  const uploadDigitalHumanFace = useCallback(async (file: File) => {
-    const data = await uploadFace(personId, file);
-    const imageUrl = String(data.image_url || (data.profile as Record<string, unknown> | undefined)?.image_url || '');
-    setSessionFaceUrl(imageUrl);
-    setStatus('avatar', 'success', '头像已启用', '下一轮 FlashHead 会话会使用该参考照片。');
-  }, [personId, setStatus]);
-
-  const resetDigitalHumanFace = useCallback(async () => {
-    await resetFace(personId);
-    setSessionFaceUrl('');
-  }, [personId]);
-
   const refreshVoiceStatus = useCallback(async () => {
     const data = await getVoiceStatus(personId).catch(() => null);
     if (!data) {
@@ -575,13 +693,6 @@ export function useChatRobot(
     }
   }, [refreshVoiceStatus, personId, setStatus]);
 
-  const refreshFace = useCallback(async () => {
-    const data = await getFaceStatus(personId).catch(() => ({}));
-    const faceData = data as Record<string, unknown>;
-    const profile = faceData.custom_face_enabled ? faceData.profile as Record<string, unknown> : null;
-    setSessionFaceUrl(String(profile?.image_url || ''));
-  }, [personId]);
-
   const refreshMemoryHealth = useCallback(async () => {
     const data = await getMemoryHealth().catch((error) => ({ error: error instanceof Error ? error.message : String(error) }));
     setMemoryHealth(data);
@@ -602,6 +713,7 @@ export function useChatRobot(
   const saveNewPersona = useCallback(async () => {
     const relationType = newPersonaDraft.relation_type || 'family';
     const defaults = relationDefaults[relationType] || relationDefaults.family;
+    const relationCode = relationPresets.find((item) => item.relation_type === relationType)?.relation_code;
     const name = newPersonaDraft.name.trim() || defaults.name;
     const userCall = newPersonaDraft.user_call.trim() || defaults.userCall;
     try {
@@ -609,6 +721,7 @@ export function useChatRobot(
       const persona = await createPersona({
         name,
         relation_type: relationType,
+        relation_code: relationCode,
         display_name: name,
         self_call: '我',
         user_call: userCall,
@@ -625,15 +738,17 @@ export function useChatRobot(
     } finally {
       setNewPersonaBusy(false);
     }
-  }, [newPersonaDraft.name, newPersonaDraft.relation_type, newPersonaDraft.user_call, refreshPersonas, setStatus]);
+  }, [newPersonaDraft.name, newPersonaDraft.relation_type, newPersonaDraft.user_call, refreshPersonas, relationPresets, setStatus]);
 
   const updateSelectedPersonaVoice = useCallback(async () => {
     if (!selectedRoleId) return;
+    const personaId = await ensureSelectedPersonaId();
+    if (!personaId) return;
     const voiceId = personaVoiceDraft.trim();
     if (!voiceId) {
-      await clearPersonaVoice(selectedRoleId);
+      await clearPersonaVoice(personaId);
     } else {
-      await bindPersonaVoice(selectedRoleId, {
+      await bindPersonaVoice(personaId, {
         voice_id: voiceId,
         voice_name: voiceId,
         voice_provider: 'qwen3_tts',
@@ -641,22 +756,26 @@ export function useChatRobot(
       });
     }
     await refreshPersonas();
-  }, [personaVoiceDraft, refreshPersonas, selectedRoleId]);
+  }, [ensureSelectedPersonaId, personaVoiceDraft, refreshPersonas, selectedRoleId]);
 
   const clearSelectedPersonaVoice = useCallback(async () => {
     if (!selectedRoleId) return;
-    await clearPersonaVoice(selectedRoleId);
+    const personaId = await ensureSelectedPersonaId();
+    if (!personaId) return;
+    await clearPersonaVoice(personaId);
     await refreshPersonas();
-  }, [refreshPersonas, selectedRoleId]);
+  }, [ensureSelectedPersonaId, refreshPersonas, selectedRoleId]);
 
   const updateSelectedPersonaAvatar = useCallback(async () => {
     if (!selectedRoleId) return;
+    const personaId = await ensureSelectedPersonaId();
+    if (!personaId) return;
     const avatarId = personaAvatarDraft.trim();
-    const currentAvatarProvider = personas.find((item) => item.id === selectedRoleId)?.avatar_provider || 'flashhead';
+    const currentAvatarProvider = personas.find((item) => item.id === personaId)?.avatar_provider || 'flashhead';
     if (!avatarId) {
-      await clearPersonaAvatar(selectedRoleId);
+      await clearPersonaAvatar(personaId);
     } else {
-      await bindPersonaAvatar(selectedRoleId, {
+      await bindPersonaAvatar(personaId, {
         avatar_id: avatarId,
         avatar_name: avatarId,
         avatar_provider: currentAvatarProvider,
@@ -665,25 +784,28 @@ export function useChatRobot(
       });
     }
     await refreshPersonas();
-  }, [personaAvatarDraft, personaAvatarPreviewDraft, personas, refreshPersonas, selectedRoleId]);
+  }, [ensureSelectedPersonaId, personaAvatarDraft, personaAvatarPreviewDraft, personas, refreshPersonas, selectedRoleId]);
 
   const clearSelectedPersonaAvatar = useCallback(async () => {
     if (!selectedRoleId) return;
-    await clearPersonaAvatar(selectedRoleId);
+    const personaId = await ensureSelectedPersonaId();
+    if (!personaId) return;
+    await clearPersonaAvatar(personaId);
     await refreshPersonas();
-  }, [refreshPersonas, selectedRoleId]);
+  }, [ensureSelectedPersonaId, refreshPersonas, selectedRoleId]);
 
   const refreshPersonaAssets = useCallback(async () => {
-    if (!selectedRoleId) {
+    const assetPersonaId = selectedRelationCode ? materializedPresetPersona?.id || '' : selectedRoleId;
+    if (!assetPersonaId) {
       setPersonaAssets({ voices: [], avatars: [] });
       return;
     }
-    const data = await getPersonaAssets(selectedRoleId).catch(() => ({ voices: [], avatars: [] }));
+    const data = await getPersonaAssets(assetPersonaId).catch(() => ({ voices: [], avatars: [] }));
     setPersonaAssets({
       voices: Array.isArray(data.voices) ? data.voices : [],
       avatars: Array.isArray(data.avatars) ? data.avatars : [],
     });
-  }, [selectedRoleId]);
+  }, [materializedPresetPersona?.id, selectedRelationCode, selectedRoleId]);
 
   const interrupt = useCallback(() => {
     currentTurnRef.current += 1;
@@ -705,15 +827,11 @@ export function useChatRobot(
     setPersonId((prev) => (prev === nextPersonId ? prev : nextPersonId));
   }, [userId]);
 
-  const selectedPersona = useMemo(
-    () => personas.find((item) => item.id === selectedRoleId) || (selectedRoleId ? null : fallbackPersona),
-    [fallbackPersona, personas, selectedRoleId],
-  );
   const selectedPersonaAvatarPreview = selectedPersona?.avatar_preview_url || '';
 
   useEffect(() => {
     let cancelled = false;
-    const rawUrl = selectedPersonaAvatarPreview || sessionFaceUrl || '';
+    const rawUrl = selectedPersonaAvatarPreview || '';
     const previousObjectUrl = avatarFaceObjectUrlRef.current;
     avatarFaceObjectUrlRef.current = '';
     if (previousObjectUrl) URL.revokeObjectURL(previousObjectUrl);
@@ -742,7 +860,7 @@ export function useChatRobot(
     return () => {
       cancelled = true;
     };
-  }, [avatar.setFace, selectedPersonaAvatarPreview, sessionFaceUrl]);
+  }, [avatar.setFace, selectedPersonaAvatarPreview]);
 
   useEffect(() => () => {
     if (avatarFaceObjectUrlRef.current) {
@@ -766,10 +884,6 @@ export function useChatRobot(
     void refreshPersonas();
     return () => stopRecording();
   }, [refreshMemoryHealth, refreshPersonas, refreshReminders, stopRecording]);
-
-  useEffect(() => {
-    void refreshFace();
-  }, [refreshFace]);
 
   useEffect(() => {
     void refreshVoiceStatus();
@@ -859,8 +973,10 @@ export function useChatRobot(
     if (!selectedRoleId) return;
     try {
       setPersonaVoiceUploadBusy(true);
+      const personaId = await ensureSelectedPersonaId();
+      if (!personaId) return;
       const result = await uploadPersonaVoiceAsset(
-        selectedRoleId,
+        personaId,
         file,
         true,
         file.name.replace(/\.[^.]+$/, ''),
@@ -874,14 +990,16 @@ export function useChatRobot(
     } finally {
       setPersonaVoiceUploadBusy(false);
     }
-  }, [refreshPersonaAssets, refreshPersonas, selectedPersona?.voice_provider, selectedRoleId, setStatus]);
+  }, [ensureSelectedPersonaId, refreshPersonaAssets, refreshPersonas, selectedPersona?.voice_provider, selectedRoleId, setStatus]);
 
   const uploadSelectedPersonaAvatarImage = useCallback(async (file: File) => {
     if (!selectedRoleId) return;
     try {
       setPersonaAvatarUploadBusy(true);
+      const personaId = await ensureSelectedPersonaId();
+      if (!personaId) return;
       const result = await uploadPersonaAvatarAsset(
-        selectedRoleId,
+        personaId,
         file,
         true,
         file.name.replace(/\.[^.]+$/, ''),
@@ -895,7 +1013,7 @@ export function useChatRobot(
     } finally {
       setPersonaAvatarUploadBusy(false);
     }
-  }, [refreshPersonaAssets, refreshPersonas, selectedPersona?.avatar_provider, selectedRoleId, setStatus]);
+  }, [ensureSelectedPersonaId, refreshPersonaAssets, refreshPersonas, selectedPersona?.avatar_provider, selectedRoleId, setStatus]);
 
   const statusList = useMemo(() => Object.values(statuses), [statuses]);
   const canInterrupt = busy || tts.status === 'playing' || avatar.state.playing || avatar.state.queueSize > 0;
@@ -916,9 +1034,11 @@ export function useChatRobot(
     memoryHealth,
     reminders,
     personas,
+    relationPresets,
     fallbackPersona,
     selectedPersona,
     selectedRoleId,
+    selectedRelationCode,
     personaVoiceDraft,
     personaVoiceBusy,
     personaAvatarDraft,
@@ -949,8 +1069,6 @@ export function useChatRobot(
     refreshVoiceStatus,
     toggleRecording,
     interrupt,
-    uploadDigitalHumanFace,
-    resetDigitalHumanFace,
     setVoiceStatus,
     asDisplay,
   };

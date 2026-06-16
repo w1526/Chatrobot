@@ -8,7 +8,6 @@ import { AvatarPanel } from '../components/AvatarPanel';
 import { SystemStatusPanel } from '../components/SystemStatusPanel';
 import { DebugLogPanel } from '../components/DebugLogPanel';
 import { VoiceRecorder } from '../components/VoiceRecorder';
-import { FaceControls } from '../components/FaceControls';
 import { InsightPanels } from '../components/InsightPanels';
 import { assetStatusLabel, providerLabel, runtimeStateLabel } from '../services/format';
 
@@ -44,6 +43,9 @@ export function ChatPage({ videoRef, canvasRef, currentUser, onLogout }: Props) 
     setPersonaAssetsExpanded(true);
   }, [robot.selectedPersona?.avatar_id, robot.selectedPersona?.avatar_preview_url, robot.selectedPersona?.id, robot.selectedPersona?.is_builtin]);
 
+  const presetRelationCodes = new Set(robot.relationPresets.map((preset) => preset.relation_code));
+  const customPersonas = robot.personas.filter((persona) => !presetRelationCodes.has(Number(persona.relation_code || 0)));
+
   return (
     <main className="app-shell">
       <header className="topbar">
@@ -67,10 +69,15 @@ export function ChatPage({ videoRef, canvasRef, currentUser, onLogout }: Props) 
             </span>
           ) : null}
           <label className="persona-picker" title={robot.selectedPersona?.prompt_style || '当前家属角色'}>
-            <span>家属角色</span>
+            <span>聊天角色</span>
             <select value={robot.selectedRoleId} onChange={(event) => robot.setSelectedRoleId(event.target.value)}>
               <option value="">{robot.fallbackPersona?.display_name || '家属陪伴（系统默认）'}</option>
-              {robot.personas.map((persona) => (
+              {robot.relationPresets.map((preset) => (
+                <option key={preset.relation_code} value={`preset:${preset.relation_code}`}>
+                  {preset.label}
+                </option>
+              ))}
+              {customPersonas.map((persona) => (
                 <option key={persona.id} value={persona.id}>
                   {persona.display_name || persona.name}
                   {persona.name && persona.display_name !== persona.name ? ` · ${persona.name}` : ''}
@@ -95,11 +102,9 @@ export function ChatPage({ videoRef, canvasRef, currentUser, onLogout }: Props) 
                   value={robot.newPersonaDraft.relation_type}
                   onChange={(event) => robot.updateNewPersonaDraft({ relation_type: event.target.value })}
                 >
-                  <option value="son">儿子</option>
-                  <option value="daughter">女儿</option>
-                  <option value="grandson">孙子</option>
-                  <option value="granddaughter">孙女</option>
-                  <option value="family">家属</option>
+                  {robot.relationPresets.map((preset) => (
+                    <option key={preset.relation_code} value={preset.relation_type}>{preset.label}</option>
+                  ))}
                 </select>
               </label>
               <label>
@@ -140,7 +145,6 @@ export function ChatPage({ videoRef, canvasRef, currentUser, onLogout }: Props) 
       <section className="workspace-grid">
         <aside className="left-rail">
           <AvatarPanel ref={videoRef} canvasRef={canvasRef} standbyVideoRef={standbyVideoRef} state={robot.avatarState} />
-          <FaceControls onUpload={robot.uploadDigitalHumanFace} onReset={robot.resetDigitalHumanFace} />
           <VoiceRecorder recording={robot.recording} partialTranscript={robot.partialTranscript} onToggle={robot.toggleRecording} />
         </aside>
 
@@ -180,7 +184,7 @@ export function ChatPage({ videoRef, canvasRef, currentUser, onLogout }: Props) 
                 </div>
               </div>
             ) : (
-              <p className="persona-voice-empty">未选择自定义家属角色，当前将使用系统默认音色。</p>
+              <p className="persona-voice-empty">未选择聊天角色，当前将使用系统默认音色。</p>
             )}
           </div>
           <div className="persona-voice-panel">
@@ -226,13 +230,13 @@ export function ChatPage({ videoRef, canvasRef, currentUser, onLogout }: Props) 
                 </div>
               </div>
             ) : (
-              <p className="persona-voice-empty">未选择自定义家属角色，当前将使用系统默认数字人形象。</p>
+              <p className="persona-voice-empty">未选择聊天角色，当前将使用系统默认数字人形象。</p>
             )}
           </div>
           <div className="persona-voice-panel">
             <div className="persona-voice-head">
               <strong>上传素材与任务</strong>
-              <span>{robot.selectedPersona ? '支持当前家属角色' : '请先选择家属角色'}</span>
+              <span>{robot.selectedPersona ? '支持当前聊天角色' : '请先选择聊天角色'}</span>
               {robot.selectedPersona && !robot.selectedPersona.is_builtin ? (
                 <button type="button" className="mini-link-button" onClick={() => setPersonaAssetsExpanded((value) => !value)}>
                   {personaAssetsExpanded ? '收起' : '展开'}
@@ -304,7 +308,7 @@ export function ChatPage({ videoRef, canvasRef, currentUser, onLogout }: Props) 
                 </div>
               </div>
             ) : (
-              <p className="persona-voice-empty">请选择自定义家属角色后再上传素材。</p>
+              <p className="persona-voice-empty">请选择聊天角色后再上传素材。</p>
             )}
           </div>
           <ChatWindow messages={robot.messages} />

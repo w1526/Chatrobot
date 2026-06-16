@@ -90,6 +90,7 @@ class AuthStore:
                     user_id TEXT NOT NULL,
                     name TEXT NOT NULL,
                     relation_type TEXT NOT NULL,
+                    relation_code INTEGER NOT NULL DEFAULT 9,
                     display_name TEXT NOT NULL,
                     self_call TEXT NOT NULL,
                     user_call TEXT NOT NULL,
@@ -112,6 +113,7 @@ class AuthStore:
 
                 CREATE INDEX IF NOT EXISTS idx_personas_user_id ON personas(user_id);
                 CREATE INDEX IF NOT EXISTS idx_personas_user_default ON personas(user_id, is_default, is_active);
+                CREATE INDEX IF NOT EXISTS idx_personas_user_relation_code ON personas(user_id, relation_code);
 
                 CREATE TABLE IF NOT EXISTS voice_assets (
                     id TEXT PRIMARY KEY,
@@ -169,6 +171,7 @@ class AuthStore:
         column_names = {str(row["name"]) for row in rows}
         required_columns = {
             "voice_id": "ALTER TABLE personas ADD COLUMN voice_id TEXT NOT NULL DEFAULT ''",
+            "relation_code": "ALTER TABLE personas ADD COLUMN relation_code INTEGER NOT NULL DEFAULT 9",
             "voice_name": "ALTER TABLE personas ADD COLUMN voice_name TEXT NOT NULL DEFAULT ''",
             "voice_provider": "ALTER TABLE personas ADD COLUMN voice_provider TEXT NOT NULL DEFAULT 'default'",
             "voice_config": "ALTER TABLE personas ADD COLUMN voice_config TEXT NOT NULL DEFAULT '{}'",
@@ -181,6 +184,26 @@ class AuthStore:
         for name, ddl in required_columns.items():
             if name not in column_names:
                 conn.execute(ddl)
+        conn.execute(
+            """
+            UPDATE personas
+            SET relation_code = CASE LOWER(relation_type)
+                WHEN 'self' THEN 0
+                WHEN 'son' THEN 1
+                WHEN 'daughter' THEN 2
+                WHEN 'spouse' THEN 3
+                WHEN 'daughter_in_law' THEN 4
+                WHEN 'son_in_law' THEN 5
+                WHEN 'grand_child' THEN 6
+                WHEN 'grandson' THEN 6
+                WHEN 'granddaughter' THEN 6
+                WHEN 'nephew_niece' THEN 7
+                WHEN 'unknown' THEN 99
+                ELSE relation_code
+            END
+            WHERE relation_code = 9 OR relation_code IS NULL
+            """
+        )
         conn.execute(
             """
             CREATE TABLE IF NOT EXISTS voice_assets (
@@ -232,6 +255,7 @@ class AuthStore:
         )
         conn.execute("CREATE INDEX IF NOT EXISTS idx_voice_assets_owner ON voice_assets(user_id, persona_id, status, updated_at)")
         conn.execute("CREATE INDEX IF NOT EXISTS idx_avatar_assets_owner ON avatar_assets(user_id, persona_id, status, updated_at)")
+        conn.execute("CREATE INDEX IF NOT EXISTS idx_personas_user_relation_code ON personas(user_id, relation_code)")
 
     def create_user(self, username: str, password_hash: str, display_name: str = "") -> dict[str, Any]:
         normalized = normalize_username(username)
@@ -621,12 +645,34 @@ class AuthStore:
             ).fetchone()
         return row_to_dict(row)
 
+    def get_persona_by_relation_code(self, user_id: str, relation_code: int) -> dict[str, Any] | None:
+        owner_id = str(user_id or "").strip()
+        try:
+            code = int(relation_code)
+        except (TypeError, ValueError):
+            return None
+        if not owner_id:
+            return None
+        with self._lock, self._connect() as conn:
+            row = conn.execute(
+                """
+                SELECT *
+                FROM personas
+                WHERE user_id = ? AND relation_code = ?
+                ORDER BY is_active DESC, updated_at DESC, created_at DESC
+                LIMIT 1
+                """,
+                (owner_id, code),
+            ).fetchone()
+        return row_to_dict(row)
+
     def create_persona(
         self,
         user_id: str,
         *,
         name: str,
         relation_type: str,
+        relation_code: int = 9,
         display_name: str,
         self_call: str,
         user_call: str,
@@ -649,6 +695,10 @@ class AuthStore:
         if not self.get_user(owner_id):
             raise ValueError("user_not_found")
         now = utc_now_iso()
+        try:
+            clean_relation_code = int(relation_code)
+        except (TypeError, ValueError):
+            clean_relation_code = 9
         persona_id = f"persona_{uuid4().hex}"
         default_value = 1 if is_default and is_active else 0
         active_value = 1 if is_active else 0
@@ -666,17 +716,18 @@ class AuthStore:
             conn.execute(
                 """
                 INSERT INTO personas (
-                    id, user_id, name, relation_type, display_name, self_call, user_call,
+                    id, user_id, name, relation_type, relation_code, display_name, self_call, user_call,
                     prompt_style, voice_id, voice_name, voice_provider, voice_config,
                     avatar_id, avatar_name, avatar_provider, avatar_config, avatar_preview_url,
                     is_default, is_active, created_at, updated_at
-                ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
+                ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
                 """,
                 (
                     persona_id,
                     owner_id,
                     name,
                     relation_type,
+                    clean_relation_code,
                     display_name,
                     self_call,
                     user_call,
@@ -710,6 +761,7 @@ class AuthStore:
         allowed = {
             "name",
             "relation_type",
+            "relation_code",
             "display_name",
             "self_call",
             "user_call",

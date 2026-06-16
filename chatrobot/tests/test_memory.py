@@ -1726,7 +1726,40 @@ def test_weather_query_keeps_existing_weather_chain_and_router(monkeypatch, patc
             "missing_facts": [],
         },
     )
-    monkeypatch.setattr("cognitive_module.main.call_llm_with_retry", lambda prompt: ("今天气温比较平稳，老人可以出门，但建议避开正午暴晒并带水。", "fake"))
+    def fake_llm(prompt, *args, **kwargs):
+        if "ReACT决策中心" in prompt:
+            if "已执行工具观察: {" in prompt:
+                return (
+                    json.dumps(
+                        {
+                            "action": "respond",
+                            "need_tool": False,
+                            "reason": "tool result is available",
+                            "is_complete": True,
+                            "response_plan": "根据工具结果回答。",
+                        },
+                        ensure_ascii=False,
+                    ),
+                    "fake",
+                )
+            return (
+                json.dumps(
+                    {
+                        "action": "use_tool",
+                        "need_tool": True,
+                        "tool_name": "tavily_search",
+                        "tool_query": "你查一下今天适合老人出门吗？",
+                        "reason": "weather suitability needs fresh external information",
+                        "is_complete": True,
+                        "response_plan": "根据工具结果回答。",
+                    },
+                    ensure_ascii=False,
+                ),
+                "fake",
+            )
+        return ("今天气温比较平稳，老人可以出门，但建议避开正午暴晒并带水。", "fake")
+
+    monkeypatch.setattr("cognitive_module.main.call_llm_with_retry", fake_llm)
     data = client.post("/api/graph/diagnose", json={"person_id": "search-weather", "text": "你查一下今天适合老人出门吗？"}).json()
 
     assert data["need_external_search"] is True

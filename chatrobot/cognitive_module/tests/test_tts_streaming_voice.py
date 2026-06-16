@@ -110,6 +110,12 @@ class QuickAckDefaultTest(unittest.TestCase):
     def test_quick_ack_is_disabled_by_default(self):
         self.assertFalse(main.ENABLE_TTS_QUICK_ACK)
 
+    def test_chat_quick_ack_text_is_empty_to_avoid_formulaic_ack(self):
+        self.assertEqual(
+            main.choose_quick_ack_text({"intent": "chat", "risk_level": "low", "emotion": "neutral", "slots": {}}),
+            "",
+        )
+
     def test_default_quick_ack_does_not_queue_fixed_reply(self):
         old_tts = main._post_tts_segment_pcm
         calls = []

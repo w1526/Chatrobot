@@ -74,7 +74,8 @@ const modeLabels: Record<string, string> = {
 };
 
 const displayKeyLabels: Record<string, string> = {
-  need_external_search: '是否需要联网',
+  search_invoked: '本轮已联网搜索',
+  need_external_search: '联网路由标记',
   query: '查询词',
   provider: '提供方',
   results: '结果列表',

@@ -19,10 +19,13 @@ runtime/*.db-*
 
 # Runtime logs and generated media
 logs/
+data/
+cognitive_module/data/
+runtime/data/
+legacy_chatrobot_system/data/
 record/tts_audio/
 record/digital_human_outputs/
 record/digital_human_faces/
-data/voice_clone/
 tts_latency_compare_outputs/
 asr_latency_outputs/
 

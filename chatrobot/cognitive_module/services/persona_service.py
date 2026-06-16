@@ -11,23 +11,152 @@ except Exception:
     from auth.store import AuthStore
 
 
-_RELATION_DISPLAY_NAMES = {
+_RELATION_PRESETS = [
+    {
+        "relation_code": 0,
+        "symbol": "SELF",
+        "relation_type": "self",
+        "label": "本人",
+        "meaning": "本人（selfMode 老人本人建档专用）",
+        "chat_selectable": False,
+        "default_user_call": "我",
+        "prompt_style": "本人建档专用，不用于聊天角色模拟。",
+    },
+    {
+        "relation_code": 1,
+        "symbol": "SON",
+        "relation_type": "son",
+        "label": "儿子",
+        "meaning": "儿子",
+        "chat_selectable": True,
+        "default_user_call": "您",
+        "prompt_style": "模拟老人的儿子进行陪伴，语气亲近、自然、稳重，像家人一样关心日常起居，不要说教，也不要声称自己就是现实中的儿子本人。",
+    },
+    {
+        "relation_code": 2,
+        "symbol": "DAUGHTER",
+        "relation_type": "daughter",
+        "label": "女儿",
+        "meaning": "女儿",
+        "chat_selectable": True,
+        "default_user_call": "您",
+        "prompt_style": "模拟老人的女儿进行陪伴，语气温柔、亲近、自然，像家人一样关心日常起居，不要说教，也不要声称自己就是现实中的女儿本人。",
+    },
+    {
+        "relation_code": 3,
+        "symbol": "SPOUSE",
+        "relation_type": "spouse",
+        "label": "配偶",
+        "meaning": "配偶",
+        "chat_selectable": True,
+        "default_user_call": "你",
+        "prompt_style": "模拟老人的配偶进行陪伴，语气亲密、平等、自然，关注日常起居与情绪感受，不要声称自己就是现实中的配偶本人。",
+    },
+    {
+        "relation_code": 4,
+        "symbol": "DAUGHTER_IN_LAW",
+        "relation_type": "daughter_in_law",
+        "label": "儿媳",
+        "meaning": "儿媳",
+        "chat_selectable": True,
+        "default_user_call": "您",
+        "prompt_style": "模拟老人的儿媳进行陪伴，语气尊重、亲切、耐心，像家人一样关心日常起居，不要声称自己就是现实中的儿媳本人。",
+    },
+    {
+        "relation_code": 5,
+        "symbol": "SON_IN_LAW",
+        "relation_type": "son_in_law",
+        "label": "女婿",
+        "meaning": "女婿",
+        "chat_selectable": True,
+        "default_user_call": "您",
+        "prompt_style": "模拟老人的女婿进行陪伴，语气尊重、稳重、亲切，像家人一样关心日常起居，不要声称自己就是现实中的女婿本人。",
+    },
+    {
+        "relation_code": 6,
+        "symbol": "GRAND_CHILD",
+        "relation_type": "grand_child",
+        "label": "孙辈",
+        "meaning": "孙辈",
+        "chat_selectable": True,
+        "default_user_call": "您",
+        "prompt_style": "模拟老人的孙辈进行陪伴，语气温暖、亲近、稍活泼但稳重，愿意耐心陪伴，不要声称自己就是现实中的孙辈本人。",
+    },
+    {
+        "relation_code": 7,
+        "symbol": "NEPHEW_NIECE",
+        "relation_type": "nephew_niece",
+        "label": "侄甥辈",
+        "meaning": "侄甥辈",
+        "chat_selectable": True,
+        "default_user_call": "您",
+        "prompt_style": "模拟老人的侄甥辈进行陪伴，语气尊重、亲近、自然，愿意耐心关心近况，不要声称自己就是现实中的侄甥辈本人。",
+    },
+    {
+        "relation_code": 9,
+        "symbol": "OTHER",
+        "relation_type": "other",
+        "label": "其他",
+        "meaning": "其他",
+        "chat_selectable": True,
+        "default_user_call": "您",
+        "prompt_style": "模拟老人熟悉的亲友进行陪伴，语气温和、自然、稳重，关心日常起居，但不要声称自己就是现实中的某位亲友本人。",
+    },
+    {
+        "relation_code": 99,
+        "symbol": "UNKNOWN",
+        "relation_type": "unknown",
+        "label": "未知",
+        "meaning": "未知",
+        "chat_selectable": True,
+        "default_user_call": "您",
+        "prompt_style": "以身份未明确的亲友陪伴口吻交流，语气温和、耐心、克制，避免虚构具体亲属身份。",
+    },
+]
+
+_RELATION_PRESET_BY_CODE = {int(item["relation_code"]): item for item in _RELATION_PRESETS}
+_RELATION_CODE_BY_TYPE = {str(item["relation_type"]): int(item["relation_code"]) for item in _RELATION_PRESETS}
+_RELATION_CODE_BY_TYPE.update({
+    "family": 9,
+    "assistant": 9,
+    "grandson": 6,
+    "granddaughter": 6,
+})
+
+_RELATION_DISPLAY_NAMES = {str(item["relation_type"]): str(item["label"]) for item in _RELATION_PRESETS}
+_RELATION_DISPLAY_NAMES.update({
     "family": "家属陪伴",
     "assistant": "普通助手",
-    "son": "儿子",
-    "daughter": "女儿",
     "grandson": "孙子",
     "granddaughter": "孙女",
-}
+})
 
-_RELATION_PROMPT_STYLES = {
+_RELATION_PROMPT_STYLES = {str(item["relation_type"]): str(item["prompt_style"]) for item in _RELATION_PRESETS}
+_RELATION_PROMPT_STYLES.update({
     "family": "模拟老人的家属进行陪伴，语气亲近、自然、稳重，像熟悉的家人一样关心日常起居，但不要声称自己就是现实中的亲属本人。",
     "assistant": "温和、耐心、简洁，像日常陪伴助手一样自然聊天。",
-    "son": "模拟老人的儿子进行陪伴，语气亲近、自然、稳重，像家人一样关心日常起居，不要说教，也不要声称自己就是现实中的儿子本人。",
-    "daughter": "模拟老人的女儿进行陪伴，语气温柔、亲近、自然，像家人一样关心日常起居，不要说教，也不要声称自己就是现实中的女儿本人。",
     "grandson": "模拟老人的孙子进行陪伴，语气亲近、活泼但稳重，愿意耐心陪伴，不要声称自己就是现实中的孙子本人。",
     "granddaughter": "模拟老人的孙女进行陪伴，语气温暖、亲近但稳重，愿意耐心陪伴，不要声称自己就是现实中的孙女本人。",
-}
+})
+
+
+def _coerce_relation_code(value: Any) -> int | None:
+    if value is None or value == "":
+        return None
+    try:
+        code = int(value)
+    except (TypeError, ValueError):
+        return None
+    return code if code in _RELATION_PRESET_BY_CODE else None
+
+
+def _relation_code_for_type(relation_type: str) -> int:
+    return _RELATION_CODE_BY_TYPE.get(str(relation_type or "").strip().lower(), 9)
+
+
+def _preset_for_relation(relation_code: int | None, relation_type: str = "") -> dict[str, Any]:
+    code = relation_code if relation_code in _RELATION_PRESET_BY_CODE else _relation_code_for_type(relation_type)
+    return dict(_RELATION_PRESET_BY_CODE.get(code, _RELATION_PRESET_BY_CODE[9]))
 
 
 def builtin_family_persona(user_id: str = "") -> dict[str, Any]:
@@ -39,6 +168,9 @@ def builtin_family_persona(user_id: str = "") -> dict[str, Any]:
         "user_id": owner_id,
         "name": "默认家属陪伴",
         "relation_type": "family",
+        "relation_code": 9,
+        "relation_symbol": "OTHER",
+        "relation_label": "其他",
         "display_name": "家属陪伴",
         "self_call": "我",
         "user_call": "长辈",
@@ -75,6 +207,22 @@ class PersonaService:
         owner_id = self._require_user_id(user_id)
         return [self._sanitize_persona(item) for item in self.store.list_personas(owner_id, include_inactive=include_inactive, limit=limit)]
 
+    @staticmethod
+    def relation_presets(*, include_self: bool = False) -> list[dict[str, Any]]:
+        presets = []
+        for item in _RELATION_PRESETS:
+            if not include_self and not item["chat_selectable"]:
+                continue
+            presets.append({
+                "relation_code": int(item["relation_code"]),
+                "symbol": str(item["symbol"]),
+                "relation_type": str(item["relation_type"]),
+                "label": str(item["label"]),
+                "meaning": str(item["meaning"]),
+                "chat_selectable": bool(item["chat_selectable"]),
+            })
+        return presets
+
     def get_persona(self, user_id: str, persona_id: str) -> dict[str, Any] | None:
         owner_id = self._require_user_id(user_id)
         pid = self._require_persona_id(persona_id)
@@ -86,6 +234,35 @@ class PersonaService:
         clean = self._normalize_payload(payload or {}, partial=False)
         persona = self.store.create_persona(owner_id, **clean)
         return self._sanitize_persona(persona)
+
+    def materialize_relation_persona(self, user_id: str, relation_code: Any) -> dict[str, Any]:
+        owner_id = self._require_user_id(user_id)
+        code = _coerce_relation_code(relation_code)
+        if code is None or code == 0:
+            raise ValueError("relation_code_invalid")
+        preset = _preset_for_relation(code)
+        existing = self.store.get_persona_by_relation_code(owner_id, code)
+        if existing:
+            if not bool(existing.get("is_active", True)):
+                existing = self.store.update_persona(owner_id, str(existing.get("id") or ""), {"is_active": True}) or existing
+            persona = self._sanitize_persona(existing)
+            persona["persona_source"] = "relation_preset"
+            return persona
+        persona = self.store.create_persona(
+            owner_id,
+            name=str(preset["label"]),
+            relation_type=str(preset["relation_type"]),
+            relation_code=code,
+            display_name=str(preset["label"]),
+            self_call="我",
+            user_call=str(preset.get("default_user_call") or "您"),
+            prompt_style=str(preset["prompt_style"]),
+            is_default=False,
+            is_active=True,
+        )
+        clean = self._sanitize_persona(persona)
+        clean["persona_source"] = "relation_preset"
+        return clean
 
     def update_persona(self, user_id: str, persona_id: str, payload: dict[str, Any] | None) -> dict[str, Any] | None:
         owner_id = self._require_user_id(user_id)
@@ -204,9 +381,14 @@ class PersonaService:
         user_id: str,
         *,
         persona_id: str = "",
+        relation_code: Any = None,
         session_id: str = "",
     ) -> dict[str, Any]:
         owner_id = self._require_user_id(user_id)
+        code = _coerce_relation_code(relation_code)
+        if code is not None:
+            return self.materialize_relation_persona(owner_id, code)
+
         explicit_persona_id = str(persona_id or "").strip()
         if explicit_persona_id:
             persona = self.get_persona(owner_id, explicit_persona_id)
@@ -250,6 +432,14 @@ class PersonaService:
         data = payload or {}
         current = existing or {}
         clean: dict[str, Any] = {}
+        current_relation_type = str(current.get("relation_type") or "").strip().lower()
+        raw_relation_type = str(data.get("relation_type", current_relation_type) or "").strip().lower()
+        relation_code = _coerce_relation_code(data.get("relation_code", current.get("relation_code")))
+        if relation_code is None:
+            relation_code = _relation_code_for_type(raw_relation_type)
+        preset = _preset_for_relation(relation_code, raw_relation_type)
+        if data.get("relation_code") not in (None, ""):
+            raw_relation_type = str(preset["relation_type"])
 
         text_fields = {
             "name": 80,
@@ -265,12 +455,12 @@ class PersonaService:
             raw = data.get(key, current.get(key, ""))
             value = str(raw or "").strip()
             if key == "relation_type":
-                value = value.lower()
+                value = (raw_relation_type or value).lower()
             if key == "display_name" and not value:
-                relation_type = str(data.get("relation_type", current.get("relation_type", "")) or "").strip().lower()
+                relation_type = str(raw_relation_type or data.get("relation_type", current.get("relation_type", "")) or "").strip().lower()
                 value = _RELATION_DISPLAY_NAMES.get(relation_type, "")
             if key == "prompt_style" and not value:
-                relation_type = str(data.get("relation_type", current.get("relation_type", "")) or "").strip().lower()
+                relation_type = str(raw_relation_type or data.get("relation_type", current.get("relation_type", "")) or "").strip().lower()
                 value = _RELATION_PROMPT_STYLES.get(relation_type, _RELATION_PROMPT_STYLES["family"])
             if key == "self_call" and not value:
                 value = "我"
@@ -285,6 +475,8 @@ class PersonaService:
             if key == "prompt_style" and len(value) > max_len:
                 raise ValueError("prompt_style_too_long")
             clean[key] = value
+
+        clean["relation_code"] = int(relation_code)
 
         if "display_name" in clean and not clean["display_name"]:
             clean["display_name"] = clean.get("name") or str(current.get("name") or "").strip()
@@ -450,13 +642,19 @@ class PersonaService:
         voice_provider = str(persona.get("voice_provider") or ("default" if not voice_id else "qwen3_tts"))
         avatar_id = str(persona.get("avatar_id") or "")
         avatar_provider = str(persona.get("avatar_provider") or ("default" if not avatar_id else "flashhead"))
+        relation_type = str(persona.get("relation_type") or "")
+        relation_code = _coerce_relation_code(persona.get("relation_code"))
+        preset = _preset_for_relation(relation_code, relation_type)
         return {
             "id": str(persona.get("id") or ""),
             "role_id": str(persona.get("id") or ""),
             "persona_id": str(persona.get("id") or ""),
             "user_id": str(persona.get("user_id") or ""),
             "name": str(persona.get("name") or ""),
-            "relation_type": str(persona.get("relation_type") or ""),
+            "relation_type": relation_type,
+            "relation_code": int(preset["relation_code"]),
+            "relation_symbol": str(preset["symbol"]),
+            "relation_label": str(preset["label"]),
             "display_name": str(persona.get("display_name") or ""),
             "self_call": str(persona.get("self_call") or "我"),
             "user_call": str(persona.get("user_call") or "您"),

@@ -632,7 +632,7 @@ class ChatGraph:
 
     @staticmethod
     def _scope_memory_answer_draft(state: ChatState) -> str:
-        if state.get('intent') != 'memory_query':
+        if not (state.get('memory_query') or int(state.get('memory_rounds') or 0) > 0):
             return ''
         conflicts = state.get('memory_conflicts') or ((state.get('memory_retrieved') or {}).get('conflicts') if isinstance(state.get('memory_retrieved'), dict) else [])
         if conflicts:
@@ -759,7 +759,7 @@ class ChatGraph:
         workflow.add_conditional_edges(
             'llm_decision_center',
             self._route_after_decision_center,
-            {'high_risk': 'high_risk_judge', 'continue': 'completeness_judge'},
+            {'high_risk': 'high_risk_judge', 'continue': 'completeness_judge', 'error': END},
         )
         workflow.add_conditional_edges(
             'completeness_judge',
@@ -1233,27 +1233,257 @@ class ChatGraph:
             'respond': '结合文本、情绪、UniTS、记忆和工具结果生成最终回复。',
         }.get(next_action, '生成最终回复。')
 
+    @staticmethod
+    def _react_observation_text(value: Any) -> str:
+        if not value:
+            return '无'
+        try:
+            return json.dumps(value, ensure_ascii=False)[:4000]
+        except Exception:
+            return str(value)[:4000]
+
+    def _build_react_decision_prompt(self, state: ChatState, text: str) -> str:
+        clock = format_clock_context()
+        persona_block = _persona_prompt_block(state.get('persona'))
+        memory_results = state.get('memory_results') if isinstance(state.get('memory_results'), dict) else {}
+        tool_results = state.get('tool_results') if isinstance(state.get('tool_results'), dict) else {}
+        sensor_risk = state.get('sensor_risk_context') if isinstance(state.get('sensor_risk_context'), dict) else {}
+        return (
+            '你是 ReACT决策中心。你只能决定下一步动作，不要直接输出自然语言正文。\n'
+            '不要预设意图，不要做关键词路由；请根据用户文本、上下文、工具说明和观察结果自己判断。\n'
+            '只输出一行 JSON，不要 Markdown。\n'
+            '可用 action：respond、retrieve_memory、use_tool、create_reminder、clarify、reject_high_risk。\n'
+            '可用工具：\n'
+            '- retrieve_memory: 查询用户长期/短期记忆；需要 memory_query。\n'
+            '- tavily_search: 查询实时、新闻、赛事、价格、政策等外部事实；需要 tool_query。\n'
+            '- mcp_content: 获取故事、防诈骗、音乐、健康科普、天气等内容服务；需要 tool_query。\n'
+            '- reminder.create: 创建或查询提醒；可用 action=create_reminder，或 use_tool + tool_name=reminder.create。\n'
+            'JSON 字段：action(str), reason(str), is_complete(bool), response_plan(str), '
+            'memory_query(str), tool_name(str), tool_query(str), tool_args(object), clarification_question(str)。\n'
+            '如果已有工具或记忆观察足够回答，请选择 respond；如果工具失败但你能诚实说明失败，也选择 respond。\n'
+            '如果无法产生合法动作，不要编造字段。\n'
+            f'当前系统时间: {clock}\n'
+            f'{persona_block}'
+            f'用户文本: {text}\n'
+            f'原始输入: {state.get("user_text", "")}\n'
+            f'情绪: {state.get("emotion", "neutral")}\n'
+            f'UniTS/传感器风险: {self._react_observation_text(sensor_risk)}\n'
+            f'已执行记忆观察: {self._react_observation_text(memory_results)}\n'
+            f'已执行工具观察: {self._react_observation_text(tool_results)}\n'
+            f'ReACT轮次: memory={int(state.get("memory_rounds") or 0)}/{REACT_MAX_MEMORY_ROUNDS}, '
+            f'tool={int(state.get("tool_rounds") or 0)}/{REACT_MAX_TOOL_ROUNDS}\n'
+        )
+
+    @staticmethod
+    def _react_error_payload(
+        *,
+        status: str,
+        phase: str,
+        error_code: str,
+        message: str,
+        recoverable: bool = False,
+    ) -> Dict[str, Any]:
+        return {
+            'decision_status': status,
+            'phase': phase,
+            'error_code': error_code,
+            'message': message,
+            'recoverable': recoverable,
+        }
+
+    def _mark_react_error(
+        self,
+        state: ChatState,
+        *,
+        status: str,
+        phase: str,
+        error_code: str,
+        message: str,
+        recoverable: bool = False,
+    ) -> ChatState:
+        payload = self._react_error_payload(
+            status=status,
+            phase=phase,
+            error_code=error_code,
+            message=message,
+            recoverable=recoverable,
+        )
+        state['react_error'] = payload
+        state['decision_status'] = status
+        state['need_memory'] = False
+        state['need_tool'] = False
+        state['need_external_search'] = False
+        state['response_draft'] = ''
+        state['response'] = ''
+        state['final_response'] = ''
+        state['decision_result'] = {
+            **dict(state.get('decision_result') or {}),
+            **payload,
+            'next_action': 'error',
+        }
+        state.setdefault('errors', []).append({'step': phase, 'error': message, 'error_code': error_code})
+        self._append_react_trace(state, phase, status='error', error_code=error_code, message=message)
+        return state
+
+    @staticmethod
+    def _normalize_react_tool_name(value: Any) -> str:
+        raw = str(value or '').strip().lower().replace('-', '_')
+        aliases = {
+            'tavily': 'tavily_search',
+            'tavily.search': 'tavily_search',
+            'search': 'tavily_search',
+            'web_search': 'tavily_search',
+            'content': 'mcp_content',
+            'content.search': 'mcp_content',
+            'mcp': 'mcp_content',
+            'reminder': 'reminder.create',
+            'reminder_create': 'reminder.create',
+            'create_reminder': 'reminder.create',
+            'reminder.action': 'reminder.create',
+        }
+        return aliases.get(raw, raw)
+
+    @staticmethod
+    def _tool_type_for_react_tool(tool_name: str) -> str:
+        if tool_name == 'tavily_search':
+            return 'tavily_search'
+        if tool_name == 'mcp_content':
+            return 'mcp_content'
+        if tool_name in {'reminder.create', 'action_executor'}:
+            return 'action_executor'
+        return 'none'
+
+    def _call_react_decision_llm(self, prompt: str) -> tuple[Optional[Dict[str, Any]], str, str]:
+        raw, meta = call_llm_with_retry(prompt, retries=1, interval_s=0)
+        obj = _json_object_from_llm_text(raw)
+        if obj is not None:
+            return obj, raw, meta
+        repair_prompt = (
+            f'{prompt}\n'
+            '上一次输出不是合法 JSON。请只把同一个决策修复成一行 JSON，不要解释。\n'
+            f'上一次输出: {str(raw or "")[:1200]}\n'
+        )
+        repaired, repair_meta = call_llm_with_retry(repair_prompt, retries=1, interval_s=0)
+        repaired_obj = _json_object_from_llm_text(repaired)
+        return repaired_obj, repaired, repair_meta
+
+    def _normalize_react_decision(self, obj: Mapping[str, Any], state: ChatState, text: str) -> tuple[Optional[Dict[str, Any]], str]:
+        action = str(obj.get('action') or obj.get('next_action') or '').strip().lower().replace('-', '_')
+        aliases = {
+            'answer': 'respond',
+            'final': 'respond',
+            'final_answer': 'respond',
+            'memory': 'retrieve_memory',
+            'search_memory': 'retrieve_memory',
+            'tool': 'use_tool',
+            'call_tool': 'use_tool',
+            'high_risk': 'reject_high_risk',
+            'emergency': 'reject_high_risk',
+            'ask_user': 'clarify',
+        }
+        action = aliases.get(action, action)
+        if action not in {'respond', 'retrieve_memory', 'use_tool', 'create_reminder', 'clarify', 'reject_high_risk'}:
+            return None, f'unsupported action: {action or "<empty>"}'
+
+        memory_rounds = int(state.get('memory_rounds') or 0)
+        tool_rounds = int(state.get('tool_rounds') or 0)
+        memory_observed = bool(state.get('memory_results') or state.get('memory_retrieved'))
+        tool_observed = bool(state.get('tool_results') or state.get('mcp_result') or state.get('search_context'))
+        decision: Dict[str, Any] = {
+            'decision_status': 'ok',
+            'normalized_text': text,
+            'action': action,
+            'reason': str(obj.get('reason') or '').strip(),
+            'is_complete': bool(obj.get('is_complete', True)),
+            'clarification_question': str(obj.get('clarification_question') or '').strip(),
+            'need_memory': False,
+            'memory_query': '',
+            'need_tool': False,
+            'tool_name': '',
+            'tool_type': 'none',
+            'tool_query': '',
+            'tool_args': dict(obj.get('tool_args') or {}) if isinstance(obj.get('tool_args'), Mapping) else {},
+            'risk_level': state.get('risk_level', 'normal'),
+            'risk_reason': state.get('risk_reason', ''),
+            'next_action': 'respond',
+            'response_plan': str(obj.get('response_plan') or self._build_response_plan('respond')).strip(),
+            'memory_rounds': memory_rounds,
+            'tool_rounds': tool_rounds,
+        }
+
+        if action == 'clarify':
+            question = decision['clarification_question']
+            if not question:
+                return None, 'clarify action requires clarification_question'
+            decision.update(
+                {
+                    'is_complete': False,
+                    'next_action': 'clarify',
+                    'response_plan': str(obj.get('response_plan') or self._build_response_plan('clarify')),
+                }
+            )
+            return decision, ''
+
+        if action == 'retrieve_memory':
+            if memory_rounds >= REACT_MAX_MEMORY_ROUNDS or memory_observed:
+                return None, 'memory round limit reached'
+            query = str(obj.get('memory_query') or obj.get('query') or text).strip()
+            if not query:
+                return None, 'retrieve_memory action requires memory_query'
+            decision.update(
+                {
+                    'need_memory': True,
+                    'memory_query': query,
+                    'next_action': 'retrieve_memory',
+                    'response_plan': str(obj.get('response_plan') or self._build_response_plan('retrieve_memory')),
+                }
+            )
+            return decision, ''
+
+        if action in {'use_tool', 'create_reminder'}:
+            if tool_rounds >= REACT_MAX_TOOL_ROUNDS or tool_observed:
+                return None, 'tool round limit reached'
+            tool_name = 'reminder.create' if action == 'create_reminder' else self._normalize_react_tool_name(obj.get('tool_name') or obj.get('tool'))
+            tool_type = self._tool_type_for_react_tool(tool_name)
+            if tool_type == 'none':
+                return None, f'unsupported tool_name: {tool_name or "<empty>"}'
+            query = str(obj.get('tool_query') or obj.get('query') or text).strip()
+            if not query and tool_type != 'action_executor':
+                return None, f'{tool_name} requires tool_query'
+            decision.update(
+                {
+                    'need_tool': True,
+                    'tool_name': tool_name,
+                    'tool_type': tool_type,
+                    'tool_query': query or text,
+                    'next_action': 'use_tool',
+                    'response_plan': str(obj.get('response_plan') or self._build_response_plan('use_tool')),
+                }
+            )
+            return decision, ''
+
+        if action == 'reject_high_risk':
+            decision.update(
+                {
+                    'risk_level': 'high',
+                    'risk_reason': decision['reason'] or 'llm_high_risk_decision',
+                    'next_action': 'high_risk',
+                    'response_plan': str(obj.get('response_plan') or self._build_response_plan('high_risk')),
+                }
+            )
+            return decision, ''
+
+        decision['next_action'] = 'respond'
+        decision['response_plan'] = str(obj.get('response_plan') or self._build_response_plan('respond'))
+        return decision, ''
+
     def _llm_decision_center_node(self, state: ChatState) -> ChatState:
         """final ReACT 统一决策中心。
 
-        当前实现复用已有结构化意图槽位能力作为决策中心内部能力；图上不再把
-        intent_slot 作为固定前置节点。该节点一次性写出完整性、记忆、工具、
-        风险和下一步动作，失败时走规则 fallback。
+        该节点只调用 LLM 产出结构化 ReACT 动作，不再复用 intent/slot
+        提取器，也不使用关键词工具路由。
         """
-        if not state.get('intent_result_after_validation'):
-            try:
-                state = self._intent_slot_node(state)
-            except Exception as exc:
-                logger.exception('llm_decision_center intent fallback session=%s err=%s', state.get('session_id'), exc)
-                state.setdefault('errors', []).append({'step': 'llm_decision_center.intent_slot', 'error': str(exc)})
-                state['intent'] = 'chat'
-                state['slots'] = {}
-                state['missing_slots'] = []
-                state['need_clarification'] = False
-        self._rescue_compound_request_intent(state)
         text = state.get('normalized_text') or state.get('user_text') or ''
-        memory_rounds = int(state.get('memory_rounds') or 0)
-        tool_rounds = int(state.get('tool_rounds') or 0)
         high_risk, risk_reason = self._detect_high_risk(state, text)
         if high_risk:
             state['risk_level'] = 'high'
@@ -1261,64 +1491,81 @@ class ChatGraph:
             state['high_risk_intervention'] = True
         elif not state.get('risk_level') or state.get('risk_level') == 'low':
             state['risk_level'] = 'normal'
-        is_complete = not bool(state.get('missing_slots') or state.get('need_clarification'))
-        retrieved_state = state.get('memory_retrieved')
-        memory_already_injected = bool(
-            state.get('memory_results')
-            or (isinstance(retrieved_state, dict) and bool(retrieved_state) and not retrieved_state.get('skipped'))
-        )
-        tool_already_injected = bool(state.get('tool_results') or state.get('mcp_result') or state.get('search_context'))
-        stopped_by_round_limit = ''
-        need_memory = False
-        need_tool = False
-        memory_requested = bool(state.get('intent') == 'memory_query' or self._should_retrieve_memory(text))
-        if not high_risk and is_complete and memory_requested:
-            if memory_rounds < REACT_MAX_MEMORY_ROUNDS and not memory_already_injected:
-                need_memory = True
-            elif not memory_already_injected:
-                stopped_by_round_limit = 'memory'
-        if not high_risk and is_complete and not need_memory and not memory_requested and self._should_use_external_tool(text, state):
-            if tool_rounds < REACT_MAX_TOOL_ROUNDS and not tool_already_injected:
-                need_tool = True
-            elif not tool_already_injected:
-                stopped_by_round_limit = 'tool'
+        prompt = self._build_react_decision_prompt(state, str(text))
+        try:
+            obj, raw, meta = self._call_react_decision_llm(prompt)
+        except Exception as exc:
+            logger.exception('react decision llm failed session=%s err=%s', state.get('session_id'), exc)
+            state['llm_decision_error'] = str(exc)
+            return self._mark_react_error(
+                state,
+                status='llm_error',
+                phase='react.decision',
+                error_code='LLM_DECISION_FAILED',
+                message=str(exc),
+                recoverable=True,
+            )
+        state['llm_decision_raw'] = str(raw or '')
+        if obj is None:
+            state['llm_decision_error'] = 'invalid json decision'
+            return self._mark_react_error(
+                state,
+                status='invalid_llm_decision',
+                phase='react.decision',
+                error_code='INVALID_LLM_DECISION',
+                message='LLM did not return a valid ReACT decision JSON',
+                recoverable=True,
+            )
+        decision, validation_error = self._normalize_react_decision(obj, state, str(text))
+        if decision is None:
+            code = 'REACT_MAX_ROUNDS' if 'round limit' in validation_error else 'INVALID_LLM_DECISION'
+            status = 'max_rounds' if code == 'REACT_MAX_ROUNDS' else 'invalid_llm_decision'
+            return self._mark_react_error(
+                state,
+                status=status,
+                phase='react.decision',
+                error_code=code,
+                message=validation_error,
+                recoverable=(code != 'REACT_MAX_ROUNDS'),
+            )
         if high_risk:
-            next_action = 'high_risk'
-        elif not is_complete:
-            next_action = 'clarify'
-        elif need_memory:
-            next_action = 'retrieve_memory'
-        elif need_tool:
-            next_action = 'use_tool'
-        else:
-            next_action = 'respond'
-
-        decision = {
-            'normalized_text': text,
-            'intent': state.get('intent', 'chat'),
-            'slots': state.get('slots', {}),
-            'is_complete': is_complete,
-            'clarification_question': state.get('clarification_question', ''),
-            'need_memory': need_memory,
-            'memory_query': text if need_memory else state.get('memory_query', ''),
-            'need_tool': need_tool,
-            'tool_hint': self._build_tool_hint(text, state),
-            'tool_type': state.get('tool_type', ''),
-            'tool_query': text if need_tool else state.get('tool_query', ''),
-            'risk_level': state.get('risk_level', 'normal'),
-            'risk_reason': state.get('risk_reason', ''),
-            'next_action': next_action,
-            'response_plan': self._build_response_plan(next_action),
-            'memory_rounds': memory_rounds,
-            'tool_rounds': tool_rounds,
-        }
-        if stopped_by_round_limit:
-            decision['stopped_by_round_limit'] = stopped_by_round_limit
+            decision['risk_level'] = 'high'
+            decision['risk_reason'] = risk_reason
+            decision['next_action'] = 'high_risk'
+            decision['response_plan'] = self._build_response_plan('high_risk')
+        decision['llm_meta'] = meta
         state['decision_result'] = decision
-        state['is_complete'] = is_complete
-        state['need_memory'] = need_memory
+        state['decision_status'] = 'ok'
+        state['react_error'] = {}
+        state['is_complete'] = bool(decision.get('is_complete', True))
+        state['need_memory'] = bool(decision.get('need_memory'))
         state['memory_query'] = decision['memory_query']
-        state['need_tool'] = need_tool
+        state['need_tool'] = bool(decision.get('need_tool'))
+        state['need_external_search'] = bool(decision.get('need_tool'))
+        if state['need_tool']:
+            state['tool_name'] = str(decision.get('tool_name') or '')
+            state['tool_type'] = str(decision.get('tool_type') or 'none')
+            state['tool_query'] = str(decision.get('tool_query') or '')
+            state['tool_needed'] = state['tool_name'] or state['tool_type'] or 'none'
+            state['tool_args'] = dict(decision.get('tool_args') or {})
+        elif not (state.get('tool_results') or state.get('mcp_result')):
+            state['tool_name'] = ''
+            state['tool_type'] = 'none'
+            state['tool_query'] = ''
+            state['tool_needed'] = 'none'
+            state['tool_args'] = {}
+        if decision.get('next_action') == 'clarify':
+            state['need_clarification'] = True
+            state['missing_slots'] = ['llm_clarification']
+            state['clarification_question'] = str(decision.get('clarification_question') or '')
+        else:
+            state['need_clarification'] = False
+            state['missing_slots'] = []
+            state['clarification_question'] = ''
+        if decision.get('next_action') == 'high_risk':
+            state['risk_level'] = 'high'
+            state['risk_reason'] = str(decision.get('risk_reason') or 'llm_high_risk_decision')
+            state['high_risk_intervention'] = True
         state['response_plan'] = decision['response_plan']
         state['flow_version'] = 'final_react'
         state['final_react_enabled'] = True
@@ -1326,12 +1573,13 @@ class ChatGraph:
         self._append_react_trace(
             state,
             'llm_decision_center',
-            next_action=next_action,
-            is_complete=is_complete,
-            need_memory=need_memory,
-            need_tool=need_tool,
+            next_action=decision.get('next_action'),
+            is_complete=state['is_complete'],
+            need_memory=state['need_memory'],
+            need_tool=state['need_tool'],
+            tool_type=state.get('tool_type', 'none'),
             risk_level=state.get('risk_level', 'normal'),
-            stopped_by_round_limit=stopped_by_round_limit,
+            decision_status='ok',
         )
         logger.info(
             'final_react llm_decision_center session=%s graph=%s decision=%s',
@@ -1468,15 +1716,54 @@ class ChatGraph:
         next_query = query if weather_query else _next_research_query(question, resolved_facts, _missing_required_facts(question, resolved_facts), []) or query
         stopped_by = ''
         answerability: Dict[str, Any] = {}
+        time_focus = {} if weather_query else resolve_relative_date_focus(question)
+
+        def _apply_time_focus_guard(current: Mapping[str, Any]) -> Dict[str, Any]:
+            guarded = dict(current or {})
+            if not time_focus:
+                return guarded
+            guarded['temporal_focus'] = dict(time_focus)
+            if evidence_supports_time_focus(evidence_items, time_focus):
+                return guarded
+            resolved_facts.pop('answer', None)
+            resolved_facts.pop('final_answer', None)
+            missing = list(_missing_required_facts(question, resolved_facts))
+            missing.extend(str(item) for item in (guarded.get('missing_facts') or []) if item)
+            temporal_missing = f"temporal_evidence:{time_focus.get('iso_date') or ''}".rstrip(':')
+            if temporal_missing:
+                missing.append(temporal_missing)
+            deduped_missing: List[str] = []
+            seen_missing: set = set()
+            for item in missing:
+                key = str(item or '').strip()
+                if key and key not in seen_missing:
+                    seen_missing.add(key)
+                    deduped_missing.append(key)
+            guarded.update(
+                {
+                    'can_answer': False,
+                    'answer': '',
+                    'confidence': 'low',
+                    'missing_facts': deduped_missing,
+                }
+            )
+            return guarded
 
         for step_index in range(1, REACT_MAX_RESEARCH_STEPS + 1):
             next_query = str(next_query or '').strip()
+            if next_query and not weather_query:
+                next_query = enrich_search_query_with_time_focus(next_query, question)
             if not next_query:
                 stopped_by = 'no_next_query'
                 break
             if next_query in previous_queries:
                 next_query = _next_research_query(question, resolved_facts, _missing_required_facts(question, resolved_facts), previous_queries)
+                if next_query and not weather_query:
+                    next_query = enrich_search_query_with_time_focus(next_query, question)
                 if not next_query:
+                    stopped_by = 'duplicate_query'
+                    break
+                if next_query in previous_queries:
                     stopped_by = 'duplicate_query'
                     break
             previous_queries.append(next_query)
@@ -1489,7 +1776,7 @@ class ChatGraph:
             step_evidence = _research_evidence_items(result, next_query, limit=TAVILY_MAX_RESULTS)
             evidence_items.extend(step_evidence)
             resolved_facts = _extract_research_facts(question, evidence_items, resolved_facts)
-            answerability = _research_answerability(question, resolved_facts, evidence_items)
+            answerability = _apply_time_focus_guard(_research_answerability(question, resolved_facts, evidence_items))
 
             llm_decision = self._llm_research_decision(question, resolved_facts, evidence_items, step_index, previous_queries)
             llm_facts = llm_decision.get('resolved_facts') if isinstance(llm_decision.get('resolved_facts'), dict) else {}
@@ -1504,6 +1791,7 @@ class ChatGraph:
                 answerability['answer'] = resolved_facts['final_answer']
                 answerability['confidence'] = str(llm_decision.get('confidence') or answerability.get('confidence') or 'medium')
                 answerability['missing_facts'] = []
+                answerability = _apply_time_focus_guard(answerability)
             missing = list(answerability.get('missing_facts') or _missing_required_facts(question, resolved_facts))
             research_trace.append(
                 {
@@ -1515,6 +1803,7 @@ class ChatGraph:
                     'resolved_facts': dict(resolved_facts),
                     'missing_facts': missing,
                     'can_answer': bool(answerability.get('can_answer')),
+                    'temporal_focus': dict(time_focus) if time_focus else {},
                     'next_query': str(llm_decision.get('next_query') or ''),
                     'error': result.get('error') or '',
                 }
@@ -1531,7 +1820,9 @@ class ChatGraph:
                 stopped_by = 'max_research_steps'
 
         if not answerability:
-            answerability = _research_answerability(question, resolved_facts, evidence_items, stopped_by=stopped_by)
+            answerability = _apply_time_focus_guard(_research_answerability(question, resolved_facts, evidence_items, stopped_by=stopped_by))
+        else:
+            answerability = _apply_time_focus_guard(answerability)
         answerability['stopped_by'] = stopped_by or answerability.get('stopped_by') or ''
         merged_payload['queries'] = list(previous_queries)
         merged_payload['ok'] = bool((merged_payload.get('ok') and (merged_payload.get('answer') or merged_payload.get('results'))) or evidence_items)
@@ -1586,7 +1877,12 @@ class ChatGraph:
         weather_query = self._weather_query_from_state(state)
         if weather_query:
             query = weather_query
-            state['tool_query'] = query
+        elif query:
+            query = enrich_search_query_with_time_focus(
+                query,
+                str(state.get('user_text') or state.get('normalized_text') or ''),
+            )
+        state['tool_query'] = query
         state['mcp_search_query'] = query
         research = self._run_iterative_research(state, query)
         result = research['payload']
@@ -1667,10 +1963,20 @@ class ChatGraph:
         return state
 
     def _route_after_decision_center(self, state: ChatState) -> str:
+        if state.get('react_error') or (state.get('decision_result') or {}).get('decision_status') not in (None, '', 'ok'):
+            return 'error'
         return 'high_risk' if (state.get('decision_result') or {}).get('next_action') == 'high_risk' else 'continue'
 
     def _route_after_completeness(self, state: ChatState) -> str:
-        return 'complete' if state.get('is_complete', True) else 'clarify'
+        decision = state.get('decision_result') if isinstance(state.get('decision_result'), dict) else {}
+        next_action = str(decision.get('next_action') or decision.get('action') or '').strip().lower()
+        if state.get('need_clarification') or next_action == 'clarify':
+            return 'clarify'
+        if state.get('is_complete', True):
+            return 'complete'
+        if state.get('need_memory') or state.get('need_tool') or next_action in {'retrieve_memory', 'use_tool', 'create_reminder'}:
+            return 'complete'
+        return 'clarify'
 
     def _route_after_memory_need(self, state: ChatState) -> str:
         return 'retrieve_memory' if state.get('need_memory') else 'skip_memory'
@@ -1982,7 +2288,7 @@ class ChatGraph:
             summary_bits.append(f"最近对话共有{len(short_term)}条短期记忆。")
         summary = '；'.join(summary_bits) if summary_bits else '暂无长期记忆命中。'
         scope_memory_answer = {}
-        if state.get('intent') == 'memory_query' and hasattr(self._mem0, 'answer_memory_query'):
+        if (state.get('memory_query') or state.get('need_memory')) and hasattr(self._mem0, 'answer_memory_query'):
             answer_question = str(classifier_text or raw_query or query or '').strip()
             try:
                 scope_memory_answer = dict(self._mem0.answer_memory_query(session_id, answer_question))
@@ -2030,88 +2336,49 @@ class ChatGraph:
         return state
 
     def _tool_router_node(self, state: ChatState) -> ChatState:
-        """final ReACT 工具路由：只在决策中心要求 use_tool 后执行。"""
-        text_for_risk = state.get('normalized_text') or state.get('user_text', '')
-        high_risk_words = ['救命', '胸口剧痛', '胸口很痛', '胸口闷', '呼吸困难', '喘不过气', '喘不上气', '晕倒', '摔倒', '失去意识', '不想活了', '想自杀']
-        sensor_risk = str((((state.get('sensor_risk_context') or {}).get('final_sensor_risk') or {}).get('risk_level')) or '').lower()
-        units_high = sensor_risk in {'high', 'critical', 'emergency'} or any(
-            str((item or {}).get('severity', '')).lower() in {'high', 'critical'} if isinstance(item, dict) else 'critical' in str(item).lower()
-            for item in (state.get('units_alerts') or [])
-        )
-        text_high_risk = any(k in text_for_risk for k in high_risk_words) and not self._looks_like_low_intensity_health_consult(text_for_risk)
-        if text_high_risk or units_high:
+        """final ReACT 工具路由：只执行 LLM 决策中心指定的工具。"""
+        react_decision = state.get('decision_result') if isinstance(state.get('decision_result'), dict) else {}
+        tool_name = self._normalize_react_tool_name(react_decision.get('tool_name') or state.get('tool_name'))
+        tool_type = self._tool_type_for_react_tool(tool_name)
+        query = str(
+            react_decision.get('tool_query')
+            or state.get('tool_query')
+            or state.get('normalized_text')
+            or state.get('user_text')
+            or ''
+        ).strip()
+        if tool_type == 'tavily_search' and query:
+            query = enrich_search_query_with_time_focus(
+                query,
+                str(state.get('user_text') or state.get('normalized_text') or ''),
+            )
+        if not react_decision.get('need_tool') or tool_type == 'none':
             decision = {
                 'need_external_search': False,
                 'tool_needed': 'none',
                 'search_query': '',
-                'reason': 'high_risk_priority_skip_tools',
+                'reason': react_decision.get('reason') or 'llm_selected_no_tool',
                 'append_time_context': False,
                 'max_results': TAVILY_MAX_RESULTS,
-                'intent': canonicalize_intent(state.get('intent', 'chat')),
             }
-            state['high_risk_intervention'] = True
-            state['risk_level'] = 'high'
         else:
-            react_decision = state.get('decision_result') if isinstance(state.get('decision_result'), dict) else {}
-            hint = str(react_decision.get('tool_hint') or self._build_tool_hint(text_for_risk, state))
-            tool_slots = state.get('slots', {}) if isinstance(state.get('slots'), dict) else {}
-            default_weather_city = self._default_city
-            if canonicalize_intent(state.get('intent', 'chat')) == 'weather_query':
-                session_id = str(state.get('session_id') or 'default')
-                slot_city = str(tool_slots.get('city') or tool_slots.get('location') or '').strip()
-                if not slot_city:
-                    default_weather_city = self._resolve_default_weather_city(session_id)
-                elif not state.get('weather_city_source') and slot_city not in str(state.get('user_text') or ''):
-                    residence_city = self._extract_city_from_recent_memory(session_id)
-                    if residence_city and _normalize_city_text(residence_city) == _normalize_city_text(slot_city):
-                        state['weather_city_source'] = 'memory_residence'
-            decision = build_search_decision(
-                state.get('intent', 'chat'),
-                tool_slots,
-                state.get('user_text', ''),
-                state.get('normalized_text', ''),
-                default_city=default_weather_city,
-            )
-            weather_search_query = self._weather_query_from_state(state)
-            if hint == 'action_executor':
-                decision.update(
-                    {
-                        'need_external_search': True,
-                        'tool_needed': 'action_executor',
-                        'search_query': text_for_risk,
-                        'reason': 'react_action_request',
-                        'append_time_context': False,
-                    }
-                )
-            elif hint == 'mcp_content':
-                decision.update(
-                    {
-                        'need_external_search': True,
-                        'tool_needed': 'mcp_content',
-                        'search_query': weather_search_query or text_for_risk,
-                        'reason': 'react_mcp_content_request',
-                        'append_time_context': False,
-                    }
-                )
-            elif hint == 'tavily_search':
-                decision.update(
-                    {
-                        'need_external_search': True,
-                        'tool_needed': 'tavily_search',
-                        'search_query': weather_search_query or str(decision.get('search_query') or text_for_risk).strip(),
-                        'reason': 'react_tavily_request',
-                        'append_time_context': True,
-                    }
-                )
-            if weather_search_query and decision.get('tool_needed') in {'tavily_search', 'mcp_content', 'weather_lookup', 'content.weather.search'}:
-                decision['search_query'] = weather_search_query
+            decision = {
+                'need_external_search': True,
+                'tool_needed': tool_name,
+                'search_query': query,
+                'reason': react_decision.get('reason') or 'llm_react_tool_request',
+                'append_time_context': bool(react_decision.get('append_time_context', False)),
+                'max_results': int(react_decision.get('max_results') or TAVILY_MAX_RESULTS),
+                'tool_args': dict(react_decision.get('tool_args') or {}) if isinstance(react_decision.get('tool_args'), Mapping) else {},
+            }
         state['tool_router_decision'] = decision
         state['need_external_search'] = bool(decision.get('need_external_search'))
         state['need_tool'] = bool(decision.get('need_external_search'))
         state['tool_needed'] = str(decision.get('tool_needed') or 'none')
-        state['tool_type'] = 'tavily_search' if state['tool_needed'] == 'tavily_search' else ('mcp_content' if state['tool_needed'] in {'mcp_content', 'weather_lookup'} or state['tool_needed'].startswith('content.') else ('action_executor' if state['tool_needed'] == 'action_executor' else 'none'))
+        state['tool_type'] = tool_type if state['need_tool'] else 'none'
         state['tool_name'] = state['tool_needed']
         state['tool_query'] = str(decision.get('search_query') or '')
+        state['tool_args'] = dict(decision.get('tool_args') or {}) if isinstance(decision.get('tool_args'), Mapping) else {}
         state['external_search_failed'] = False
         self._append_react_trace(state, 'tool_router', tool_type=state.get('tool_type'), query=state.get('tool_query'), reason=decision.get('reason'))
         route = list(state.get('route') or [])
@@ -2138,8 +2405,13 @@ class ChatGraph:
         )
         assistant_text = state.get('response', '') or state.get('response_draft', '')
         if not assistant_text:
-            assistant_text = '我听到了。'
-            state['response'] = assistant_text
+            state['memory_written'] = bool(state.get('memory_written', False))
+            try:
+                self._update_working_context_after_turn(state)
+            except Exception as exc:
+                logger.exception('working context update failed session=%s err=%s', session_id, exc)
+                state['working_context_after'] = self._working_context_snapshot(session_id)
+            return state
         state['clarification_question'] = ''
         state['need_clarification'] = False
         state['pending_clarification'] = {}
@@ -2301,6 +2573,19 @@ class ChatGraph:
             query = str(tool_decision.get('search_query') or normalized or user_text).strip()
             tool_name = str(tool_decision.get('tool_needed') or 'content.search')
             max_results = int(tool_decision.get('max_results') or TAVILY_MAX_RESULTS)
+            return {
+                'should_call': state.get('tool_type') == 'mcp_content',
+                'reason': str(tool_decision.get('reason') or 'llm_react_tool_request'),
+                'provider': 'tavily',
+                'tool_name': tool_name,
+                'query': query,
+                'max_results': max_results,
+                'intent': intent,
+                'action_type': action_type,
+                'slots': dict(slots),
+                'need_external_search': bool(tool_decision.get('need_external_search')),
+                'tool_args': dict(tool_decision.get('tool_args') or {}) if isinstance(tool_decision.get('tool_args'), Mapping) else {},
+            }
         raw_for_content = ' '.join(str(state.get(k) or '') for k in ('user_text', 'raw_text', 'raw_user_input', 'asr_text'))
         if any(k in raw_for_content for k in ('防诈骗', '反诈')):
             query = raw_for_content.strip() or user_text
@@ -2379,6 +2664,9 @@ class ChatGraph:
         只有在决策中心判定 respond 或高风险干预后才生成回复；不会在这里再
         触发记忆检索或 Tavily 搜索。
         """
+        if state.get('react_error'):
+            self._append_react_trace(state, 'response_generator', status='skipped', reason='react_error')
+            return state
         if not state.get('response_draft'):
             tool_results = state.get('tool_results') if isinstance(state.get('tool_results'), dict) else {}
             reminder_hint = ''
@@ -2392,8 +2680,12 @@ class ChatGraph:
                     or '先不要慌，马上停下手里的事，坐下或躺下慢慢呼吸。请立刻联系家属或护理中心，情况紧急就拨打120。'
                 )
             elif tool_results.get('ok') is False:
-                state['response_draft'] = '我这边暂时没拿到可靠的最新信息，先不乱说。你可以稍后再问我一次，或者把问题说得更具体一点。'
-            elif tool_results.get('tool_type') == 'tavily_search' and (tool_results.get('answerability') or {}).get('can_answer') is False:
+                state['response_draft'] = self._tool_failure_response_text(state)
+            elif (
+                tool_results.get('tool_type') == 'tavily_search'
+                and tool_results.get('ok') is not False
+                and (tool_results.get('answerability') or {}).get('can_answer') is False
+            ):
                 missing = '、'.join(str(x) for x in ((tool_results.get('answerability') or {}).get('missing_facts') or []))
                 state['response_draft'] = f'我查到了一些相关资料，但还缺少{missing or "关键事实"}的可靠证据，所以不能确定最终答案。'
             elif (
@@ -2404,13 +2696,6 @@ class ChatGraph:
                 and str(tool_results.get('fact_answer') or '').strip()
             ):
                 state['response_draft'] = _to_simplified_chinese(str(tool_results.get('fact_answer') or '').strip())
-            elif state.get('memory_results') and (state.get('memory_results') or {}).get('ok') is False:
-                state['response_draft'] = '我这边暂时没法读取之前的记忆，所以不能乱猜你以前说过什么。你可以再告诉我一次，我会继续陪你聊。'
-            elif state.get('memory_results') and not (state.get('memory_results') or {}).get('items') and (
-                state.get('intent') == 'memory_query'
-                or self._should_retrieve_memory(state.get('normalized_text') or state.get('user_text') or '')
-            ):
-                state['response_draft'] = '我认真找了一下，目前还没有找到你之前说过的相关记忆。你可以再告诉我一次，我会尽量记住。'
         if not state.get('response_draft'):
             clock = format_clock_context()
             prompt = self._build_prompt(
@@ -2436,6 +2721,8 @@ class ChatGraph:
                 ):
                     missing = '、'.join(str(x) for x in ((tool_results.get('answerability') or {}).get('missing_facts') or []))
                     answer = f'我查到了一些相关资料，但还缺少{missing or "关键事实"}的可靠证据，所以不能确定最终答案。'
+                if not str(answer or '').strip():
+                    raise RuntimeError('empty llm response')
                 state['response_draft'] = answer
                 state['decision_result'] = {
                     **dict(state.get('decision_result') or {}),
@@ -2443,12 +2730,15 @@ class ChatGraph:
                     'response_draft': answer,
                 }
             except Exception as exc:
-                logger.warning('response_generator fallback session=%s err=%s', state.get('session_id'), exc)
-                state.setdefault('errors', []).append({'step': 'response_generator', 'error': str(exc)})
-                if (state.get('tool_results') or {}).get('ok') is False:
-                    state['response_draft'] = '我这边暂时没拿到可靠的最新信息，先不乱说。你可以稍后再问我一次。'
-                else:
-                    state['response_draft'] = self._fallback_response_text(state)
+                logger.warning('response_generator failed session=%s err=%s', state.get('session_id'), exc)
+                return self._mark_react_error(
+                    state,
+                    status='llm_error',
+                    phase='response_generator',
+                    error_code='LLM_RESPONSE_FAILED',
+                    message=str(exc),
+                    recoverable=True,
+                )
         reminder_precheck = state.get('reminder_precheck') if isinstance(state.get('reminder_precheck'), dict) else {}
         tool_results = state.get('tool_results') if isinstance(state.get('tool_results'), dict) else {}
         if (
@@ -2467,6 +2757,15 @@ class ChatGraph:
             state,
             str(state.get('user_text') or ''),
         )
+        if not str(state.get('response_draft') or '').strip():
+            return self._mark_react_error(
+                state,
+                status='llm_error',
+                phase='response_generator',
+                error_code='LLM_RESPONSE_EMPTY',
+                message='LLM response is empty',
+                recoverable=True,
+            )
         if state.get('response'):
             state['response'] = _ensure_assistant_output_style(
                 state.get('response', ''),
@@ -2474,7 +2773,7 @@ class ChatGraph:
                 str(state.get('user_text') or ''),
             )
         if not state.get('response'):
-            state['response'] = state.get('response_draft', '已收到您的请求。')
+            state['response'] = state.get('response_draft', '')
         state['response'] = _ensure_assistant_output_style(
             state.get('response', ''),
             state,
@@ -2493,6 +2792,31 @@ class ChatGraph:
             if step.startswith('response_generator'):
                 return True
         return False
+
+    @staticmethod
+    def _answer_acknowledges_tool_failure(answer: str) -> bool:
+        text = str(answer or '')
+        if not text.strip():
+            return False
+        return any(
+            hint in text
+            for hint in (
+                '暂时',
+                '没有拿到',
+                '没拿到',
+                '未拿到',
+                '没查到',
+                '查不到',
+                '无法获取',
+                '获取不到',
+                '不能确定',
+                '不确定',
+                '可靠',
+                '最新信息',
+                '稍后',
+                '失败',
+            )
+        )
 
     @staticmethod
     def _weather_result_text(tool_results: Mapping[str, Any]) -> str:
@@ -2604,6 +2928,10 @@ class ChatGraph:
         return f'我这次没有拿到可靠的{city}天气结果，刚才查偏了。'
 
     @staticmethod
+    def _tool_failure_response_text(state: ChatState) -> str:
+        return '对不起，这次联网搜索失败了'
+
+    @staticmethod
     def _fallback_response_text(state: ChatState) -> str:
         intent = canonicalize_intent(state.get('intent', 'chat'))
         slots = state.get('slots') if isinstance(state.get('slots'), dict) else {}
@@ -2628,7 +2956,7 @@ class ChatGraph:
                 tool_results.get('message_hint') or data.get('message_hint')
             ):
                 return str(tool_results.get('message_hint') or data.get('message_hint') or '')
-            return '我这边暂时没拿到可靠结果，先不乱说。你可以稍后再问一次，或者把问题说得更具体一点。'
+            return ChatGraph._tool_failure_response_text(state)
         if state.get('memory_results') and not (state.get('memory_results') or {}).get('items'):
             return '我认真找了一下，目前还没有找到你之前说过的相关记忆。你可以再告诉我一次，我会尽量记住。'
         return '你刚才说的我收到了，我们可以接着聊这个。'
@@ -3061,13 +3389,54 @@ class ChatGraph:
 
     def _action_node(self, state: ChatState) -> ChatState:
         """动作执行节点：普通动作 / 高风险干预。"""
-        plan = self._action_executor.execute(state)
+        decision = state.get('decision_result') if isinstance(state.get('decision_result'), dict) else {}
+        tool_name = self._normalize_react_tool_name(decision.get('tool_name') or state.get('tool_name'))
+        if tool_name == 'reminder.create':
+            reminder_text = str(decision.get('tool_query') or state.get('tool_query') or state.get('normalized_text') or state.get('user_text') or '').strip()
+            if self._reminder_tool is None:
+                plan = {
+                    'ok': False,
+                    'action_type': 'mcp_reminder',
+                    'tool_type': 'action_executor',
+                    'tool_name': tool_name,
+                    'result': '',
+                    'message_hint': '',
+                    'error': 'reminder_tool_unavailable',
+                }
+            else:
+                reminder_user_id = resolve_session_id(str(state.get('session_id') or 'default'))
+                plan = dict(
+                    self._reminder_tool.execute(
+                        'dispatch_text',
+                        {
+                            'user_id': reminder_user_id,
+                            'session_id': reminder_user_id,
+                            'text': reminder_text,
+                            'tool_args': dict(decision.get('tool_args') or {}) if isinstance(decision.get('tool_args'), Mapping) else {},
+                        },
+                    )
+                )
+                plan.setdefault('ok', True)
+                plan.setdefault('action_type', 'mcp_reminder')
+                plan.setdefault('tool_type', 'action_executor')
+                plan.setdefault('tool_name', tool_name)
+        elif state.get('risk_level') == 'high' or state.get('high_risk_intervention'):
+            plan = self._action_executor.execute(state)
+        else:
+            plan = {
+                'ok': False,
+                'action_type': 'unsupported_action_tool',
+                'tool_type': 'action_executor',
+                'tool_name': tool_name or 'action_executor',
+                'result': '',
+                'error': f'unsupported action tool: {tool_name or "action_executor"}',
+            }
         state['action_plan'] = plan
         state['action_result'] = plan.get('result', '')
-        if plan.get('action_type') == 'mcp_reminder':
+        if plan.get('action_type') == 'mcp_reminder' or tool_name == 'reminder.create':
             structured = dict(plan)
             structured.setdefault('tool_type', 'mcp_reminder')
-            structured.setdefault('tool_name', 'MCP Reminder Tool')
+            structured.setdefault('tool_name', tool_name or 'MCP Reminder Tool')
             structured.setdefault('summary', structured.get('message_hint') or structured.get('result') or '')
             state['tool_results'] = structured
             state['mcp_result'] = structured
@@ -3118,6 +3487,11 @@ class ChatGraph:
             'emotion': 'neutral',
             'intent': 'chat',
             'slots': {},
+            'decision_result': {},
+            'decision_status': 'ok',
+            'react_error': {},
+            'llm_decision_raw': '',
+            'llm_decision_error': '',
             'missing_slots': [],
             'weather_city_source': '',
             'need_clarification': False,
@@ -3177,6 +3551,7 @@ class ChatGraph:
             'tool_type': 'none',
             'tool_name': '',
             'tool_query': '',
+            'tool_args': {},
             'tool_results': {},
             'tool_rounds': 0,
             'research_trace': [],
@@ -3246,6 +3621,10 @@ class ChatGraph:
             'final_react_enabled': bool(state.get('final_react_enabled', True)),
             'graph_source': state.get('graph_source', 'cognitive_module.main.ChatGraph'),
             'decision_result': state.get('decision_result', {}),
+            'decision_status': state.get('decision_status', (state.get('decision_result') or {}).get('decision_status', 'ok')),
+            'react_error': state.get('react_error', {}),
+            'llm_decision_raw': state.get('llm_decision_raw', ''),
+            'llm_decision_error': state.get('llm_decision_error', ''),
             'tts_audio_url': state.get('tts_audio_url', ''),
             'tts_audio_urls': state.get('tts_audio_urls', []),
             'tts_text': state.get('tts_text', ''),
@@ -3282,11 +3661,16 @@ class ChatGraph:
             'high_risk_notification': state.get('high_risk_notification', {}),
             'mcp_context': state.get('mcp_context', ''),
             'tool_router_decision': state.get('tool_router_decision', {}),
-            'need_external_search': state.get('need_external_search', False),
+            'need_external_search': bool(
+                state.get('need_external_search', False)
+                or int(state.get('tool_rounds') or 0) > 0
+                or state.get('tool_type') in {'tavily_search', 'mcp_content', 'action_executor'}
+            ),
             'need_tool': state.get('need_tool', False),
             'tool_type': state.get('tool_type', 'none'),
             'tool_name': state.get('tool_name', ''),
             'tool_query': state.get('tool_query', ''),
+            'tool_args': state.get('tool_args', {}),
             'tool_used': bool(int(state.get('tool_rounds') or 0) > 0 or state.get('mcp_result') or state.get('tool_results')),
             'tool_rounds': int(state.get('tool_rounds') or 0),
             'tool_result_summary': str((state.get('mcp_result') or {}).get('preview_text') or (state.get('mcp_result') or {}).get('answer') or ''),
@@ -3375,6 +3759,20 @@ class ChatGraph:
         return {'type': 'done', **body}
 
     @staticmethod
+    def _react_stream_error_event(state: Mapping[str, Any], *, default_phase: str = 'react.response') -> Dict[str, Any]:
+        err = state.get('react_error') if isinstance(state.get('react_error'), Mapping) else {}
+        return {
+            'type': 'error',
+            'phase': str(err.get('phase') or default_phase),
+            'session_id': str(state.get('session_id') or ''),
+            'turn_id': int(state.get('turn_id') or 0),
+            'error_code': str(err.get('error_code') or 'REACT_ERROR'),
+            'message': str(err.get('message') or 'ReACT flow failed'),
+            'recoverable': bool(err.get('recoverable', False)),
+            'detail': dict(err),
+        }
+
+    @staticmethod
     def _first_audio_output_ms(state: Mapping[str, Any]) -> Optional[float]:
         for source_key in ('_first_audio_output_ms',):
             value = state.get(source_key)
@@ -3457,6 +3855,8 @@ class ChatGraph:
         max_rounds = max(4, int(REACT_MAX_MEMORY_ROUNDS or 0) + int(REACT_MAX_TOOL_ROUNDS or 0) + 6)
         for _ in range(max_rounds):
             state = self._timed_merge(state, 'llm_decision_center', self._llm_decision_center_node)
+            if self._route_after_decision_center(state) == 'error':
+                return state
             if self._route_after_decision_center(state) == 'high_risk':
                 state = self._timed_merge(state, 'high_risk_judge', self._high_risk_judge_node)
                 if self._route_high_risk(state) == 'high_risk':
@@ -3497,9 +3897,14 @@ class ChatGraph:
                 state = self._timed_merge(state, 'high_risk_intervention', self._high_risk_node)
             return state
 
-        state.setdefault('errors', []).append({'step': 'final_react_stream_route', 'error': 'max_route_rounds_exceeded'})
-        state['response_draft'] = '我这边处理时间有点长，先不乱说。你可以再问我一次，我会继续帮你。'
-        return state
+        return self._mark_react_error(
+            state,
+            status='max_rounds',
+            phase='final_react_stream_route',
+            error_code='REACT_MAX_ROUNDS',
+            message='max_route_rounds_exceeded',
+            recoverable=True,
+        )
 
     def _prepare_non_llm_response_draft(self, state: ChatState) -> None:
         if state.get('response_draft'):
@@ -3515,20 +3920,15 @@ class ChatGraph:
                 state.get('response')
                 or '先不要慌，马上停下手里的事，坐下或躺下慢慢呼吸。请立刻联系家属或护理中心，情况紧急就拨打120。'
             )
-        elif canonicalize_intent(state.get('intent', 'chat')) == 'weather_query' and tool_results.get('ok') is False:
-            state['response_draft'] = self._fallback_response_text(state)
         elif tool_results.get('ok') is False:
-            state['response_draft'] = '我这边暂时没拿到可靠的最新信息，先不乱说。你可以稍后再问我一次，或者把问题说得更具体一点。'
-        elif tool_results.get('tool_type') == 'tavily_search' and (tool_results.get('answerability') or {}).get('can_answer') is False:
+            state['response_draft'] = self._tool_failure_response_text(state)
+        elif (
+            tool_results.get('tool_type') == 'tavily_search'
+            and tool_results.get('ok') is not False
+            and (tool_results.get('answerability') or {}).get('can_answer') is False
+        ):
             missing = '、'.join(str(x) for x in ((tool_results.get('answerability') or {}).get('missing_facts') or []))
             state['response_draft'] = f'我查到了一些相关资料，但还缺少{missing or "关键事实"}的可靠证据，所以不能确定最终答案。'
-        elif state.get('memory_results') and (state.get('memory_results') or {}).get('ok') is False:
-            state['response_draft'] = '我这边暂时没法读取之前的记忆，所以不能乱猜你以前说过什么。你可以再告诉我一次，我会继续陪你聊。'
-        elif state.get('memory_results') and not (state.get('memory_results') or {}).get('items') and (
-            state.get('intent') == 'memory_query'
-            or self._should_retrieve_memory(state.get('normalized_text') or state.get('user_text') or '')
-        ):
-            state['response_draft'] = '我认真找了一下，目前还没有找到你之前说过的相关记忆。你可以再告诉我一次，我会尽量记住。'
 
     def _finalize_stream_response_state(self, state: ChatState, answer: str, llm_meta: str = '') -> ChatState:
         reminder_precheck = state.get('reminder_precheck') if isinstance(state.get('reminder_precheck'), dict) else {}
@@ -3543,7 +3943,7 @@ class ChatGraph:
                 answer = f"{prefix} {answer}"
             elif prefix and not answer:
                 answer = prefix
-        answer = _ensure_assistant_output_style(answer or '已收到您的请求。', state, str(state.get('user_text') or ''))
+        answer = _ensure_assistant_output_style(answer or '', state, str(state.get('user_text') or ''))
         state['response_draft'] = answer
         state['response'] = answer
         state['final_response'] = answer
@@ -3564,6 +3964,9 @@ class ChatGraph:
         *,
         digital_human_streamer: Optional[DigitalHumanSegmentEventStreamer] = None,
     ) -> Iterator[Dict[str, Any]]:
+        if state.get('react_error'):
+            yield self._react_stream_error_event(state)
+            return state
         self._prepare_non_llm_response_draft(state)
         if state.get('response') and not state.get('response_draft'):
             state['response_draft'] = state.get('response')
@@ -3654,14 +4057,31 @@ class ChatGraph:
                 ):
                     yield evt
             llm_thread.join(timeout=0.1)
-            answer = ''.join(pieces).strip() or self._fallback_response_text(state)
+            answer = ''.join(pieces).strip()
+            if not answer:
+                self._mark_react_error(
+                    state,
+                    status='llm_error',
+                    phase='react.response',
+                    error_code='LLM_RESPONSE_EMPTY',
+                    message='LLM response stream is empty',
+                    recoverable=True,
+                )
+                yield self._react_stream_error_event(state)
+                return state
         except Exception as exc:
             logger.warning('response_generator.stream failed session=%s err=%s', state.get('session_id'), exc)
             llm_meta = f'stream_fail {exc}'
-            state.setdefault('errors', []).append({'step': 'response_generator.stream', 'error': str(exc)})
-            answer = ''.join(pieces).strip() or self._fallback_response_text(state)
-            if not pieces:
-                tts_streamer.push_final_text(answer)
+            self._mark_react_error(
+                state,
+                status='llm_error',
+                phase='react.response',
+                error_code='LLM_RESPONSE_FAILED',
+                message=str(exc),
+                recoverable=True,
+            )
+            yield self._react_stream_error_event(state)
+            return state
 
         llm_total_ms = round((time.perf_counter() - t_llm) * 1000, 2)
         if llm_first_token_ms is not None:
@@ -4064,7 +4484,7 @@ class ChatGraph:
                     ):
                         yield evt
             llm_thread.join(timeout=0.1)
-            answer = _ensure_assistant_output_style(''.join(pieces).strip() or self._fallback_response_text(s), s, user_text)
+            answer = _ensure_assistant_output_style(''.join(pieces).strip(), s, user_text)
         except Exception as e:
             logger.warning('llm stream failed session=%s err=%s', session_id, e)
             answer = _to_simplified_chinese(f'LLM流式异常：{e}')
@@ -4197,6 +4617,10 @@ class ChatGraph:
             'final_react_enabled': bool(result.get('final_react_enabled', True)),
             'graph_source': result.get('graph_source', 'cognitive_module.main.ChatGraph'),
             'decision_result': result.get('decision_result', {}),
+            'decision_status': result.get('decision_status', (result.get('decision_result') or {}).get('decision_status', 'ok')),
+            'react_error': result.get('react_error', {}),
+            'llm_decision_raw': result.get('llm_decision_raw', ''),
+            'llm_decision_error': result.get('llm_decision_error', ''),
             'tts_audio_url': result.get('tts_audio_url', ''),
             'tts_audio_urls': result.get('tts_audio_urls', []),
             'tts_text': result.get('tts_text', ''),
@@ -4248,6 +4672,7 @@ class ChatGraph:
             'tool_type': result.get('tool_type', 'none'),
             'tool_name': result.get('tool_name', ''),
             'tool_query': result.get('tool_query', ''),
+            'tool_args': result.get('tool_args', {}),
             'tool_used': bool(int(result.get('tool_rounds') or 0) > 0 or result.get('mcp_result') or result.get('tool_results')),
             'tool_rounds': int(result.get('tool_rounds') or 0),
             'tool_result_summary': str((result.get('mcp_result') or {}).get('preview_text') or (result.get('mcp_result') or {}).get('answer') or ''),

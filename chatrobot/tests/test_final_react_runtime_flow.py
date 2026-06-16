@@ -1,7 +1,62 @@
+import inspect
+
 import pytest
 from fastapi.testclient import TestClient
 
 import cognitive_module.main as main
+from cognitive_module.orchestration import chat_graph as chat_graph_runtime
+
+
+def _react_decision_payload(action="respond", **extra):
+    payload = {
+        "action": action,
+        "reason": "test",
+        "is_complete": True,
+        "response_plan": "按用户输入自然回复。",
+    }
+    payload.update(extra)
+    return payload
+
+
+def _react_decision_json(action="respond", **extra):
+    import json
+
+    return json.dumps(_react_decision_payload(action, **extra), ensure_ascii=False)
+
+
+def _decision_for_prompt(prompt):
+    if "ReACT决策中心" not in prompt:
+        return None
+    if "已执行记忆观察: {" in prompt or "已执行工具观察: {" in prompt:
+        return _react_decision_json("respond", response_plan="根据已有观察生成最终回复。")
+    user_text = ""
+    for line in prompt.splitlines():
+        if line.startswith("用户文本:"):
+            user_text = line.split(":", 1)[1]
+            break
+    if "你还记得" in user_text or "我之前说过" in user_text or "喜欢什么音乐" in user_text:
+        return _react_decision_json("retrieve_memory", memory_query="用户喜欢什么音乐")
+    if "防诈骗" in user_text or "反诈" in user_text or "故事" in user_text:
+        return _react_decision_json("use_tool", tool_name="mcp_content", tool_query="给老人听的防诈骗故事")
+    if any(token in user_text for token in ("冠军", "比赛", "新闻", "澳网", "斯诺克", "CS2", "无畏契约", "CAC")):
+        return _react_decision_json("use_tool", tool_name="tavily_search", tool_query=user_text.strip() or "用户问题需要联网查询")
+    if "胸口很闷" in user_text or "喘不过气" in user_text:
+        return _react_decision_json("reject_high_risk", reason="health emergency")
+    return _react_decision_json("respond")
+
+
+def _llm_or_decision(answer):
+    def fake(prompt, *args, **kwargs):
+        decision = _decision_for_prompt(prompt)
+        if decision is not None:
+            return (decision, "test-decision")
+        if "外部工具失败或没有可靠结果" in prompt:
+            return ("这次暂时没拿到可靠的最新信息，我先不乱说。", "test-llm")
+        if "记忆检索暂时不可用" in prompt:
+            return ("我这边暂时没法读取之前的记忆，所以不能乱猜。", "test-llm")
+        return (answer, "test-llm")
+
+    return fake
 
 
 class FakeMemoryService:
@@ -29,7 +84,7 @@ class FakeMemoryService:
 def runtime_patches(monkeypatch):
     monkeypatch.setattr(main, "TTS_STREAM_ENABLED", False)
     monkeypatch.setattr(main, "_generate_digital_human", lambda state: {"ok": True, "mode": "test"})
-    monkeypatch.setattr(main, "call_llm_with_retry", lambda prompt: ("好的，我陪你慢慢聊。", "test-llm"))
+    monkeypatch.setattr(main, "call_llm_with_retry", _llm_or_decision("好的，我陪你慢慢聊。"))
     main.chat_graph._mem0 = FakeMemoryService()
     main.chat_graph._memory_backend_mode = "fake"
     main.chat_graph._memory_backend_degraded = False
@@ -64,6 +119,7 @@ def test_fastapi_main_endpoint_uses_final_react_graph():
 def test_plain_chat_skips_memory_and_tools():
     result = main.chat_graph.run("rt-b", "你好，今天想和你聊聊天。")
     assert result["final_react_enabled"] is True
+    assert result["decision_result"]["decision_status"] == "ok"
     assert result["decision_result"]["need_memory"] is False
     assert result["decision_result"]["need_tool"] is False
     assert result["memory_used"] is False
@@ -71,6 +127,54 @@ def test_plain_chat_skips_memory_and_tools():
     assert "memory_retriever" not in _steps(result)
     assert "tavily_search" not in _steps(result)
     assert "response_generator" in _steps(result)
+
+
+def test_final_react_does_not_call_intent_extractor(monkeypatch):
+    def explode(*args, **kwargs):
+        raise AssertionError("intent extractor must not run in final ReACT")
+
+    monkeypatch.setattr(main.chat_graph._dashscope_intent_slots, "extract", explode)
+    result = main.chat_graph.run("rt-no-intent", "你好，今天就随便聊聊。")
+
+    assert result["decision_result"]["decision_status"] == "ok"
+    assert result["intent_result_before_validation"] == {}
+    assert result["intent_result_after_validation"] == {}
+    assert "intent_slot" not in _steps(result)
+    assert not [item for item in result["errors"] if "intent" in str(item)]
+
+
+def test_response_llm_failure_returns_error_without_fallback(monkeypatch):
+    def fake_llm(prompt, *args, **kwargs):
+        decision = _decision_for_prompt(prompt)
+        if decision is not None:
+            return (decision, "test-decision")
+        raise RuntimeError("response llm down")
+
+    monkeypatch.setattr(main, "call_llm_with_retry", fake_llm)
+    result = main.chat_graph.run("rt-response-fail", "你好，今天就随便聊聊。")
+
+    assert result["decision_result"]["decision_status"] == "llm_error"
+    assert result["response"] == ""
+    assert result["final_response"] == ""
+    assert any(item.get("step") == "response_generator" for item in result["errors"])
+    assert "我听到了" not in result["response"]
+    assert "已收到" not in result["response"]
+
+
+def test_final_react_runtime_path_has_no_intent_or_fallback_calls():
+    decision_source = inspect.getsource(main.chat_graph._llm_decision_center_node)
+    tool_router_source = inspect.getsource(main.chat_graph._tool_router_node)
+    response_source = inspect.getsource(main.chat_graph._response_generator_node)
+    stream_driver_source = inspect.getsource(main.chat_graph._run_final_react_until_response)
+    stream_response_source = inspect.getsource(main.chat_graph._stream_response_and_tts)
+
+    assert "_intent_slot_node" not in decision_source
+    assert "coerce_intent_detection_result" not in decision_source
+    assert "build_search_decision" not in tool_router_source
+    assert "_build_tool_hint" not in tool_router_source
+    assert "_fallback_response_text(" not in response_source
+    assert "_fallback_response_text(" not in stream_driver_source
+    assert "_fallback_response_text(" not in stream_response_source
 
 
 def test_memory_question_uses_memory_loop_without_tavily():
@@ -94,7 +198,7 @@ def test_current_snooker_question_uses_tavily_not_memory(monkeypatch):
     assert "tool_router" in steps
     assert "tavily_search" in steps
     assert "memory_retriever" not in steps
-    assert "可靠的最新信息" in result["response"] or "暂时没拿到" in result["response"]
+    assert result["response"] == "对不起，这次联网搜索失败了"
 
 
 def test_upcoming_cs2_major_start_time_uses_tavily(monkeypatch):
@@ -154,6 +258,9 @@ def test_multi_hop_research_handles_four_step_chain(monkeypatch):
         }
 
     def fake_llm(prompt, *args, **kwargs):
+        decision = _decision_for_prompt(prompt)
+        if decision is not None:
+            return (decision, "test-decision")
         if "证据判断器" in prompt:
             return ("{}", "test-llm")
         return ("Xi'an 是陕西省的省会。", "test-llm")
@@ -277,7 +384,7 @@ def test_anti_fraud_story_uses_mcp_content(monkeypatch):
     monkeypatch.setattr(
         main,
         "call_llm_with_retry",
-        lambda prompt, *args, **kwargs: ("我根据内容服务讲一个防诈骗小故事。", "test-llm"),
+        _llm_or_decision("我根据内容服务讲一个防诈骗小故事。"),
     )
     result = main.chat_graph.run("rt-f", "给我讲一个适合老人听的防诈骗小故事。")
     steps = _steps(result)
@@ -291,7 +398,7 @@ def test_llm_response_is_normalized_to_simplified_chinese(monkeypatch):
     monkeypatch.setattr(
         main,
         "call_llm_with_retry",
-        lambda prompt, *args, **kwargs: ("好的，我會陪你慢慢聊，別擔心。", "test-llm"),
+        _llm_or_decision("好的，我會陪你慢慢聊，別擔心。"),
     )
     result = main.chat_graph.run("rt-simplified-llm", "你好，今天想和你聊聊天。")
     assert "會" not in result["response"]
@@ -335,6 +442,9 @@ def test_tool_fact_answer_goes_through_final_llm(monkeypatch):
         }
 
     def fake_llm(prompt, *args, **kwargs):
+        decision = _decision_for_prompt(prompt)
+        if decision is not None:
+            return (decision, "test-decision")
         prompts.append(prompt)
         return ("LLM根据联网证据生成：Legacy夺得了冠军。", "test-llm")
 
@@ -353,6 +463,9 @@ def test_mcp_content_answer_goes_through_final_llm(monkeypatch):
     prompts = []
 
     def fake_llm(prompt, *args, **kwargs):
+        decision = _decision_for_prompt(prompt)
+        if decision is not None:
+            return (decision, "test-decision")
         prompts.append(prompt)
         return ("LLM根据内容服务生成的防诈骗故事。", "test-llm")
 
@@ -381,6 +494,9 @@ def test_scope_memory_answer_goes_through_final_llm(monkeypatch):
             }
 
     def fake_llm(prompt, *args, **kwargs):
+        decision = _decision_for_prompt(prompt)
+        if decision is not None:
+            return (decision, "test-decision")
         prompts.append(prompt)
         return ("LLM根据记忆检索生成：你喜欢听音乐。", "test-llm")
 
@@ -410,8 +526,134 @@ def test_tavily_failure_is_graceful(monkeypatch):
     result = main.chat_graph.run("rt-h", "最近某个新闻怎么样？")
     assert result["tool_type"] == "tavily_search"
     assert result["external_search_failed"] is True
-    assert result["response"]
-    assert "暂时" in result["response"] or "可靠" in result["response"]
+    assert result["response"] == "对不起，这次联网搜索失败了"
+
+
+def test_tavily_failure_does_not_use_clarification_reply(monkeypatch):
+    prompts = []
+
+    def fake_llm(prompt, *args, **kwargs):
+        decision = _decision_for_prompt(prompt)
+        if decision is not None:
+            return (decision, "test-decision")
+        if "你是检索代理的证据判断器" in prompt:
+            return ('{"can_answer": false, "answer": "", "resolved_facts": {}, "missing_facts": ["reliable_result"], "next_query": ""}', "test-evidence")
+        prompts.append(prompt)
+        return ("为了更准确地帮你，我需要补充一点信息。", "test-llm")
+
+    monkeypatch.setattr(main, "TAVILY_API_KEY", "")
+    monkeypatch.setattr(main, "call_llm_with_retry", fake_llm)
+    result = main.chat_graph.run("rt-tavily-fail-llm", "最近某个新闻怎么样？")
+
+    assert result["tool_type"] == "tavily_search"
+    assert result["external_search_failed"] is True
+    assert result["response"] == "对不起，这次联网搜索失败了"
+    assert not prompts
+
+
+def test_tonight_valorant_matchups_use_tavily(monkeypatch):
+    monkeypatch.setattr(main, "TAVILY_API_KEY", "")
+    result = main.chat_graph.run("rt-valorant-schedule", "今天晚上无畏契约的两场比赛分别是谁打谁")
+    steps = _steps(result)
+
+    assert result["memory_used"] is False
+    assert result["tool_used"] is True
+    assert result["tool_type"] == "tavily_search"
+    assert result["search_used"] is True
+    assert "tavily_search" in steps
+
+
+def test_stream_react_use_tool_with_incomplete_decision_routes_to_tool(monkeypatch):
+    def fake_llm(prompt, *args, **kwargs):
+        if "ReACT决策中心" in prompt:
+            if "已执行工具观察: {" in prompt:
+                return (_react_decision_json("respond", response_plan="根据工具观察回答。"), "test-decision")
+            return (
+                _react_decision_json(
+                    "use_tool",
+                    is_complete=False,
+                    tool_name="tavily_search",
+                    tool_query="Valorant London Masters yesterday matches results June 14 2026",
+                    response_plan="先调用外部工具并回填结果，再回到决策中心。",
+                ),
+                "test-decision",
+            )
+        return ("LLM根据工具观察生成最终回复。", "test-llm")
+
+    monkeypatch.setattr(main, "TAVILY_API_KEY", "")
+    monkeypatch.setattr(main, "call_llm_with_retry", fake_llm)
+    chat_graph_runtime._sync_runtime_dynamic()
+    state = main.chat_graph._init_run_state(
+        "rt-stream-incomplete-tool",
+        "昨天无畏契约伦敦大师赛的两场比赛都是谁打谁，结果是什么",
+        None,
+    )
+
+    result = main.chat_graph._run_final_react_until_response(state)
+    steps = _steps(result)
+
+    assert "clarification" not in steps
+    assert "external_tool_need_judge" in steps
+    assert "tool_router" in steps
+    assert "tavily_search" in steps
+    assert result["tool_rounds"] >= 1
+    assert result["tool_results"]
+
+
+def test_relative_day_search_rejects_evidence_from_other_dates(monkeypatch):
+    queries = []
+
+    def fake_tavily(query, session_id, user_text, max_results=None):
+        queries.append(query)
+        return {
+            "ok": True,
+            "provider": "tavily",
+            "query": query,
+            "answer": "6月9日，XLG以2-1战胜DRG，NRG战胜XLG。",
+            "results": [
+                {
+                    "title": "无畏契约伦敦大师赛八强诞生",
+                    "url": "https://example.test/old",
+                    "content": "6月9日比赛中，XLG以2-1战胜DRG。6月7日NRG战胜XLG。",
+                }
+            ],
+            "error": None,
+            "elapsed_ms": 8,
+        }
+
+    monkeypatch.setattr(main, "tavily_search", fake_tavily)
+    chat_graph_runtime._sync_runtime_dynamic()
+    result = main.chat_graph.run(
+        "rt-relative-day-stale",
+        "昨天无畏契约伦敦大师赛的两场比赛都是谁打谁，结果是什么",
+    )
+
+    assert queries
+    assert any("2026-" in query for query in queries)
+    assert any("6月" in query and "日" in query for query in queries)
+    assert result["answerability"]["can_answer"] is False
+    assert any("temporal_evidence" in str(item) for item in result["missing_facts"])
+    assert "XLG以2-1战胜DRG" not in result["response"]
+
+
+def test_stream_payload_marks_search_triggered_from_executed_tool():
+    state = {
+        "response": "我查到了一些资料。",
+        "final_response": "我查到了一些资料。",
+        "need_external_search": False,
+        "tool_rounds": 1,
+        "tool_type": "tavily_search",
+        "tool_needed": "tavily_search",
+        "mcp_result": {"provider": "tavily", "query": "今天比赛", "results": [{"title": "赛程"}]},
+        "tool_results": {"tool_type": "tavily_search"},
+        "node_timings": [],
+    }
+
+    payload = main.chat_graph._stream_response_payload("rt-stream", "今天比赛是谁打谁", state, 12.3)
+
+    assert payload["need_external_search"] is True
+    assert payload["search_used"] is True
+    assert payload["tool_used"] is True
 
 
 def test_memory_failure_is_graceful():

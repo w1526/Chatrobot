@@ -1,4 +1,4 @@
-import type { Persona, PersonaAvatarAsset, PersonaVoiceAsset, StreamEvent } from '../types';
+import type { Persona, PersonaAvatarAsset, PersonaVoiceAsset, RelationPreset, StreamEvent } from '../types';
 import { config } from '../config';
 
 export function apiUrl(path: string): string {
@@ -69,20 +69,21 @@ export async function consumeNdjsonStream(
   }
 }
 
-export async function sendTextStream(personId: string, text: string, signal?: AbortSignal, roleId?: string): Promise<Response> {
+export async function sendTextStream(personId: string, text: string, signal?: AbortSignal, roleId?: string, relationCode?: number): Promise<Response> {
   return fetch(apiUrl('/api/chat/text/stream'), {
     method: 'POST',
     headers: authHeaders({ 'Content-Type': 'application/json' }),
-    body: JSON.stringify({ person_id: personId, text, role_id: roleId || '' }),
+    body: JSON.stringify({ person_id: personId, text, role_id: roleId || '', relation_code: relationCode || '' }),
     signal,
   });
 }
 
-export async function sendAudioStream(personId: string, blob: Blob, signal?: AbortSignal, roleId?: string): Promise<Response> {
+export async function sendAudioStream(personId: string, blob: Blob, signal?: AbortSignal, roleId?: string, relationCode?: number): Promise<Response> {
   const form = new FormData();
   form.append('file', blob, 'record.webm');
   form.append('person_id', personId);
   if (roleId) form.append('role_id', roleId);
+  if (relationCode) form.append('relation_code', String(relationCode));
   return fetch(apiUrl('/api/chat/audio/stream'), { method: 'POST', headers: authHeaders(), body: form, signal });
 }
 
@@ -94,6 +95,7 @@ export async function sendAudioChunk(
   isCumulative: boolean,
   signal?: AbortSignal,
   roleId?: string,
+  relationCode?: number,
 ): Promise<Response> {
   const form = new FormData();
   form.append('file', blob, `chunk_${chunkId}.webm`);
@@ -102,6 +104,7 @@ export async function sendAudioChunk(
   form.append('is_final', String(isFinal));
   form.append('is_cumulative', String(isCumulative));
   if (roleId) form.append('role_id', roleId);
+  if (relationCode) form.append('relation_code', String(relationCode));
   return fetch(apiUrl('/api/chat/audio/chunk'), { method: 'POST', headers: authHeaders(), body: form, signal });
 }
 
@@ -223,6 +226,7 @@ export interface PersonaListResult {
   ok: boolean;
   items: Persona[];
   count: number;
+  relation_presets: RelationPreset[];
   default_role_id: string;
   default_persona_id: string;
   active_persona?: Persona | null;
@@ -303,6 +307,7 @@ export async function getPersonas(includeInactive = true): Promise<PersonaListRe
 export async function createPersona(payload: {
   name: string;
   relation_type: string;
+  relation_code?: number;
   display_name?: string;
   self_call?: string;
   user_call?: string;
@@ -314,6 +319,15 @@ export async function createPersona(payload: {
     method: 'POST',
     headers: authHeaders({ 'Content-Type': 'application/json' }),
     body: JSON.stringify(payload),
+  });
+  const data = await readJson<{ ok: boolean; persona: Persona }>(resp);
+  return data.persona;
+}
+
+export async function materializePresetPersona(relationCode: number): Promise<Persona> {
+  const resp = await fetch(apiUrl(`/api/personas/presets/${encodeURIComponent(String(relationCode))}/materialize`), {
+    method: 'POST',
+    headers: authHeaders(),
   });
   const data = await readJson<{ ok: boolean; persona: Persona }>(resp);
   return data.persona;

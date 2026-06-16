@@ -100,8 +100,8 @@ QWEN_TTS_OUTPUT_DIR = _runtime_dir(os.getenv('QWEN_TTS_OUTPUT_DIR', '/app/tts_au
 QWEN_TTS_DEFAULT_SPEAKER = (
     os.getenv('DASHSCOPE_TTS_DEFAULT_VOICE')
     or os.getenv('QWEN_TTS_DEFAULT_SPEAKER')
-    or 'Cherry'
-).strip() or 'Cherry'
+    or 'Eric'
+).strip() or 'Eric'
 QWEN_TTS_DEFAULT_LANGUAGE = os.getenv('QWEN_TTS_DEFAULT_LANGUAGE', 'Chinese').strip() or 'Chinese'
 TTS_ENABLED = os.getenv('TTS_ENABLED', os.getenv('CHATROBOT_TTS_ENABLED', '1')).strip().lower() in ('1', 'true', 'yes', 'on', '开')
 QWEN_TTS_PRELOAD = os.getenv('QWEN_TTS_PRELOAD', '0').strip().lower() in ('1', 'true', 'yes', 'on')

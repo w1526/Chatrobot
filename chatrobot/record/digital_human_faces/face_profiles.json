@@ -164,12 +164,24 @@
       "uploaded_at": "2026-06-10T22:36:16.819156+08:00",
       "enabled": true,
       "image_url": "/api/digital-human/face/file/elder_9_1781102176_ea7a0adff5"
+    },
+    "elder_9_1781602736_6420cce532": {
+      "face_id": "elder_9_1781602736_6420cce532",
+      "session_id": "elder_9",
+      "reference_image_path": "/app/digital_human_faces/elder_9_1781602736_6420cce532.png",
+      "filename": "ZdgLjLiXQVSHff46eec15fd5093bc0fb4b9c2f4ff7bc_1781602731708.png",
+      "content_type": "image/png",
+      "size_bytes": 466075,
+      "uploaded_at": "2026-06-16T17:38:56.815588+08:00",
+      "enabled": true,
+      "image_url": "/api/digital-human/face/file/elder_9_1781602736_6420cce532"
     }
   },
   "sessions": {
     "wangca": "wangca_1778909591_b1a830e273",
     "user_d1ae86ed96434a5bbe4051ebefb1a6df": "user_d1ae86ed96434a5bbe4051ebefb1a6df_1780307158_4a67707c4d",
     "user_d19db04e614d42a0a6e616cb6b18eac2": "user_d19db04e614d42a0a6e616cb6b18eac2_1780841617_74706f40c8",
-    "debug:local_device_001": "debug:local_device_001_1781089641_f29759004f"
+    "debug:local_device_001": "debug:local_device_001_1781089641_f29759004f",
+    "elder_9": "elder_9_1781602736_6420cce532"
   }
 }

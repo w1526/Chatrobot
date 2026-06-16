@@ -37,6 +37,9 @@ export interface Persona {
   user_id: string;
   name: string;
   relation_type: string;
+  relation_code: number;
+  relation_symbol?: string;
+  relation_label?: string;
   display_name: string;
   self_call: string;
   user_call: string;
@@ -56,6 +59,15 @@ export interface Persona {
   updated_at: string;
   is_builtin?: boolean;
   persona_source?: string;
+}
+
+export interface RelationPreset {
+  relation_code: number;
+  symbol: string;
+  relation_type: string;
+  label: string;
+  meaning: string;
+  chat_selectable: boolean;
 }
 
 export interface PersonaVoiceAsset {
