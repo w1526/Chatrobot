@@ -11,8 +11,11 @@ models/
 .env
 .env.*
 !.env.example
+!.env.full.example
 .runtime/
 runtime/*.json
+runtime/*.db
+runtime/*.db-*
 
 # Runtime logs and generated media
 logs/
@@ -29,3 +32,4 @@ __pycache__/
 .pytest_cache/
 .mypy_cache/
 .ruff_cache/
+runtime/service_status.json

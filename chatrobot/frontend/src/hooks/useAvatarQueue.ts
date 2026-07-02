@@ -1,50 +1,161 @@
-import { useCallback, useRef, useState, type RefObject } from 'react';
+import { useCallback, useMemo, useRef, useState, type RefObject } from 'react';
 import type { AvatarSegment, DigitalHumanState, StreamEvent } from '../types';
 import { buildWsUrl } from '../config';
 import { digitalHumanEngineLabel, isFlashHeadMode, publicUrl } from '../services/format';
 import { pollVisionTask } from '../services/api';
 
+const AVATAR_STARTUP_BUFFER_MS = 450;
+const AVATAR_NEAR_END_SWITCH_SECONDS = 0.12;
+
+type VideoSlot = 'primary' | 'standby';
+
+interface PreloadedSegment {
+  segment_index: number;
+  url: string;
+  slot: VideoSlot;
+}
+
+interface AvatarStreamContext {
+  person_id?: string;
+  client_turn_id?: number;
+  turn_id?: number;
+  stream_id?: string;
+  input_stream_id?: string;
+}
+
 const initialState: DigitalHumanState = {
   mode: 'flashhead_2d',
   status: '待命',
-  detail: 'FlashHead 会话式分段数字人待命；TTS 片段会按 chunk 顺序驱动视频生成。',
+  detail: 'FlashHead 会话式分段数字人待命；语音片段会按顺序驱动视频生成。',
   faceUrl: '',
   videoUrl: '',
   streamConnected: false,
+  webrtcConnected: false,
+  webrtcPending: false,
+  frameStreamActive: false,
   segmentMode: false,
   expectedIndex: 0,
   playing: false,
   queueSize: 0,
+  activeVideoSlot: 'primary',
 };
 
-export function useAvatarQueue(videoRef: RefObject<HTMLVideoElement | null>) {
+function configureVideo(video: HTMLVideoElement, controls: boolean): void {
+  video.autoplay = true;
+  video.muted = true;
+  video.defaultMuted = true;
+  video.playsInline = true;
+  video.setAttribute('muted', '');
+  video.setAttribute('playsinline', '');
+  video.preload = 'auto';
+  video.controls = controls;
+}
+
+function configureWebrtcVideo(video: HTMLVideoElement): void {
+  video.autoplay = true;
+  video.muted = false;
+  video.defaultMuted = false;
+  video.removeAttribute('muted');
+  video.playsInline = true;
+  video.setAttribute('playsinline', '');
+  video.preload = 'auto';
+  video.controls = true;
+}
+
+function clearVideo(video: HTMLVideoElement | null): void {
+  if (!video) return;
+  video.pause();
+  video.onplay = null;
+  video.onended = null;
+  video.onerror = null;
+  video.ontimeupdate = null;
+  video.oncanplay = null;
+  video.oncanplaythrough = null;
+  video.onloadedmetadata = null;
+  video.srcObject = null;
+  video.removeAttribute('src');
+  video.load();
+}
+
+function segmentDurationSeconds(segment: AvatarSegment | null, video: HTMLVideoElement): number {
+  const videoDuration = Number(video.duration);
+  if (Number.isFinite(videoDuration) && videoDuration > 0) return videoDuration;
+  const audioDurationMs = Number(segment?.audio_duration_ms || 0);
+  return audioDurationMs > 0 ? audioDurationMs / 1000 : 0;
+}
+
+export function useAvatarQueue(
+  videoRef: RefObject<HTMLVideoElement | null>,
+  standbyVideoRef?: RefObject<HTMLVideoElement | null>,
+  canvasRef?: RefObject<HTMLCanvasElement | null>,
+) {
   const [state, setState] = useState<DigitalHumanState>(initialState);
   const queueRef = useRef<AvatarSegment[]>([]);
   const mapRef = useRef(new Map<number, AvatarSegment>());
   const playingRef = useRef(false);
+  const currentSegmentRef = useRef<AvatarSegment | null>(null);
+  const awaitingPlaybackPermissionRef = useRef(false);
   const expectedRef = useRef(0);
   const socketRef = useRef<WebSocket | null>(null);
+  const peerRef = useRef<RTCPeerConnection | null>(null);
+  const remoteStreamRef = useRef<MediaStream | null>(null);
+  const currentStreamUrlRef = useRef('');
+  const webrtcStartedRef = useRef(false);
+  const webrtcConnectedRef = useRef(false);
+  const frameStreamPrimaryRef = useRef(false);
+  const frameStreamActiveRef = useRef(false);
+  const frameCountRef = useRef(0);
+  const startupTimerRef = useRef<number | null>(null);
+  const activeSlotRef = useRef<VideoSlot>('primary');
+  const preloadedRef = useRef<PreloadedSegment | null>(null);
+  const switchingRef = useRef(false);
+  const finalVideoUrlRef = useRef('');
+  const finalPlaybackOffsetRef = useRef(0);
+  const usingFinalVideoRef = useRef(false);
+  const activeContextRef = useRef<AvatarStreamContext>({});
 
-  const resetQueue = useCallback((keepVideo = false) => {
-    queueRef.current = [];
-    mapRef.current = new Map();
-    playingRef.current = false;
-    expectedRef.current = 0;
-    if (!keepVideo && videoRef.current) {
-      videoRef.current.pause();
-      videoRef.current.removeAttribute('src');
-      videoRef.current.load();
+  const setActiveContext = useCallback((context: AvatarStreamContext) => {
+    activeContextRef.current = { ...activeContextRef.current, ...context };
+  }, []);
+
+  const isActiveEvent = useCallback((event: StreamEvent) => {
+    const active = activeContextRef.current;
+    const eventPersonId = String(event.person_id || '');
+    if (active.person_id && eventPersonId && eventPersonId !== active.person_id) return false;
+    const eventClientTurnId = Number(event.client_turn_id || 0);
+    if (active.client_turn_id && eventClientTurnId && eventClientTurnId !== active.client_turn_id) return false;
+    const eventTurnId = Number(event.turn_id || 0);
+    if (active.turn_id && eventTurnId && eventTurnId !== active.turn_id) return false;
+    const eventStreamId = String(event.stream_id || '');
+    if (active.stream_id && eventStreamId && eventStreamId !== active.stream_id) return false;
+    const eventInputStreamId = String(event.input_stream_id || '');
+    if (active.input_stream_id && eventInputStreamId && eventInputStreamId !== active.input_stream_id) return false;
+    return true;
+  }, []);
+
+  const getVideo = useCallback((slot: VideoSlot) => {
+    return slot === 'primary' ? videoRef.current : (standbyVideoRef?.current || null);
+  }, [standbyVideoRef, videoRef]);
+
+  const closePeerConnection = useCallback(() => {
+    peerRef.current?.close();
+    peerRef.current = null;
+    remoteStreamRef.current?.getTracks().forEach((track) => track.stop());
+    remoteStreamRef.current = null;
+    webrtcStartedRef.current = false;
+    webrtcConnectedRef.current = false;
+  }, []);
+
+  const inactiveSlot = useCallback((): VideoSlot => (
+    activeSlotRef.current === 'primary' ? 'standby' : 'primary'
+  ), []);
+
+  const clearStartupTimer = useCallback(() => {
+    if (startupTimerRef.current !== null) {
+      window.clearTimeout(startupTimerRef.current);
+      startupTimerRef.current = null;
     }
-    setState((prev) => ({
-      ...prev,
-      videoUrl: keepVideo ? prev.videoUrl : '',
-      segmentMode: false,
-      expectedIndex: 0,
-      playing: false,
-      queueSize: 0,
-      currentSegment: undefined,
-    }));
-  }, [videoRef]);
+  }, []);
 
   const flush = useCallback(() => {
     while (mapRef.current.has(expectedRef.current)) {
@@ -54,32 +165,195 @@ export function useAvatarQueue(videoRef: RefObject<HTMLVideoElement | null>) {
     }
   }, []);
 
+  const preloadSegment = useCallback((segment?: AvatarSegment) => {
+    const standby = standbyVideoRef?.current;
+    if (!segment || !standby) {
+      setState((prev) => ({ ...prev, preloadingSegment: undefined }));
+      return;
+    }
+    const url = publicUrl(segment.video_url);
+    if (!url) return;
+    const slot = inactiveSlot();
+    const video = getVideo(slot);
+    if (!video) return;
+    configureVideo(video, false);
+    const markReady = () => {
+      preloadedRef.current = { segment_index: segment.segment_index, url, slot };
+      setState((prev) => ({
+        ...prev,
+        preloadingSegment: segment.segment_index,
+        queueSize: queueRef.current.length + mapRef.current.size,
+      }));
+    };
+    video.oncanplay = markReady;
+    video.oncanplaythrough = markReady;
+    if (video.getAttribute('src') !== url) {
+      video.src = url;
+      video.currentTime = 0;
+      video.load();
+    } else if (video.readyState >= HTMLMediaElement.HAVE_CURRENT_DATA) {
+      markReady();
+    }
+  }, [getVideo, inactiveSlot, standbyVideoRef]);
+
+  const maybeUseFinalVideoFallback = useCallback(async () => {
+    const finalVideoUrl = finalVideoUrlRef.current;
+    if (!finalVideoUrl || usingFinalVideoRef.current || playingRef.current || awaitingPlaybackPermissionRef.current) return false;
+    const video = getVideo(activeSlotRef.current) || videoRef.current;
+    if (!video) return false;
+    usingFinalVideoRef.current = true;
+    configureVideo(video, true);
+    if (video.getAttribute('src') !== finalVideoUrl) {
+      video.src = finalVideoUrl;
+      video.load();
+    }
+    await new Promise<void>((resolve) => {
+      if (video.readyState >= HTMLMediaElement.HAVE_METADATA) {
+        resolve();
+        return;
+      }
+      video.onloadedmetadata = () => resolve();
+    });
+    const duration = Number(video.duration);
+    const offset = finalPlaybackOffsetRef.current;
+    if (offset > 0) {
+      video.currentTime = Number.isFinite(duration) && duration > 0
+        ? Math.min(offset, Math.max(0, duration - 0.2))
+        : offset;
+    }
+    playingRef.current = true;
+    setState((prev) => ({
+      ...prev,
+      videoUrl: finalVideoUrl,
+      finalVideoUrl,
+      playing: true,
+      status: '播放中',
+      detail: `分片队列暂空，已从合并视频 ${finalPlaybackOffsetRef.current.toFixed(1)}s 处接管播放。`,
+    }));
+    await video.play().catch(() => {
+      playingRef.current = false;
+      usingFinalVideoRef.current = false;
+    });
+    return true;
+  }, [getVideo, videoRef]);
+
+  const resetQueue = useCallback((keepVideo = false) => {
+    clearStartupTimer();
+    queueRef.current = [];
+    mapRef.current = new Map();
+    playingRef.current = false;
+    currentSegmentRef.current = null;
+    awaitingPlaybackPermissionRef.current = false;
+    expectedRef.current = 0;
+    preloadedRef.current = null;
+    switchingRef.current = false;
+    finalVideoUrlRef.current = '';
+    finalPlaybackOffsetRef.current = 0;
+    usingFinalVideoRef.current = false;
+    currentStreamUrlRef.current = '';
+    frameStreamPrimaryRef.current = false;
+    frameStreamActiveRef.current = false;
+    frameCountRef.current = 0;
+    closePeerConnection();
+    activeSlotRef.current = 'primary';
+    if (socketRef.current) {
+      socketRef.current.onopen = null;
+      socketRef.current.onmessage = null;
+      socketRef.current.onclose = null;
+      socketRef.current.close();
+      socketRef.current = null;
+    }
+    if (!keepVideo) {
+      clearVideo(videoRef.current);
+      clearVideo(standbyVideoRef?.current || null);
+      const canvas = canvasRef?.current;
+      const context = canvas?.getContext('2d');
+      if (canvas && context) context.clearRect(0, 0, canvas.width, canvas.height);
+    }
+    setState((prev) => ({
+      ...prev,
+      videoUrl: keepVideo ? prev.videoUrl : '',
+      finalVideoUrl: '',
+      streamConnected: false,
+      webrtcConnected: false,
+      webrtcPending: false,
+      frameStreamActive: false,
+      segmentMode: false,
+      expectedIndex: 0,
+      playing: false,
+      queueSize: 0,
+      currentSegment: undefined,
+      preloadingSegment: undefined,
+      activeVideoSlot: 'primary',
+    }));
+  }, [canvasRef, clearStartupTimer, closePeerConnection, standbyVideoRef, videoRef]);
+
   const playNext = useCallback(async () => {
-    if (!videoRef.current || playingRef.current) return;
+    if (!videoRef.current || playingRef.current || awaitingPlaybackPermissionRef.current) return;
+    clearStartupTimer();
     flush();
-    const next = queueRef.current.shift();
+    const next = currentSegmentRef.current || queueRef.current.shift();
     if (!next) {
       setState((prev) => ({
         ...prev,
         playing: false,
         queueSize: queueRef.current.length + mapRef.current.size,
-        detail: prev.segmentMode ? '等待下一个 FlashHead video chunk 生成。' : prev.detail,
+        detail: prev.segmentMode ? '等待下一个 FlashHead 视频片段生成。' : prev.detail,
       }));
+      void maybeUseFinalVideoFallback();
       return;
     }
+
+    currentSegmentRef.current = next;
     playingRef.current = true;
+    usingFinalVideoRef.current = false;
     const url = publicUrl(next.video_url);
-    videoRef.current.src = url;
-    videoRef.current.muted = true;
-    videoRef.current.currentTime = 0;
-    videoRef.current.onended = () => {
+    const preloaded = preloadedRef.current;
+    const slot: VideoSlot = preloaded?.segment_index === next.segment_index && preloaded.url === url
+      ? preloaded.slot
+      : activeSlotRef.current;
+    const video = getVideo(slot) || videoRef.current;
+    activeSlotRef.current = slot;
+    preloadedRef.current = null;
+    configureVideo(video, true);
+    if (video.getAttribute('src') !== url) {
+      video.src = url;
+      video.currentTime = 0;
+      video.load();
+    }
+
+    const finishCurrent = () => {
+      const segment = currentSegmentRef.current;
+      if (switchingRef.current || !segment) return;
+      switchingRef.current = true;
+      finalPlaybackOffsetRef.current += segmentDurationSeconds(segment, video);
+      currentSegmentRef.current = null;
       playingRef.current = false;
+      awaitingPlaybackPermissionRef.current = false;
+      void playNext().finally(() => {
+        switchingRef.current = false;
+      });
+    };
+
+    video.onplay = () => {
+      awaitingPlaybackPermissionRef.current = false;
+      playingRef.current = true;
+      setState((prev) => ({ ...prev, playing: true, status: '播放中' }));
+    };
+    video.ontimeupdate = () => {
+      const duration = Number(video.duration);
+      if (!Number.isFinite(duration) || duration <= 0) return;
+      if (duration - video.currentTime <= AVATAR_NEAR_END_SWITCH_SECONDS) finishCurrent();
+    };
+    video.onended = finishCurrent;
+    video.onerror = () => {
+      currentSegmentRef.current = null;
+      playingRef.current = false;
+      awaitingPlaybackPermissionRef.current = false;
       void playNext();
     };
-    videoRef.current.onerror = () => {
-      playingRef.current = false;
-      void playNext();
-    };
+
+    preloadSegment(queueRef.current[0]);
     setState((prev) => ({
       ...prev,
       mode: next.mode || prev.mode,
@@ -89,17 +363,102 @@ export function useAvatarQueue(videoRef: RefObject<HTMLVideoElement | null>) {
       currentSegment: next.segment_index,
       queueSize: queueRef.current.length + mapRef.current.size,
       status: '播放中',
-      detail: `${digitalHumanEngineLabel(next.mode)}正在播放 #${next.segment_index + 1}`,
+      activeVideoSlot: slot,
+      detail: `${digitalHumanEngineLabel(next.mode)}正在播放第 ${next.segment_index + 1} 段`,
     }));
-    await videoRef.current.play().catch(() => {
-      setState((prev) => ({ ...prev, detail: `视频片段 #${next.segment_index + 1} 等待浏览器播放许可。` }));
+
+    await video.play().catch((error) => {
+      const playError = error instanceof Error ? error : new Error(String(error || 'video_play_failed'));
+      playingRef.current = false;
+      if (playError.name === 'NotAllowedError') {
+        awaitingPlaybackPermissionRef.current = true;
+        setState((prev) => ({
+          ...prev,
+          playing: false,
+          status: '等待播放',
+          queueSize: queueRef.current.length + mapRef.current.size,
+          detail: `视频片段第 ${next.segment_index + 1} 段已就绪，正在等待浏览器播放许可。`,
+        }));
+        return;
+      }
+      currentSegmentRef.current = null;
+      awaitingPlaybackPermissionRef.current = false;
+      setState((prev) => ({
+        ...prev,
+        playing: false,
+        status: '播放失败',
+        queueSize: queueRef.current.length + mapRef.current.size,
+        detail: `视频片段播放失败：${playError.name || 'Error'} ${playError.message || ''}`.trim(),
+      }));
+      void playNext();
     });
-  }, [flush, videoRef]);
+  }, [clearStartupTimer, flush, getVideo, maybeUseFinalVideoFallback, preloadSegment, videoRef]);
+
+  const schedulePlayback = useCallback(() => {
+    if (frameStreamActiveRef.current) return;
+    if (playingRef.current || awaitingPlaybackPermissionRef.current) return;
+    flush();
+    if (!queueRef.current.length) return;
+    if (queueRef.current[0]?.segment_index === 0 && queueRef.current.length < 2 && startupTimerRef.current === null) {
+      startupTimerRef.current = window.setTimeout(() => {
+        startupTimerRef.current = null;
+        void playNext();
+      }, AVATAR_STARTUP_BUFFER_MS);
+      return;
+    }
+    void playNext();
+  }, [flush, playNext]);
+
+  const drawAvatarFrame = useCallback(async (data: StreamEvent) => {
+    const encoded = typeof data.data === 'string' ? data.data : '';
+    const canvas = canvasRef?.current;
+    if (!encoded || !canvas) return;
+    try {
+      const mime = typeof data.mime === 'string' ? data.mime : 'image/jpeg';
+      const response = await fetch(`data:${mime};base64,${encoded}`);
+      const blob = await response.blob();
+      const bitmap = await createImageBitmap(blob);
+      const width = bitmap.width || canvas.width || 512;
+      const height = bitmap.height || canvas.height || 512;
+      if (canvas.width !== width) canvas.width = width;
+      if (canvas.height !== height) canvas.height = height;
+      const context = canvas.getContext('2d');
+      if (!context) {
+        bitmap.close();
+        return;
+      }
+      context.clearRect(0, 0, width, height);
+      context.drawImage(bitmap, 0, 0, width, height);
+      bitmap.close();
+      frameStreamActiveRef.current = true;
+      frameCountRef.current += 1;
+      finalPlaybackOffsetRef.current = Number(data.frame_index || frameCountRef.current) / Math.max(1, Number(data.fps || 25));
+      setState((prev) => ({
+        ...prev,
+        mode: String(data.mode || prev.mode || 'flashhead_2d'),
+        streamConnected: true,
+        frameStreamActive: true,
+        videoUrl: '',
+        segmentMode: true,
+        playing: true,
+        status: '实时帧',
+        detail: `FlashHead WebSocket 帧流接收中：第 ${frameCountRef.current} 帧。`,
+      }));
+    } catch (error) {
+      const message = error instanceof Error ? error.message : String(error || 'frame_decode_failed');
+      setState((prev) => ({
+        ...prev,
+        status: '帧解码失败',
+        detail: `FlashHead 帧解码失败，等待 mp4 fallback：${message}`,
+      }));
+    }
+  }, [canvasRef]);
 
   const enqueueSegment = useCallback((event: StreamEvent) => {
     const segmentIndex = Number.isFinite(Number(event.segment_index)) ? Number(event.segment_index) : 0;
     const videoUrl = publicUrl(event.video_url || event.digital_human_video_url);
     if (!videoUrl) return;
+    const frameStreamPrimary = event.frame_stream_primary === true || String(event.stream_mode || '').toLowerCase() === 'flashhead_frames';
     mapRef.current.set(segmentIndex, {
       ...event,
       segment_index: segmentIndex,
@@ -107,48 +466,259 @@ export function useAvatarQueue(videoRef: RefObject<HTMLVideoElement | null>) {
       mode: String(event.mode || 'flashhead_2d'),
     });
     flush();
+    preloadSegment(queueRef.current[0]);
     setState((prev) => ({
       ...prev,
       mode: String(event.mode || prev.mode || 'flashhead_2d'),
       flashheadSessionId: String(event.flashhead_session_id || prev.flashheadSessionId || ''),
       segmentMode: true,
-      status: '片段就绪',
-      detail: `${isFlashHeadMode(event.mode) ? 'FlashHead' : digitalHumanEngineLabel(event.mode)} 视频片段 #${segmentIndex + 1} 已就绪。`,
+      status: frameStreamPrimary ? '帧流备份就绪' : '片段就绪',
+      detail: frameStreamPrimary
+        ? `FlashHead mp4 分片第 ${segmentIndex + 1} 段已保存为 fallback。`
+        : `${isFlashHeadMode(event.mode) ? 'FlashHead' : digitalHumanEngineLabel(event.mode)} 视频片段第 ${segmentIndex + 1} 段已就绪。`,
       queueSize: queueRef.current.length + mapRef.current.size,
     }));
-    if (!playingRef.current) void playNext();
-  }, [flush, playNext]);
+    if (frameStreamPrimary && (frameStreamActiveRef.current || socketRef.current?.readyState === WebSocket.OPEN)) return;
+    schedulePlayback();
+  }, [flush, preloadSegment, schedulePlayback]);
+
+  const startWebrtc = useCallback(async (socket: WebSocket, event: StreamEvent) => {
+    if (!window.RTCPeerConnection) {
+      setState((prev) => ({
+        ...prev,
+        webrtcPending: false,
+        webrtcConnected: false,
+        status: 'WebRTC 不可用',
+        detail: '当前浏览器不支持 WebRTC，等待 FlashHead frame fallback。',
+      }));
+      return;
+    }
+    closePeerConnection();
+    webrtcStartedRef.current = true;
+    const iceServers = Array.isArray(event.ice_servers) ? event.ice_servers : [];
+    const peer = new RTCPeerConnection({ iceServers });
+    peerRef.current = peer;
+    const remoteStream = new MediaStream();
+    remoteStreamRef.current = remoteStream;
+
+    peer.ontrack = (trackEvent) => {
+      const video = videoRef.current;
+      if (!video) return;
+      trackEvent.streams[0]?.getTracks().forEach((track) => {
+        if (!remoteStream.getTracks().some((item) => item.id === track.id)) remoteStream.addTrack(track);
+      });
+      if (!trackEvent.streams.length && !remoteStream.getTracks().some((item) => item.id === trackEvent.track.id)) {
+        remoteStream.addTrack(trackEvent.track);
+      }
+      configureWebrtcVideo(video);
+      if (video.srcObject !== remoteStream) video.srcObject = remoteStream;
+      void video.play().catch(() => undefined);
+      webrtcConnectedRef.current = true;
+      setState((prev) => ({
+        ...prev,
+        streamConnected: true,
+        webrtcPending: false,
+        webrtcConnected: true,
+        frameStreamActive: false,
+        segmentMode: true,
+        playing: true,
+        status: 'WebRTC',
+        detail: 'FlashHead WebRTC 连续音视频流播放中。',
+      }));
+    };
+
+    peer.onicecandidate = (candidateEvent) => {
+      if (socket.readyState !== WebSocket.OPEN) return;
+      socket.send(JSON.stringify({
+        type: 'webrtc_ice',
+        candidate: candidateEvent.candidate ? candidateEvent.candidate.toJSON() : null,
+      }));
+    };
+
+    peer.onconnectionstatechange = () => {
+      const state = peer.connectionState;
+      if (state === 'connected') {
+        webrtcConnectedRef.current = true;
+        setState((prev) => ({
+          ...prev,
+          streamConnected: true,
+          webrtcPending: false,
+          webrtcConnected: true,
+          status: 'WebRTC',
+          detail: 'FlashHead WebRTC 连续音视频流已连接。',
+        }));
+      }
+      if (state === 'failed' || state === 'closed' || state === 'disconnected') {
+        webrtcConnectedRef.current = false;
+        setState((prev) => ({
+          ...prev,
+          webrtcPending: false,
+          webrtcConnected: false,
+          status: 'WebRTC 断开',
+          detail: 'WebRTC 已断开，等待 FlashHead frame/mp4 fallback。',
+        }));
+        schedulePlayback();
+      }
+    };
+
+    peer.addTransceiver('video', { direction: 'recvonly' });
+    peer.addTransceiver('audio', { direction: 'recvonly' });
+    const offer = await peer.createOffer();
+    await peer.setLocalDescription(offer);
+    socket.send(JSON.stringify({
+      type: 'webrtc_offer',
+      sdp: offer.sdp,
+      sdp_type: offer.type,
+      flashhead_session_id: event.flashhead_session_id || '',
+    }));
+    setState((prev) => ({
+      ...prev,
+      streamConnected: true,
+      webrtcPending: true,
+      webrtcConnected: false,
+      status: 'WebRTC 连接中',
+      detail: 'WebRTC offer 已发送，等待 FlashHead answer。',
+    }));
+  }, [closePeerConnection, schedulePlayback, videoRef]);
 
   const startStream = useCallback((event: StreamEvent) => {
     const streamUrl = publicUrl(event.stream_url);
     if (!streamUrl) return;
+    const streamMode = String(event.stream_mode || '').toLowerCase();
+    const webrtcPrimary = event.webrtc_primary === true || streamMode === 'webrtc';
+    const frameStreamPrimary = streamMode === 'flashhead_frames';
+    const existingSocket = socketRef.current;
+    const sameStreamSocketReusable = (
+      currentStreamUrlRef.current === streamUrl
+      && !!existingSocket
+      && (
+        existingSocket.readyState === WebSocket.OPEN
+        || existingSocket.readyState === WebSocket.CONNECTING
+      )
+    );
+    if (sameStreamSocketReusable && frameStreamPrimary) {
+      frameStreamPrimaryRef.current = true;
+      setState((prev) => ({
+        ...prev,
+        mode: String(event.mode || prev.mode || 'flashhead_2d'),
+        flashheadSessionId: String(event.flashhead_session_id || prev.flashheadSessionId || ''),
+        streamConnected: existingSocket.readyState === WebSocket.OPEN,
+        segmentMode: true,
+        status: frameStreamActiveRef.current ? '实时帧' : (existingSocket.readyState === WebSocket.OPEN ? prev.status : '帧流连接中'),
+      }));
+      return;
+    }
+    if (sameStreamSocketReusable && webrtcPrimary && (webrtcStartedRef.current || existingSocket.readyState === WebSocket.CONNECTING)) {
+      setState((prev) => ({
+        ...prev,
+        mode: String(event.mode || prev.mode || 'flashhead_2d'),
+        flashheadSessionId: String(event.flashhead_session_id || prev.flashheadSessionId || ''),
+        segmentMode: true,
+        webrtcPending: !webrtcConnectedRef.current,
+        status: webrtcConnectedRef.current ? 'WebRTC' : prev.status,
+      }));
+      return;
+    }
+    frameStreamPrimaryRef.current = frameStreamPrimary;
+    frameStreamActiveRef.current = false;
+    frameCountRef.current = 0;
+    currentStreamUrlRef.current = streamUrl;
     if (socketRef.current) socketRef.current.close();
     const socket = new WebSocket(buildWsUrl(streamUrl));
     socketRef.current = socket;
     socket.onopen = () => {
+      if (webrtcPrimary) void startWebrtc(socket, event);
       setState((prev) => ({
         ...prev,
-        mode: String(event.mode || 'livetalking_musetalk'),
+        mode: String(event.mode || 'flashhead_2d'),
         streamConnected: true,
-        status: '实时流连接中',
-        detail: 'MuseTalk WebSocket 已连接，等待实时帧或最终视频。',
+        webrtcPending: webrtcPrimary,
+        webrtcConnected: false,
+        frameStreamActive: false,
+        status: webrtcPrimary ? 'WebRTC 连接中' : (frameStreamPrimaryRef.current ? '帧流连接中' : '实时流连接中'),
+        detail: webrtcPrimary
+          ? 'WebRTC 信令通道已连接，正在创建连续音视频流。'
+          : (frameStreamPrimaryRef.current
+          ? 'FlashHead WebSocket 已连接，等待第一个推理 chunk 的 JPEG 帧。'
+          : '实时连接已建立，等待视频帧或最终视频。'),
       }));
     };
     socket.onmessage = (message) => {
       try {
         const data = JSON.parse(message.data || '{}') as StreamEvent;
+        if (!isActiveEvent(data)) return;
+        if (data.type === 'webrtc_answer' && peerRef.current) {
+          void peerRef.current.setRemoteDescription({
+            type: String(data.sdp_type || 'answer') as RTCSdpType,
+            sdp: String(data.sdp || ''),
+          });
+        }
+        if (data.type === 'webrtc_ready') {
+          webrtcConnectedRef.current = true;
+          setState((prev) => ({
+            ...prev,
+            webrtcPending: false,
+            webrtcConnected: true,
+            status: 'WebRTC',
+            detail: 'FlashHead WebRTC 连续音视频流已就绪。',
+          }));
+        }
+        if (data.type === 'webrtc_error') {
+          webrtcConnectedRef.current = false;
+          setState((prev) => ({
+            ...prev,
+            webrtcPending: false,
+            webrtcConnected: false,
+            status: 'WebRTC 失败',
+            detail: String(data.message || data.detail || 'WebRTC 建连失败，等待 FlashHead frame/mp4 fallback。'),
+          }));
+          schedulePlayback();
+        }
         if (data.type === 'done' && data.video_url) enqueueSegment(data);
         if (data.type === 'frame') {
-          setState((prev) => ({ ...prev, status: '实时帧', detail: 'MuseTalk 实时视频帧接收中。' }));
+          void drawAvatarFrame(data);
+        }
+        if (data.type === 'warning') {
+          setState((prev) => ({
+            ...prev,
+            status: '帧流告警',
+            detail: String(data.message || data.detail || 'FlashHead 帧流出现告警，保留 mp4 fallback。'),
+          }));
         }
       } catch {
         // Ignore non-JSON websocket messages.
       }
     };
-    socket.onclose = () => setState((prev) => ({ ...prev, streamConnected: false }));
-  }, [enqueueSegment]);
+    socket.onclose = () => {
+      const hadFrames = frameCountRef.current > 0;
+      frameStreamActiveRef.current = false;
+      webrtcConnectedRef.current = false;
+      setState((prev) => ({
+        ...prev,
+        streamConnected: false,
+        webrtcConnected: false,
+        webrtcPending: false,
+        frameStreamActive: false,
+        status: webrtcPrimary ? 'WebRTC 断开' : (frameStreamPrimaryRef.current ? (hadFrames ? '帧流断开' : '等待 FlashHead 帧') : '实时流断开'),
+        detail: webrtcPrimary
+          ? 'WebRTC 信令已断开，尝试切换 frame/mp4 fallback。'
+          : (frameStreamPrimaryRef.current
+          ? (hadFrames ? 'FlashHead WebSocket 已断开，尝试切换 mp4 fallback。' : '尚未收到 FlashHead 帧，尝试切换 mp4 fallback。')
+          : prev.detail),
+      }));
+      schedulePlayback();
+    };
+  }, [drawAvatarFrame, enqueueSegment, isActiveEvent, schedulePlayback, startWebrtc]);
 
   const handleDigitalHumanEvent = useCallback((event: StreamEvent) => {
+    if (!isActiveEvent(event)) return;
+    setActiveContext({
+      person_id: event.person_id ? String(event.person_id) : undefined,
+      client_turn_id: Number(event.client_turn_id || 0) || undefined,
+      turn_id: Number(event.turn_id || 0) || undefined,
+      stream_id: event.stream_id ? String(event.stream_id) : undefined,
+      input_stream_id: event.input_stream_id ? String(event.input_stream_id) : undefined,
+    });
     if (event.type === 'digital_human_start') {
       resetQueue(false);
       if (event.stream_url) startStream(event);
@@ -158,7 +728,7 @@ export function useAvatarQueue(videoRef: RefObject<HTMLVideoElement | null>) {
         flashheadSessionId: String(event.flashhead_session_id || ''),
         segmentMode: !!event.segment_mode,
         status: '生成中',
-        detail: String(event.message || (isFlashHeadMode(event.mode) ? 'FlashHead session 已启动，等待音频 chunk。' : '数字人链路已启动。')),
+        detail: String(event.message || (isFlashHeadMode(event.mode) ? 'FlashHead 会话已启动，等待音频片段。' : '数字人链路已启动。')),
       }));
     }
     if (event.type === 'digital_human_stream') {
@@ -174,7 +744,7 @@ export function useAvatarQueue(videoRef: RefObject<HTMLVideoElement | null>) {
         flashheadSessionId: String(event.flashhead_session_id || prev.flashheadSessionId || ''),
         segmentMode: true,
         status: '片段提交',
-        detail: String(event.message || 'TTS 音频片段已提交给数字人服务。'),
+        detail: String(event.message || '语音片段已提交给数字人服务。'),
       }));
     }
     if (event.type === 'digital_human_segment') enqueueSegment(event);
@@ -186,15 +756,24 @@ export function useAvatarQueue(videoRef: RefObject<HTMLVideoElement | null>) {
       }));
     }
     if (event.type === 'digital_human_segment_done') {
+      const finish = (event.finish && typeof event.finish === 'object' ? event.finish as Record<string, unknown> : {}) || {};
+      const finalVideoUrl = publicUrl(event.final_video_url || finish.final_video_url);
+      if (finalVideoUrl) finalVideoUrlRef.current = finalVideoUrl;
+      if (!frameStreamActiveRef.current && !playingRef.current && !awaitingPlaybackPermissionRef.current) void playNext();
+      const doneDetail = `数字人片段完成：成功 ${event.success_segments || 0}，失败 ${event.failed_segments || 0}`;
       setState((prev) => ({
         ...prev,
-        status: '片段完成',
-        detail: `数字人片段完成：成功 ${event.success_segments || 0}，失败 ${event.failed_segments || 0}`,
+        finalVideoUrl: finalVideoUrl || prev.finalVideoUrl,
+        status: frameStreamActiveRef.current ? '实时帧' : (awaitingPlaybackPermissionRef.current ? '等待播放' : (playingRef.current || prev.playing ? '播放中' : '片段完成')),
+        detail: awaitingPlaybackPermissionRef.current
+          ? `${doneDetail}，当前视频片段已就绪，等待一次播放许可后继续播放后续片段。`
+          : (frameStreamActiveRef.current ? `${doneDetail}，当前以 FlashHead 帧流为主显示。` : (playingRef.current || prev.playing ? `${doneDetail}，继续播放剩余片段。` : doneDetail)),
       }));
     }
     if (event.type === 'digital_human_done' || (event.digital_human && typeof event.digital_human === 'object')) {
       const payload = (event.digital_human as StreamEvent) || event;
       const videoUrl = publicUrl(payload.video_url || payload.digital_human_video_url);
+      if (!isActiveEvent(payload)) return;
       if (payload.stream_url) startStream(payload);
       if (payload.segment_mode_active) {
         setState((prev) => ({ ...prev, segmentMode: true, detail: String(payload.message || '数字人分段模式已启动。') }));
@@ -202,16 +781,24 @@ export function useAvatarQueue(videoRef: RefObject<HTMLVideoElement | null>) {
         enqueueSegment({ ...payload, type: 'digital_human_segment', segment_index: Number(payload.segment_index || 0), video_url: videoUrl });
       }
     }
-  }, [enqueueSegment, resetQueue, startStream]);
+  }, [enqueueSegment, isActiveEvent, playNext, resetQueue, setActiveContext, startStream]);
 
   const setFace = useCallback((url: string) => {
-    setState((prev) => ({
-      ...prev,
-      faceUrl: url,
-      status: url ? '头像已启用' : '默认形象',
-      detail: url ? '真人参考照片已启用；FlashHead 将使用该头像初始化 session。' : '已切回默认数字人形象。',
-    }));
+    const nextStatus = url ? '头像已启用' : '默认形象';
+    const nextDetail = url ? '真人参考照片已启用；FlashHead 将使用该头像初始化会话。' : '已切回默认数字人形象。';
+    setState((prev) => {
+      if (prev.faceUrl === url && prev.status === nextStatus && prev.detail === nextDetail) return prev;
+      return {
+        ...prev,
+        faceUrl: url,
+        status: nextStatus,
+        detail: nextDetail,
+      };
+    });
   }, []);
 
-  return { state, resetQueue, handleDigitalHumanEvent, setFace };
+  return useMemo(
+    () => ({ state, resetQueue, handleDigitalHumanEvent, setFace, setActiveContext }),
+    [handleDigitalHumanEvent, resetQueue, setActiveContext, setFace, state],
+  );
 }

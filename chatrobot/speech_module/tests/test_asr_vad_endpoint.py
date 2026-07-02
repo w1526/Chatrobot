@@ -157,5 +157,43 @@ class ASRVadEndpointTest(unittest.TestCase):
         self.assertTrue(audio_data.startswith('data:audio/wav;base64,'))
 
 
+class SpeakerEmbeddingEndpointTest(unittest.TestCase):
+    def setUp(self):
+        self.orig_model = main.SPEAKER_EMBEDDING_MODEL
+        self.orig_error = main.SPEAKER_EMBEDDING_ERROR
+        self.orig_enabled = main.SPEAKER_EMBEDDING_ENABLED
+
+        class FakeSpeakerModel:
+            def generate(self, **kwargs):
+                if not kwargs.get('input'):
+                    raise AssertionError('speaker extractor should receive pcm bytes')
+                return [{'spk_embedding': [[0.6, 0.8]]}]
+
+        main.SPEAKER_EMBEDDING_MODEL = FakeSpeakerModel()
+        main.SPEAKER_EMBEDDING_ERROR = None
+        main.SPEAKER_EMBEDDING_ENABLED = True
+
+    def tearDown(self):
+        main.SPEAKER_EMBEDDING_MODEL = self.orig_model
+        main.SPEAKER_EMBEDDING_ERROR = self.orig_error
+        main.SPEAKER_EMBEDDING_ENABLED = self.orig_enabled
+
+    def test_speaker_embedding_endpoint_returns_vector(self):
+        samples = [math.sin(2 * math.pi * 440 * i / 16000) * 8000 for i in range(16000)]
+        upload = FakeUpload('voice.wav', _wav_bytes(samples))
+        data = asyncio.run(
+            main.extract_speaker_embedding(
+                file=upload,
+                session_id='speaker-test',
+                chunk_id=7,
+            )
+        )
+
+        self.assertTrue(data['ok'])
+        self.assertEqual(data['embedding'], [0.6, 0.8])
+        self.assertEqual(data['embedding_dim'], 2)
+        self.assertEqual(data['streaming']['session_id'], 'speaker-test')
+
+
 if __name__ == '__main__':
     unittest.main()

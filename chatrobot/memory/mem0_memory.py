@@ -224,7 +224,7 @@ class Mem0MemoryService:
             logger.info("mem0 writer rejected user_id=%s reason=%s text=%s", uid, reject_reason, text[:300])
             return self._skip_result(reject_reason)
 
-        extractions = self.extractor.extract(text, "")
+        extractions = self.extractor.extract(text, assistant_text)
         if not extractions:
             logger.info("mem0 writer rejected user_id=%s reason=no_stable_memory text=%s", uid, text[:300])
             return self._skip_result("no_stable_memory")

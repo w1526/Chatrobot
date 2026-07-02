@@ -1,0 +1,36 @@
+[build-system]
+requires = ["setuptools>=68", "wheel"]
+build-backend = "setuptools.build_meta"
+
+[project]
+name = "scopemem"
+version = "0.2.0"
+description = "Standalone ScopeMem memory system and experiment runners"
+requires-python = ">=3.10,<3.13"
+license = {file = "LICENSE"}
+dependencies = [
+    "jinja2>=3.1.0",
+    "openai>=1.90.0",
+    "pydantic>=2.7.3",
+    "qdrant-client>=1.9.1",
+    "requests>=2.31.0",
+    "tqdm>=4.66.0",
+]
+
+[project.optional-dependencies]
+dev = ["pytest>=8.2.2"]
+sentence-transformers = ["sentence-transformers>=5.0.0"]
+all = ["pytest>=8.2.2", "sentence-transformers>=5.0.0"]
+
+[project.scripts]
+scopemem-locomo = "scopemem.experiments.locomo.run_pipeline:main"
+scopemem-longmemeval = "scopemem.experiments.longmemeval.run_pipeline:main"
+scopemem-ablation = "scopemem.experiments.run_ablation:main"
+scopemem-chat = "scopemem.chatbot.cli:main"
+
+[tool.setuptools.packages.find]
+where = ["src"]
+
+[tool.pytest.ini_options]
+pythonpath = ["src"]
+addopts = "-p no:cacheprovider"

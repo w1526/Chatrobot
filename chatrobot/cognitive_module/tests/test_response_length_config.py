@@ -15,7 +15,7 @@ class ResponseLengthConfigTest(unittest.TestCase):
                     "session_id": "u1",
                     "emotion": "neutral",
                     "normalized_text": "帮我推荐晚饭",
-                    "intent": "chat",
+                    "intent": "music_request",
                     "slots": {},
                     "risk_level": "low",
                     "units_alerts": [],
@@ -36,7 +36,31 @@ class ResponseLengthConfigTest(unittest.TestCase):
         self.assertIn("2 句以内", prompt)
         self.assertIn("约 90 个中文字符以内", prompt)
 
-    def test_story_prompt_uses_longer_story_length_policy(self):
+    def test_intent_specific_response_length_policies_match_latency_targets(self):
+        cases = [
+            ("闲聊", "chat", {}, "今天天气不错，陪我聊会儿", "这是闲聊", "约 30-50 个中文字符"),
+            ("寒暄", "greeting", {}, "你好呀", "这是寒暄/打招呼", "约 20-40 个中文字符"),
+            ("轻故事", "content_request", {"content_type": "story"}, "给我讲个轻松的小故事", "这是讲故事请求", "约 120-180 个中文字符"),
+            ("提醒", "reminder_create", {}, "明天早上提醒我吃药", "这是提醒事项请求", "约 30-70 个中文字符"),
+            ("记忆", "memory_update", {}, "我喜欢听越剧", "这是记忆/偏好类表达", "约 30-70 个中文字符"),
+            ("天气", "weather_query", {}, "今天上海天气怎么样", "这是天气查询", "约 70-120 个中文字符"),
+            ("健康", "health_consult", {}, "我最近有点头晕", "这是健康咨询", "约 120-200 个中文字符"),
+            ("高风险", "health_emergency", {}, "胸口很痛喘不上气", "这是高风险健康场景", "约 80-160 个中文字符"),
+        ]
+
+        for name, intent, slots, user_text, label, length in cases:
+            with self.subTest(name=name):
+                instruction = main.get_response_length_instruction(intent, slots, user_text)
+                self.assertIn(label, instruction)
+                self.assertIn(length, instruction)
+
+    def test_raw_story_request_uses_light_story_length_policy(self):
+        instruction = main.get_response_length_instruction("chat", {}, "给我讲个轻松的小故事")
+
+        self.assertIn("用户想听故事", instruction)
+        self.assertIn("约 120-180 个中文字符", instruction)
+
+    def test_story_prompt_uses_light_story_length_policy(self):
         prompt = main.chat_graph._build_prompt(
             {
                 "session_id": "u1",
@@ -57,8 +81,10 @@ class ResponseLengthConfigTest(unittest.TestCase):
         )
 
         self.assertIn("这是讲故事请求", prompt)
-        self.assertIn("约 350-600 个中文字符", prompt)
+        self.assertIn("约 120-180 个中文字符", prompt)
         self.assertIn("不要只给故事简介", prompt)
+        self.assertIn("首句必须是真实回复内容", prompt)
+        self.assertIn("不要单独输出", prompt)
 
     def test_weather_prompt_uses_short_spoken_answer_policy(self):
         prompt = main.chat_graph._build_prompt(
@@ -104,7 +130,9 @@ class ResponseLengthConfigTest(unittest.TestCase):
         )
 
         self.assertIn("这是寒暄/打招呼", prompt)
-        self.assertIn("约 30-70 个中文字符", prompt)
+        self.assertIn("约 20-40 个中文字符", prompt)
+        self.assertIn("首句必须是真实回复内容", prompt)
+        self.assertIn("不要单独输出", prompt)
 
     def test_tts_does_not_truncate_by_default(self):
         long_text = "第一句话完整播报。第二句话也完整播报。" * 20

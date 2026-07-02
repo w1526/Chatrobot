@@ -1,4 +1,0 @@
-task_0:
-  video_path: "/app/digital_human_faces/wangca_1778909591_b1a830e273.jpg"
-  audio_path: "/app/digital_human_outputs/musetalk_smoke.wav"
-  result_name: "codex_musetalk_smoke_ui_0c2013f4.mp4"

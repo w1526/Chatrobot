@@ -1,23 +1,0 @@
-[2026-05-10 14:20:32] ChatRobot model download started
-[2026-05-10 14:20:32] PROJECT_ROOT=/mnt/data4/wca/chatrobot_rebuild_workspace/chatrobot
-[2026-05-10 14:20:32] MODEL_ROOT=/mnt/data4/wca/chatrobot_rebuild_workspace/chatrobot/models
-[2026-05-10 14:20:32] HF_ENDPOINT=https://hf-mirror.com
-[2026-05-10 14:20:32] PIP_INDEX_URL=https://pypi.tuna.tsinghua.edu.cn/simple
-[2026-05-10 14:20:32] SKIP Qwen3-ASR-0.6B: already marked complete at /mnt/data4/wca/chatrobot_rebuild_workspace/chatrobot/models/speech/Qwen3-ASR-0.6B
-[2026-05-10 14:20:32] SKIP Qwen3-TTS-12Hz-0.6B-Base: already marked complete at /mnt/data4/wca/chatrobot_rebuild_workspace/chatrobot/models/speech/Qwen3-TTS-12Hz-0.6B-Base
-[2026-05-10 14:20:32] SKIP Qwen3-TTS-12Hz-0.6B-CustomVoice: already marked complete at /mnt/data4/wca/chatrobot_rebuild_workspace/chatrobot/models/speech/Qwen3-TTS-12Hz-0.6B-CustomVoice
-[2026-05-10 14:20:32] SKIP Qwen3-TTS source code: already marked complete at /mnt/data4/wca/chatrobot_rebuild_workspace/chatrobot/models/speech/Qwen3-TTS-src
-[2026-05-10 14:20:32] SKIP Qwen3-TTS alias: /mnt/data4/wca/chatrobot_rebuild_workspace/chatrobot/models/speech/Qwen3-TTS already exists.
-[2026-05-10 14:20:32] SKIP SenseVoiceSmall: already marked complete at /mnt/data4/wca/chatrobot_rebuild_workspace/chatrobot/models/speech/SenseVoiceSmall
-[2026-05-10 14:20:32] SKIP bge-small-zh-v1.5: already marked complete at /mnt/data4/wca/chatrobot_rebuild_workspace/chatrobot/models/embedding/bge-small-zh-v1.5
-[2026-05-10 14:20:32] SKIP local Qwen2.5-32B: INCLUDE_LOCAL_LLM=0, current service uses DashScope API.
-[2026-05-10 14:20:32] START SoulX-FlashHead-1_3B
-[2026-05-10 14:20:32] Downloading via Hugging Face mirror https://hf-mirror.com: Soul-AILab/SoulX-FlashHead-1_3B -> /mnt/data4/wca/chatrobot_rebuild_workspace/chatrobot/models/digital_human/SoulX-FlashHead
-Fetching 18 files:   0%|          | 0/18 [00:00<?, ?it/s]Fetching 18 files:  17%|█▋        | 3/18 [24:05<2:00:28, 481.88s/it]Fetching 18 files:  28%|██▊       | 5/18 [26:06<59:51, 276.29s/it]  Fetching 18 files: 100%|██████████| 18/18 [26:06<00:00, 87.03s/it]
-[32m✓ Downloaded[0m
-  path: /mnt/data4/wca/chatrobot_rebuild_workspace/chatrobot/models/digital_human/SoulX-FlashHead
-[2026-05-10 14:46:40] DONE SoulX-FlashHead-1_3B
-[2026-05-10 14:46:40] SKIP IDOL: repo id is not configured. Place checkpoints manually at /mnt/data4/wca/chatrobot_rebuild_workspace/chatrobot/models/digital_human/IDOL, or rerun with IDOL_REPO_ID.
-[2026-05-10 14:46:40] SKIP EMOTALK: repo id is not configured. Place checkpoints manually at /mnt/data4/wca/chatrobot_rebuild_workspace/chatrobot/models/digital_human/Emotalk, or rerun with EMOTALK_REPO_ID.
-[2026-05-10 14:46:40] Download task finished. Inspect log: /mnt/data4/wca/chatrobot_rebuild_workspace/chatrobot/logs/download_models_20260510_142032.log
-[2026-05-10 14:46:40] Model tree root: /mnt/data4/wca/chatrobot_rebuild_workspace/chatrobot/models

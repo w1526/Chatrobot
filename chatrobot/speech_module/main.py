@@ -27,7 +27,7 @@ from typing import Any, Iterator, Optional, Tuple
 from fastapi import FastAPI, File, Form, UploadFile, HTTPException
 from fastapi.responses import StreamingResponse
 from fastapi.staticfiles import StaticFiles
-from pydantic import BaseModel
+from pydantic import BaseModel, Field
 import requests
 
 try:
@@ -123,6 +123,7 @@ DASHSCOPE_TTS_GENERATION_URL = f'{DASHSCOPE_TTS_BASE_URL}/services/aigc/multimod
 DASHSCOPE_TTS_CUSTOMIZATION_URL = f'{DASHSCOPE_TTS_BASE_URL}/services/audio/tts/customization'
 DASHSCOPE_TTS_MODEL = os.getenv('DASHSCOPE_TTS_MODEL', 'qwen3-tts-instruct-flash').strip() or 'qwen3-tts-instruct-flash'
 DASHSCOPE_TTS_REALTIME_MODEL = os.getenv('DASHSCOPE_TTS_REALTIME_MODEL', 'qwen3-tts-instruct-flash-realtime').strip() or 'qwen3-tts-instruct-flash-realtime'
+DASHSCOPE_TTS_VC_REALTIME_MODEL = os.getenv('DASHSCOPE_TTS_VC_REALTIME_MODEL', 'qwen3-tts-vc-realtime-2026-01-15').strip() or 'qwen3-tts-vc-realtime-2026-01-15'
 DASHSCOPE_TTS_REALTIME_URL = os.getenv('DASHSCOPE_TTS_REALTIME_URL', 'wss://dashscope.aliyuncs.com/api-ws/v1/realtime').strip()
 DASHSCOPE_TTS_CLONE_MODEL = os.getenv('DASHSCOPE_TTS_CLONE_MODEL', 'qwen3-tts-vc-2026-01-22').strip() or 'qwen3-tts-vc-2026-01-22'
 try:
@@ -155,6 +156,8 @@ ASR_VAD_MIN_SPEECH_MS = max(0, int(os.getenv('ASR_VAD_MIN_SPEECH_MS', '120')))
 ASR_VAD_MIN_SPEECH_RATIO = max(0.0, min(1.0, float(os.getenv('ASR_VAD_MIN_SPEECH_RATIO', '0.08'))))
 ASR_VAD_TRIM_SILENCE = os.getenv('ASR_VAD_TRIM_SILENCE', '1').strip().lower() in ('1', 'true', 'yes', 'on')
 ASR_VAD_TRIM_PADDING_MS = max(0, min(1000, int(os.getenv('ASR_VAD_TRIM_PADDING_MS', '180'))))
+SPEAKER_EMBEDDING_ENABLED = _bool_env('SPEAKER_EMBEDDING_ENABLED', os.getenv('CHATROBOT_SPEAKER_EMBEDDING_ENABLED', '1'))
+SPEAKER_EMBEDDING_MODEL_NAME = os.getenv('SPEAKER_EMBEDDING_MODEL', 'iic/speech_eres2netv2_sv_zh-cn_16k-common').strip() or 'iic/speech_eres2netv2_sv_zh-cn_16k-common'
 
 # ================= 日志初始化 =================
 class LastNFileHandler(logging.FileHandler):
@@ -628,6 +631,9 @@ ASR_MODEL = None
 ASR_ERROR = None
 SENSEVOICE_MODEL = None
 SV_ERROR = None
+SPEAKER_EMBEDDING_MODEL = None
+SPEAKER_EMBEDDING_ERROR = None
+SPEAKER_EMBEDDING_LOCK = threading.Lock()
 TTS_LOCK = threading.Lock()
 TTS_WARMUP_STATUS: dict[str, Any] = {'enabled': QWEN_TTS_WARMUP, 'done': False, 'error': '', 'elapsed_ms': None}
 VOICE_PROFILE_CACHE: dict[str, dict[str, Any]] = {}
@@ -727,6 +733,12 @@ def health() -> dict[str, Any]:
             'dashscope_max_inline_bytes': DASHSCOPE_ASR_MAX_INLINE_BYTES,
         },
         'sensevoice': {'ok': SENSEVOICE_MODEL is not None, 'error': SV_ERROR},
+        'speaker_verification': {
+            'ok': bool(SPEAKER_EMBEDDING_ENABLED),
+            'error': SPEAKER_EMBEDDING_ERROR,
+            'model': SPEAKER_EMBEDDING_MODEL_NAME,
+            'lazy_loaded': SPEAKER_EMBEDDING_MODEL is not None,
+        },
         'tts': {
             'enabled': TTS_ENABLED,
             'ok': TTS_ENABLED and bool(DASHSCOPE_API_KEY),
@@ -755,6 +767,154 @@ def health() -> dict[str, Any]:
         'torch': {'ok': torch is not None, 'error': TORCH_IMPORT_ERROR},
         'ffmpeg': _ffmpeg_available()
     }
+
+
+def _read_wav_pcm16(audio_path: Path) -> bytes:
+    with wave.open(str(audio_path), 'rb') as wav:
+        channels = wav.getnchannels()
+        sample_width = wav.getsampwidth()
+        sample_rate = wav.getframerate()
+        frames = wav.readframes(wav.getnframes())
+    if channels != 1 or sample_width != 2 or sample_rate != 16000:
+        raise RuntimeError(f'unsupported_wav_for_speaker_embedding channels={channels} sample_width={sample_width} sample_rate={sample_rate}')
+    return frames
+
+
+def _flatten_embedding(value: Any) -> list[float]:
+    if hasattr(value, 'detach'):
+        value = value.detach()
+    if hasattr(value, 'cpu'):
+        value = value.cpu()
+    if hasattr(value, 'numpy'):
+        value = value.numpy()
+    if hasattr(value, 'tolist'):
+        value = value.tolist()
+
+    flat: list[float] = []
+
+    def visit(item: Any) -> None:
+        if isinstance(item, (list, tuple)):
+            for child in item:
+                visit(child)
+            return
+        flat.append(float(item))
+
+    visit(value)
+    return flat
+
+
+def _extract_embedding_from_model_result(result: Any) -> list[float]:
+    if not result:
+        return []
+    first = result[0] if isinstance(result, list) and result else result
+    if not isinstance(first, dict):
+        return []
+    for key in ('spk_embedding', 'embedding', 'emb', 'vector'):
+        value = first.get(key)
+        if value is not None:
+            return _flatten_embedding(value)
+    return []
+
+
+def _speaker_embedding_device() -> str:
+    if torch is not None and torch.cuda.is_available():
+        return 'cuda:0'
+    return 'cpu'
+
+
+def _get_speaker_embedding_model() -> Any:
+    global SPEAKER_EMBEDDING_MODEL, SPEAKER_EMBEDDING_ERROR
+    if not SPEAKER_EMBEDDING_ENABLED:
+        raise RuntimeError('speaker_embedding_disabled')
+    if SPEAKER_EMBEDDING_MODEL is not None:
+        return SPEAKER_EMBEDDING_MODEL
+    with SPEAKER_EMBEDDING_LOCK:
+        if SPEAKER_EMBEDDING_MODEL is not None:
+            return SPEAKER_EMBEDDING_MODEL
+        try:
+            from funasr import AutoModel
+            device = _speaker_embedding_device()
+            try:
+                SPEAKER_EMBEDDING_MODEL = AutoModel(model=SPEAKER_EMBEDDING_MODEL_NAME, device=device, disable_update=True)
+            except TypeError:
+                SPEAKER_EMBEDDING_MODEL = AutoModel(model=SPEAKER_EMBEDDING_MODEL_NAME, device=device)
+            SPEAKER_EMBEDDING_ERROR = None
+            logger.info('Speaker embedding model loaded: %s device=%s', SPEAKER_EMBEDDING_MODEL_NAME, device)
+            return SPEAKER_EMBEDDING_MODEL
+        except Exception as exc:
+            SPEAKER_EMBEDDING_ERROR = str(exc)
+            logger.exception('Speaker embedding model load failed: %s', exc)
+            raise
+
+
+def _extract_speaker_embedding_from_pcm(pcm: bytes) -> list[float]:
+    if not pcm:
+        raise RuntimeError('empty_pcm_for_speaker_embedding')
+    model = _get_speaker_embedding_model()
+    result = model.generate(input=pcm)
+    embedding = _extract_embedding_from_model_result(result)
+    if not embedding:
+        raise RuntimeError('speaker_embedding_empty')
+    return embedding
+
+
+@app.post('/speaker/extract')
+async def extract_speaker_embedding(
+    file: UploadFile = File(...),
+    session_id: str = Form(''),
+    chunk_id: int = Form(-1),
+    vad_verify: bool = Form(ASR_VAD_VERIFY),
+) -> dict[str, Any]:
+    if not SPEAKER_EMBEDDING_ENABLED:
+        return {'ok': False, 'embedding': [], 'error': 'speaker_embedding_disabled'}
+
+    t_total = time.perf_counter()
+    audio_bytes = await file.read()
+    audio_path, err = _prepare_audio_file(audio_bytes, 'speaker_in_', file.filename, file.content_type)
+    if err or audio_path is None:
+        return {'ok': False, 'embedding': [], 'error': err}
+
+    try:
+        speaker_audio_path = audio_path
+        vad_info: dict[str, Any] | None = None
+        trim_info: dict[str, Any] | None = None
+        if vad_verify:
+            vad_info = _vad_verify_wav(audio_path)
+            logger.info('speaker.vad session=%s chunk=%s path=%s result=%s', session_id, chunk_id, audio_path, vad_info)
+            if not vad_info.get('has_speech'):
+                return {
+                    'ok': False,
+                    'embedding': [],
+                    'error': 'vad_no_speech',
+                    'no_speech': True,
+                    'audio_bytes': len(audio_bytes),
+                    'vad': vad_info,
+                    'streaming': {'session_id': session_id, 'chunk_id': chunk_id},
+                }
+            speaker_audio_path, trim_info = _trim_wav_to_vad_speech(audio_path, vad_info)
+
+        pcm = _read_wav_pcm16(speaker_audio_path)
+        t_embed = time.perf_counter()
+        embedding = await asyncio.to_thread(_extract_speaker_embedding_from_pcm, pcm)
+        embed_ms = (time.perf_counter() - t_embed) * 1000
+        total_ms = (time.perf_counter() - t_total) * 1000
+        return {
+            'ok': True,
+            'embedding': embedding,
+            'embedding_dim': len(embedding),
+            'model': SPEAKER_EMBEDDING_MODEL_NAME,
+            'embedding_ms': round(embed_ms, 2),
+            'total_ms': round(total_ms, 2),
+            'audio_bytes': len(audio_bytes),
+            'vad': vad_info,
+            'vad_trim': trim_info,
+            'streaming': {'session_id': session_id, 'chunk_id': chunk_id},
+        }
+    except Exception as exc:
+        logger.exception('speaker embedding failed: %s', exc)
+        return {'ok': False, 'embedding': [], 'error': str(exc)}
+    finally:
+        _cleanup_audio_workdir(audio_path)
 
 # ================= 路由 1: ASR =================
 @app.post('/asr/transcribe')
@@ -923,12 +1083,50 @@ class TTSRequest(BaseModel):
     emotion: str = "neutral"
     language: str = QWEN_TTS_DEFAULT_LANGUAGE
     instruct: str = ""
+    voice_id: str = ""
+    voice_name: str = ""
+    voice_provider: str = "default"
+    voice_config: dict[str, Any] = Field(default_factory=dict)
+    session_id: str = ""
+    turn_id: int = 0
+    stream_id: str = ""
+    tts_request_id: str = ""
 
 
 class VoiceProfileSynthesisRequest(BaseModel):
     text: str
     voice_profile_id: str
     language: str = QWEN_TTS_DEFAULT_LANGUAGE
+    session_id: str = ""
+    turn_id: int = 0
+    stream_id: str = ""
+    tts_request_id: str = ""
+
+
+def _tts_trace_fields(req: Any) -> dict[str, Any]:
+    out: dict[str, Any] = {}
+    session_id = str(getattr(req, 'session_id', '') or '').strip()
+    stream_id = str(getattr(req, 'stream_id', '') or '').strip()
+    tts_request_id = str(getattr(req, 'tts_request_id', '') or '').strip()
+    if session_id:
+        out['session_id'] = session_id
+    try:
+        turn_id = int(getattr(req, 'turn_id', 0) or 0)
+    except Exception:
+        turn_id = 0
+    if turn_id > 0:
+        out['turn_id'] = turn_id
+    if stream_id:
+        out['stream_id'] = stream_id
+    if tts_request_id:
+        out['tts_request_id'] = tts_request_id
+    return out
+
+
+def _with_tts_trace(req: Any, payload: dict[str, Any]) -> dict[str, Any]:
+    data = dict(payload or {})
+    data.update(_tts_trace_fields(req))
+    return data
 
 
 def _tts_disabled_payload() -> dict[str, Any]:
@@ -990,6 +1188,54 @@ def _speaker_name(speaker: str) -> str:
     if not s or s == 'default':
         return QWEN_TTS_DEFAULT_SPEAKER
     return s
+
+
+def _normalize_voice_config(value: Any) -> dict[str, Any]:
+    if isinstance(value, dict):
+        return dict(value)
+    return {}
+
+
+def _resolve_tts_voice_request(req: TTSRequest) -> dict[str, Any]:
+    requested_voice_id = str(getattr(req, 'voice_id', '') or '').strip()
+    requested_provider = str(getattr(req, 'voice_provider', 'default') or 'default').strip().lower() or 'default'
+    voice_config = _normalize_voice_config(getattr(req, 'voice_config', {}) or {})
+    fallback_reason = ''
+    effective_provider = requested_provider
+    speaker = _speaker_name(req.speaker)
+    persona_voice_requested = bool(requested_voice_id)
+    persona_voice_used = False
+    if requested_voice_id:
+        if requested_provider == 'qwen3_tts_vc_realtime':
+            speaker = requested_voice_id
+            effective_provider = 'qwen3_tts_vc_realtime'
+            persona_voice_used = True
+        elif requested_provider in {'default', 'qwen3_tts', 'dashscope', ''}:
+            speaker = requested_voice_id
+            effective_provider = 'qwen3_tts' if requested_provider in {'', 'default'} else requested_provider
+            persona_voice_used = True
+        else:
+            fallback_reason = f'unsupported_voice_provider:{requested_provider}'
+            effective_provider = 'default'
+            logger.warning(
+                'tts.voice.unsupported provider=%s requested_voice_id=%s fallback=default',
+                requested_provider,
+                requested_voice_id[:64],
+            )
+    else:
+        effective_provider = 'default'
+    return {
+        'speaker': speaker,
+        'voice_id_requested': requested_voice_id,
+        'voice_provider_requested': requested_provider or 'default',
+        'voice_name_requested': str(getattr(req, 'voice_name', '') or '').strip(),
+        'voice_config': voice_config,
+        'persona_voice_requested': persona_voice_requested,
+        'persona_voice_used': persona_voice_used,
+        'voice_provider_used': effective_provider,
+        'voice_fallback': bool(fallback_reason),
+        'voice_fallback_reason': fallback_reason,
+    }
 
 
 def _tts_output_suffix(source_url: str, content_type: str | None) -> str:
@@ -1084,11 +1330,9 @@ def _dashscope_language_type(language: str) -> str:
 
 
 def _dashscope_voice_name(seed: str) -> str:
-    clean = re.sub(r'[^a-z0-9-]+', '-', (seed or '').strip().lower())
-    clean = re.sub(r'-{2,}', '-', clean).strip('-')
-    if not clean:
-        clean = hashlib.sha256(f'{time.time():.6f}'.encode('utf-8')).hexdigest()[:12]
-    return f'chatrobot-{clean[:32]}'
+    raw = (seed or '').strip() or f'{time.time():.6f}'
+    digest = hashlib.sha256(raw.encode('utf-8')).hexdigest()[:12]
+    return f'cr{digest}'
 
 
 def _audio_path_to_data_uri(audio_path: Path) -> str:
@@ -1179,14 +1423,15 @@ def _dashscope_synthesize_audio(
     return result
 
 
-def _dashscope_create_voice(audio_path: Path, preferred_name: str) -> dict[str, Any]:
+def _dashscope_create_voice(audio_path: Path, preferred_name: str, target_model: str | None = None) -> dict[str, Any]:
+    resolved_target_model = (target_model or DASHSCOPE_TTS_CLONE_MODEL).strip() or DASHSCOPE_TTS_CLONE_MODEL
     response = _dashscope_post_json(
         DASHSCOPE_TTS_CUSTOMIZATION_URL,
         {
             'model': 'qwen-voice-enrollment',
             'input': {
                 'action': 'create',
-                'target_model': DASHSCOPE_TTS_CLONE_MODEL,
+                'target_model': resolved_target_model,
                 'preferred_name': preferred_name,
                 'audio': {
                     'data': _audio_path_to_data_uri(audio_path),
@@ -1200,7 +1445,7 @@ def _dashscope_create_voice(audio_path: Path, preferred_name: str) -> dict[str, 
         raise RuntimeError(f'dashscope_missing_voice_id: {response}')
     return {
         'voice': voice,
-        'target_model': DASHSCOPE_TTS_CLONE_MODEL,
+        'target_model': resolved_target_model,
         'request_id': response.get('request_id'),
     }
 
@@ -1210,27 +1455,59 @@ def _generate_custom_voice(req: TTSRequest, include_pcm: bool = False) -> dict[s
     text = (req.text or '').strip()
     if not text:
         return {'ok': False, 'error': 'text_empty'}
-    instruct = (req.instruct or '').strip() or _emotion_instruction(req.emotion)
-    speaker = _speaker_name(req.speaker)
-    language = (req.language or QWEN_TTS_DEFAULT_LANGUAGE).strip() or QWEN_TTS_DEFAULT_LANGUAGE
+    voice_meta = _resolve_tts_voice_request(req)
+    voice_config = dict(voice_meta.get('voice_config') or {})
+    instruct = (req.instruct or '').strip() or str(voice_config.get('instruct') or '').strip() or _emotion_instruction(req.emotion)
+    speaker = str(voice_meta.get('speaker') or _speaker_name(req.speaker))
+    language = str(req.language or voice_config.get('language') or QWEN_TTS_DEFAULT_LANGUAGE).strip() or QWEN_TTS_DEFAULT_LANGUAGE
     logger.info(
-        'tts.custom.start text_len=%d speaker=%s language=%s emotion=%s model=%s',
+        'tts.custom.start text_len=%d speaker=%s language=%s emotion=%s model=%s requested_voice_id=%s requested_provider=%s persona_voice_used=%s fallback_reason=%s',
         len(text),
         speaker,
         language,
         req.emotion,
         DASHSCOPE_TTS_MODEL,
+        str(voice_meta.get('voice_id_requested') or '')[:64],
+        str(voice_meta.get('voice_provider_requested') or '')[:32],
+        bool(voice_meta.get('persona_voice_used')),
+        str(voice_meta.get('voice_fallback_reason') or ''),
     )
     t_generate = time.perf_counter()
-    payload = _dashscope_synthesize_audio(
-        text=text,
-        voice=speaker,
-        model=DASHSCOPE_TTS_MODEL,
-        prefix='qwen3_tts_custom',
-        language_type=_dashscope_language_type(language),
-        instructions=instruct,
-        include_pcm=include_pcm,
-    )
+    runtime_voice_fallback = bool(voice_meta.get('voice_fallback'))
+    runtime_fallback_reason = str(voice_meta.get('voice_fallback_reason') or '')
+    try:
+        payload = _dashscope_synthesize_audio(
+            text=text,
+            voice=speaker,
+            model=DASHSCOPE_TTS_MODEL,
+            prefix='qwen3_tts_custom',
+            language_type=_dashscope_language_type(language),
+            instructions=instruct,
+            include_pcm=include_pcm,
+        )
+    except Exception as exc:
+        if voice_meta.get('persona_voice_requested'):
+            runtime_voice_fallback = True
+            runtime_fallback_reason = str(exc)
+            logger.warning(
+                'tts.custom.voice_fail_closed requested_voice_id=%s requested_provider=%s reason=%s',
+                str(voice_meta.get('voice_id_requested') or '')[:64],
+                str(voice_meta.get('voice_provider_requested') or '')[:32],
+                runtime_fallback_reason[:200],
+            )
+            return _with_tts_trace(req, {
+                'ok': False,
+                'error': runtime_fallback_reason,
+                'voice_id_requested': str(voice_meta.get('voice_id_requested') or ''),
+                'voice_provider_requested': str(voice_meta.get('voice_provider_requested') or 'default'),
+                'voice_provider_used': str(voice_meta.get('voice_provider_used') or 'default'),
+                'persona_voice_requested': bool(voice_meta.get('persona_voice_requested')),
+                'persona_voice_used': False,
+                'voice_fallback': False,
+                'voice_fallback_reason': runtime_fallback_reason,
+            })
+        else:
+            raise
     generate_ms = (time.perf_counter() - t_generate) * 1000
     total_ms = (time.perf_counter() - t_total) * 1000
     out_path = Path(str(payload.get('path') or ''))
@@ -1250,11 +1527,19 @@ def _generate_custom_voice(req: TTSRequest, include_pcm: bool = False) -> dict[s
             'language': language,
             'emotion': req.emotion,
             'text': text,
+            'voice_id_requested': str(voice_meta.get('voice_id_requested') or ''),
+            'voice_provider_requested': str(voice_meta.get('voice_provider_requested') or 'default'),
+            'voice_provider_used': str(voice_meta.get('voice_provider_used') or 'default'),
+            'persona_voice_requested': bool(voice_meta.get('persona_voice_requested')),
+            'persona_voice_used': bool(voice_meta.get('persona_voice_used')),
+            'voice_fallback': runtime_voice_fallback,
+            'voice_fallback_reason': runtime_fallback_reason,
+            'voice_config': voice_config,
             'generate_ms': round(generate_ms, 2),
             'total_ms': round(total_ms, 2),
         }
     )
-    return payload
+    return _with_tts_trace(req, payload)
 
 
 def _ndjson_event(event: dict[str, Any]) -> str:
@@ -1274,12 +1559,17 @@ def _dashscope_realtime_stream_events(req: TTSRequest) -> Iterator[dict[str, Any
         yield {'type': 'tts_error', 'error': 'text_empty'}
         return
 
-    instruct = (req.instruct or '').strip() or _emotion_instruction(req.emotion)
-    speaker = _speaker_name(req.speaker)
+    voice_meta = _resolve_tts_voice_request(req)
+    voice_config = dict(voice_meta.get('voice_config') or {})
+    vc_realtime = str(voice_meta.get('voice_provider_used') or '').strip().lower() == 'qwen3_tts_vc_realtime'
+    realtime_model = DASHSCOPE_TTS_VC_REALTIME_MODEL if vc_realtime else DASHSCOPE_TTS_REALTIME_MODEL
+    instruct = '' if vc_realtime else ((req.instruct or '').strip() or str(voice_config.get('instruct') or '').strip() or _emotion_instruction(req.emotion))
+    speaker = str(voice_meta.get('speaker') or _speaker_name(req.speaker))
     sample_rate = 24000
     event_queue: "queue.Queue[dict[str, Any] | None]" = queue.Queue()
     pcm_parts: list[bytes] = []
     t_start = time.perf_counter()
+    trace_fields = _tts_trace_fields(req)
 
     class RealtimeCallback(QwenTtsRealtimeCallback):  # type: ignore[misc, valid-type]
         def on_open(self) -> None:
@@ -1308,6 +1598,7 @@ def _dashscope_realtime_stream_events(req: TTSRequest) -> Iterator[dict[str, Any
                         'pcm_b64': pcm_b64,
                         'byte_length': len(pcm),
                         'sample_rate': sample_rate,
+                        **trace_fields,
                     })
                 elif event_type == 'response.done':
                     event_queue.put({'type': 'tts_realtime_response_done'})
@@ -1329,7 +1620,7 @@ def _dashscope_realtime_stream_events(req: TTSRequest) -> Iterator[dict[str, Any
                     pass
             callback = RealtimeCallback()
             synthesizer = QwenTtsRealtime(
-                model=DASHSCOPE_TTS_REALTIME_MODEL,
+                model=realtime_model,
                 callback=callback,
                 url=DASHSCOPE_TTS_REALTIME_URL,
             )
@@ -1351,19 +1642,30 @@ def _dashscope_realtime_stream_events(req: TTSRequest) -> Iterator[dict[str, Any
             event_queue.put(None)
 
     logger.info(
-        'tts.realtime.start text_len=%d speaker=%s emotion=%s model=%s',
+        'tts.realtime.start text_len=%d speaker=%s emotion=%s model=%s requested_voice_id=%s requested_provider=%s persona_voice_used=%s fallback_reason=%s',
         len(text),
         speaker,
         req.emotion,
-        DASHSCOPE_TTS_REALTIME_MODEL,
+        realtime_model,
+        str(voice_meta.get('voice_id_requested') or '')[:64],
+        str(voice_meta.get('voice_provider_requested') or '')[:32],
+        bool(voice_meta.get('persona_voice_used')),
+        str(voice_meta.get('voice_fallback_reason') or ''),
     )
     threading.Thread(target=worker, name='dashscope-tts-realtime', daemon=True).start()
     yield {
         'type': 'tts_segment_start',
         'text': text,
         'voice': speaker,
-        'model': DASHSCOPE_TTS_REALTIME_MODEL,
+        'voice_id_requested': str(voice_meta.get('voice_id_requested') or ''),
+        'voice_provider_requested': str(voice_meta.get('voice_provider_requested') or 'default'),
+        'voice_provider_used': str(voice_meta.get('voice_provider_used') or 'default'),
+        'voice_fallback': bool(voice_meta.get('voice_fallback')),
+        'voice_fallback_reason': str(voice_meta.get('voice_fallback_reason') or ''),
+        'model': realtime_model,
         'streaming': True,
+        'true_model_streaming': True,
+        **trace_fields,
     }
     yield {
         'type': 'audio_meta',
@@ -1371,6 +1673,7 @@ def _dashscope_realtime_stream_events(req: TTSRequest) -> Iterator[dict[str, Any
         'channels': 1,
         'format': 'pcm_s16le',
         'streaming': True,
+        **trace_fields,
     }
 
     saw_audio = False
@@ -1399,11 +1702,11 @@ def _dashscope_realtime_stream_events(req: TTSRequest) -> Iterator[dict[str, Any
         if event_type == 'tts_realtime_close':
             continue
         if event_type == 'tts_error':
-            yield event
+            yield _with_tts_trace(req, event)
             break
         if event_type == 'audio_chunk':
             saw_audio = True
-        yield event
+        yield _with_tts_trace(req, event)
 
     pcm_all = b''.join(pcm_parts)
     audio_url = ''
@@ -1425,8 +1728,16 @@ def _dashscope_realtime_stream_events(req: TTSRequest) -> Iterator[dict[str, Any
         'pcm_bytes': len(pcm_all),
         'pcm_samples': pcm_samples,
         'sample_rate': sample_rate,
+        'voice_id_requested': str(voice_meta.get('voice_id_requested') or ''),
+        'voice_provider_requested': str(voice_meta.get('voice_provider_requested') or 'default'),
+        'voice_provider_used': str(voice_meta.get('voice_provider_used') or 'default'),
+        'voice_fallback': bool(voice_meta.get('voice_fallback')),
+        'voice_fallback_reason': str(voice_meta.get('voice_fallback_reason') or ''),
+        'model': realtime_model,
+        'true_model_streaming': True,
         'generate_ms': round((time.perf_counter() - t_start) * 1000, 2),
         'streaming': True,
+        **trace_fields,
     }
 
 
@@ -1439,10 +1750,10 @@ async def synthesize_speech_stream(req: TTSRequest):
     def gen() -> Iterator[str]:
         try:
             for event in _dashscope_realtime_stream_events(req):
-                yield _ndjson_event(event)
+                yield _ndjson_event(_with_tts_trace(req, event))
         except Exception as exc:
             logger.exception('tts synthesize stream failed: %s', exc)
-            yield _ndjson_event({'type': 'tts_error', 'error': str(exc)})
+            yield _ndjson_event(_with_tts_trace(req, {'type': 'tts_error', 'error': str(exc)}))
 
     return StreamingResponse(gen(), media_type='application/x-ndjson; charset=utf-8')
 
@@ -1512,6 +1823,12 @@ def _voice_profile_get(voice_profile_id: str) -> Optional[dict[str, Any]]:
         return item
 
 
+def _voice_profile_cache_key(voice_profile_id: str, target_model: str | None = None) -> str:
+    clean_id = (voice_profile_id or '').strip()
+    model = (target_model or DASHSCOPE_TTS_CLONE_MODEL).strip() or DASHSCOPE_TTS_CLONE_MODEL
+    return clean_id if model == DASHSCOPE_TTS_CLONE_MODEL else f'{clean_id}::{model}'
+
+
 def _voice_profile_put(voice_profile_id: str, item: dict[str, Any]) -> None:
     global VOICE_PROFILE_CACHE_EVICTIONS
     if not ENABLE_VOICE_PROFILE_CACHE:
@@ -1537,32 +1854,37 @@ def _prepare_voice_profile(
     ref_text: str,
     language: str,
     x_vector_only_mode: bool,
+    target_model: str | None = None,
 ) -> dict[str, Any]:
     if not ENABLE_VOICE_PROFILE_CACHE:
         return {'ok': False, 'error': 'voice_profile_cache_disabled'}
     clean_id = (voice_profile_id or '').strip()
     if not clean_id:
         return {'ok': False, 'error': 'voice_profile_id_empty'}
-    cached = _voice_profile_get(clean_id)
+    resolved_target_model = (target_model or DASHSCOPE_TTS_CLONE_MODEL).strip() or DASHSCOPE_TTS_CLONE_MODEL
+    cache_key = _voice_profile_cache_key(clean_id, resolved_target_model)
+    cached = _voice_profile_get(cache_key)
     if cached is not None:
         return {
             'ok': True,
             'voice_profile_id': clean_id,
+            'voice': str(cached.get('voice') or ''),
+            'target_model': str(cached.get('target_model') or resolved_target_model),
             'cache_hit': True,
             'prepare_ms': 0.0,
             'items': len(VOICE_PROFILE_CACHE),
             'evictions': VOICE_PROFILE_CACHE_EVICTIONS,
         }
-    logger.info('tts.voice_profile.prepare.start id=%s ref_path=%s bytes=%d language=%s', clean_id, audio_path, audio_path.stat().st_size, language)
+    logger.info('tts.voice_profile.prepare.start id=%s ref_path=%s bytes=%d language=%s target_model=%s', clean_id, audio_path, audio_path.stat().st_size, language, resolved_target_model)
     t_prepare = time.perf_counter()
-    created = _dashscope_create_voice(audio_path, _dashscope_voice_name(clean_id))
+    created = _dashscope_create_voice(audio_path, _dashscope_voice_name(cache_key), target_model=resolved_target_model)
     prepare_ms = (time.perf_counter() - t_prepare) * 1000
     _voice_profile_put(
-        clean_id,
+        cache_key,
         {
             'voice_profile_id': clean_id,
             'voice': created['voice'],
-            'target_model': created['target_model'],
+            'target_model': str(created.get('target_model') or resolved_target_model),
             'dashscope_request_id': created.get('request_id'),
             'ref_text': (ref_text or '').strip(),
             'language': (language or QWEN_TTS_DEFAULT_LANGUAGE).strip() or QWEN_TTS_DEFAULT_LANGUAGE,
@@ -1576,6 +1898,7 @@ def _prepare_voice_profile(
         'ok': True,
         'voice_profile_id': clean_id,
         'voice': created['voice'],
+        'target_model': str(created.get('target_model') or resolved_target_model),
         'cache_hit': False,
         'prepare_ms': round(prepare_ms, 2),
         'items': len(VOICE_PROFILE_CACHE),
@@ -1593,7 +1916,7 @@ def _clone_voice_from_profile(
     text = (target_text or '').strip()
     if not text:
         return {'ok': False, 'error': 'text_empty'}
-    item = _voice_profile_get(clean_id)
+    item = _voice_profile_get(_voice_profile_cache_key(clean_id, DASHSCOPE_TTS_CLONE_MODEL)) or _voice_profile_get(clean_id)
     if item is None:
         return {'ok': False, 'error': 'voice_profile_not_found', 'voice_profile_id': clean_id}
     lang = (language or item.get('language') or QWEN_TTS_DEFAULT_LANGUAGE).strip() or QWEN_TTS_DEFAULT_LANGUAGE
@@ -1635,17 +1958,21 @@ async def prepare_voice_profile_endpoint(
     ref_text: str = Form(''),
     language: str = Form(QWEN_TTS_DEFAULT_LANGUAGE),
     x_vector_only_mode: bool = Form(False),
+    target_model: str = Form(''),
 ):
     if not TTS_ENABLED:
         return _tts_disabled_payload()
     clean_id = (voice_profile_id or '').strip()
     if not clean_id:
         clean_id = hashlib.sha256(f'{file.filename or ""}:{time.time():.6f}'.encode('utf-8')).hexdigest()[:16]
-    cached = _voice_profile_get(clean_id)
+    resolved_target_model = (target_model or DASHSCOPE_TTS_CLONE_MODEL).strip() or DASHSCOPE_TTS_CLONE_MODEL
+    cached = _voice_profile_get(_voice_profile_cache_key(clean_id, resolved_target_model))
     if cached is not None:
         return {
             'ok': True,
             'voice_profile_id': clean_id,
+            'voice': str(cached.get('voice') or ''),
+            'target_model': str(cached.get('target_model') or resolved_target_model),
             'cache_hit': True,
             'prepare_ms': 0.0,
             'items': len(VOICE_PROFILE_CACHE),
@@ -1656,7 +1983,7 @@ async def prepare_voice_profile_endpoint(
     if err or audio_path is None:
         return {'ok': False, 'error': err or 'invalid_ref_audio'}
     try:
-        return await asyncio.to_thread(_prepare_voice_profile, audio_path, clean_id, ref_text, language, x_vector_only_mode)
+        return await asyncio.to_thread(_prepare_voice_profile, audio_path, clean_id, ref_text, language, x_vector_only_mode, resolved_target_model)
     except Exception as e:
         logger.exception('tts voice profile prepare failed: %s', e)
         raise HTTPException(status_code=500, detail=str(e))
@@ -1670,7 +1997,8 @@ async def clone_speech_pcm_profile(req: VoiceProfileSynthesisRequest):
     if not TTS_ENABLED:
         return _tts_disabled_payload()
     try:
-        return await asyncio.to_thread(_clone_voice_from_profile, req.voice_profile_id, req.text, req.language, True)
+        payload = await asyncio.to_thread(_clone_voice_from_profile, req.voice_profile_id, req.text, req.language, True)
+        return _with_tts_trace(req, payload)
     except Exception as e:
         logger.exception('tts clone pcm profile failed: %s', e)
         raise HTTPException(status_code=500, detail=str(e))

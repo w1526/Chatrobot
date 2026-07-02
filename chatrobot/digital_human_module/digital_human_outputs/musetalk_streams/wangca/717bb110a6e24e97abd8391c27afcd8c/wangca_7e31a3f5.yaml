@@ -1,4 +1,0 @@
-task_0:
-  video_path: "/app/digital_human_faces/wangca_1778909591_b1a830e273.jpg"
-  audio_path: "/app/tts_audio/qwen3_tts_realtime_060e793b4085e925.wav"
-  result_name: "wangca_7e31a3f5.mp4"

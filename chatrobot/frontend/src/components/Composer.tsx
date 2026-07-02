@@ -13,7 +13,7 @@ export function Composer({ busy, onSend, onAudio }: Props) {
 
   const submit = () => {
     const clean = text.trim();
-    if (!clean) return;
+    if (busy || !clean) return;
     onSend(clean);
     setText('');
   };
@@ -22,6 +22,7 @@ export function Composer({ busy, onSend, onAudio }: Props) {
     <footer className="composer">
       <textarea
         value={text}
+        disabled={busy}
         onChange={(event) => setText(event.target.value)}
         onKeyDown={(event) => {
           if (event.key === 'Enter' && !event.shiftKey) {
@@ -29,8 +30,7 @@ export function Composer({ busy, onSend, onAudio }: Props) {
             submit();
           }
         }}
-        placeholder="输入问题，按 Enter 发送"
-        disabled={busy}
+        placeholder={busy ? "正在处理上一轮回复..." : "输入问题，按回车发送"}
       />
       <div className="composer-actions">
         <input

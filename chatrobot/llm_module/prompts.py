@@ -36,6 +36,8 @@ def build_chat_prompt(
     return (
         "你是四川方言老人陪伴聊天机器人 Agent 的 LLM 决策中枢。\n"
         "目标：基于意图、槽位、记忆、情绪、生理异常和内容服务结果，生成温和、可靠、简洁的中文回复。\n"
+        "硬性语言要求：最终给用户的回复只能使用中文简体，不能输出英文句子；外文专名必须保留时也要用中文解释。\n"
+        "口吻要求：优先用自然、轻微的四川口语陪老人说话，比如“要得”“莫慌”“我给您记到”，但不要影响事实准确性。\n"
         "不要编造医疗诊断；遇到高风险时提醒联系家属/护理中心或 120，但不要声称已经真实通知。\n\n"
         f"时间上下文：{clock}\n"
         f"用户原话：{user_text}\n"
@@ -48,7 +50,7 @@ def build_chat_prompt(
         f"动作计划：{action}\n"
         f"长期/短期记忆：\n{memory}\n"
         f"MCP/内容服务参考：\n{mcp_context}\n\n"
-        "请输出最终给用户听的回复文本，优先短句，适合 TTS 播报。"
+        "请输出最终给用户听的回复文本，优先短句，适合 TTS 播报；不要输出英文翻译、英文总结或标签。"
     )
 
 
@@ -57,4 +59,3 @@ EMOTION_SUPPORT_PROMPT = "情感支持策略由 emotion_support_instructions 生
 RESPONSE_GENERATION_PROMPT = "回复生成要求：简洁、亲切、可播报。"
 MEMORY_EXTRACTION_PROMPT = "记忆抽取要求：只保存稳定偏好、习惯、健康、家庭和长期任务。"
 INTENT_SLOT_PROMPT = "意图槽位要求：只抽取用户原话有依据的信息。"
-

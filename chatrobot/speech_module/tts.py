@@ -28,12 +28,26 @@ except ValueError:
 _TTS_PLACEHOLDER_ENABLED = os.getenv('CHATROBOT_TTS_PLACEHOLDER_ON_FAIL', '').strip().lower() in ('1', 'true', 'yes', 'on')
 
 
-def synthesize_tts(text: str, emotion: str = 'neutral', voice_clone: dict | None = None) -> str:
+def synthesize_tts(
+    text: str,
+    emotion: str = 'neutral',
+    voice_clone: dict | None = None,
+    voice_id: str | None = None,
+    voice_provider: str | None = None,
+    voice_config: dict | None = None,
+) -> str:
     if not text.strip():
         return ''
     t0 = time.perf_counter()
     try:
-        logger.info('tts client request start text_len=%d emotion=%s timeout_sec=%d', len(text), emotion, _TTS_TIMEOUT_SEC)
+        logger.info(
+            'tts client request start text_len=%d emotion=%s timeout_sec=%d voice_id=%s voice_provider=%s',
+            len(text),
+            emotion,
+            _TTS_TIMEOUT_SEC,
+            str(voice_id or '')[:64],
+            str(voice_provider or '')[:32],
+        )
         if voice_clone:
             ref_path = Path(str(voice_clone.get('reference_audio_path') or ''))
             if not ref_path.exists():
@@ -54,7 +68,14 @@ def synthesize_tts(text: str, emotion: str = 'neutral', voice_clone: dict | None
         else:
             resp = requests.post(
                 f'{ASR_URL}/tts/synthesize',
-                json={'text': text, 'speaker': 'default', 'emotion': emotion},
+                json={
+                    'text': text,
+                    'speaker': 'default',
+                    'emotion': emotion,
+                    'voice_id': str(voice_id or '').strip(),
+                    'voice_provider': str(voice_provider or '').strip(),
+                    'voice_config': voice_config if isinstance(voice_config, dict) else {},
+                },
                 timeout=_TTS_TIMEOUT_SEC,
             )
         data = resp.json() if resp.headers.get('content-type', '').startswith('application/json') else {}

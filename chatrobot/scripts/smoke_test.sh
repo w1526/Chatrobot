@@ -45,10 +45,42 @@ check_http "cognitive health" "http://127.0.0.1:${COGNITIVE_PORT}/health"
 check_http "frontend" "http://127.0.0.1:${FRONTEND_PORT}/"
 
 session_id="smoke-$(date +%s)"
+smoke_username="${CHATROBOT_SMOKE_USERNAME:-${session_id}}"
+smoke_password="${CHATROBOT_SMOKE_PASSWORD:-Smoke123456}"
+
+auth_body="$(
+  curl -fsS --max-time "${CHATROBOT_SMOKE_CHAT_TIMEOUT:-30}" \
+    -H 'Content-Type: application/json' \
+    -d "{\"username\":\"${smoke_username}\",\"password\":\"${smoke_password}\",\"display_name\":\"Smoke Test\"}" \
+    "http://127.0.0.1:${COGNITIVE_PORT}/api/auth/register"
+)"
+
+auth_token="$(
+  CHATROBOT_SMOKE_BODY="$auth_body" python3 -c 'import json, os
+data = json.loads(os.environ["CHATROBOT_SMOKE_BODY"])
+token = str(data.get("access_token", "")).strip()
+if not token:
+    raise SystemExit("empty auth token")
+print(token)
+'
+)"
+
+person_id="$(
+  CHATROBOT_SMOKE_BODY="$auth_body" python3 -c 'import json, os
+data = json.loads(os.environ["CHATROBOT_SMOKE_BODY"])
+user = data.get("user") or {}
+person_id = str(user.get("id") or "").strip()
+if not person_id:
+    raise SystemExit("empty auth user id")
+print(person_id)
+'
+)"
+
 body="$(
   curl -fsS --max-time "${CHATROBOT_SMOKE_CHAT_TIMEOUT:-30}" \
     -H 'Content-Type: application/json' \
-    -d "{\"session_id\":\"${session_id}\",\"text\":\"提醒我\"}" \
+    -H "Authorization: Bearer ${auth_token}" \
+    -d "{\"session_id\":\"${session_id}\",\"person_id\":\"${person_id}\",\"text\":\"提醒我\"}" \
     "http://127.0.0.1:${COGNITIVE_PORT}/api/chat/text"
 )"
 
@@ -64,7 +96,8 @@ print("[chatrobot:smoke] Risk level:", data.get("risk_level", ""))
 frontend_body="$(
   curl -fsS --max-time "${CHATROBOT_SMOKE_CHAT_TIMEOUT:-30}" \
     -H 'Content-Type: application/json' \
-    -d "{\"session_id\":\"${session_id}-frontend\",\"text\":\"提醒我\"}" \
+    -H "Authorization: Bearer ${auth_token}" \
+    -d "{\"session_id\":\"${session_id}-frontend\",\"person_id\":\"${person_id}\",\"text\":\"提醒我\"}" \
     "http://127.0.0.1:${FRONTEND_PORT}/api/chat/text"
 )"
 

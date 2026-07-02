@@ -449,7 +449,7 @@
             <div class="row">
               <div class="field">
                 <label for="userIdInput">user_id</label>
-                <input id="userIdInput" type="text" autocomplete="off" placeholder="wangca" />
+                <select id="userIdInput"></select>
               </div>
               <div class="field">
                 <label for="limitInput">条数</label>
@@ -465,6 +465,24 @@
             <details>
               <summary>原始 /api/memory/list 响应</summary>
               <pre id="listRaw">尚未请求。</pre>
+            </details>
+          </div>
+        </section>
+
+        <section class="panel">
+          <div class="panel-head">
+            <h3>备忘录 / 提醒事项</h3>
+            <p>按当前选择的 user_id 拉取提醒工具里保存的待提醒事项。</p>
+          </div>
+          <div class="panel-body controls">
+            <div class="actions">
+              <button class="primary" type="button" id="loadRemindersBtn">刷新提醒事项</button>
+            </div>
+            <div class="mini" id="reminderMeta">还没有加载提醒事项。</div>
+            <div class="list" id="reminderList"></div>
+            <details>
+              <summary>原始 /api/reminders/list 响应</summary>
+              <pre id="reminderRaw">尚未请求。</pre>
             </details>
           </div>
         </section>
@@ -541,9 +559,11 @@
   <script>
     const STORAGE_SESSION_KEY = 'chatrobot_session_id';
     const STORAGE_USER_KEY = 'chatrobot_memory_user_id';
+    const AUTH_TOKEN_KEY = 'chatrobot_auth_token';
     const userIdInput = document.getElementById('userIdInput');
     const limitInput = document.getElementById('limitInput');
     const loadListBtn = document.getElementById('loadListBtn');
+    const loadRemindersBtn = document.getElementById('loadRemindersBtn');
     const clearBtn = document.getElementById('clearBtn');
     const searchBtn = document.getElementById('searchBtn');
     const refreshAllBtn = document.getElementById('refreshAllBtn');
@@ -560,11 +580,59 @@
     const writeRaw = document.getElementById('writeRaw');
     const searchMeta = document.getElementById('searchMeta');
     const searchRaw = document.getElementById('searchRaw');
+    const reminderMeta = document.getElementById('reminderMeta');
+    const reminderRaw = document.getElementById('reminderRaw');
     const memoryList = document.getElementById('memoryList');
     const searchList = document.getElementById('searchList');
+    const reminderList = document.getElementById('reminderList');
 
-    const defaultUserId = localStorage.getItem(STORAGE_USER_KEY) || localStorage.getItem(STORAGE_SESSION_KEY) || 'wangca';
-    userIdInput.value = defaultUserId;
+    function redirectToLogin() {
+      window.location.href = '/';
+    }
+
+    function isAuthError(err) {
+      const text = String(err && err.message ? err.message : err);
+      return text.includes('401') || text.includes('authentication_required');
+    }
+
+    if (!localStorage.getItem(AUTH_TOKEN_KEY)) {
+      redirectToLogin();
+    }
+
+    function setUserOptions(users, selectedUserId, currentUserId) {
+      const selected = String(selectedUserId || currentUserId || '').trim();
+      const seen = new Set();
+      userIdInput.innerHTML = '';
+      for (const user of users || []) {
+        const id = String(user.id || '').trim();
+        if (!id || seen.has(id)) continue;
+        seen.add(id);
+        const option = document.createElement('option');
+        option.value = id;
+        const name = String(user.display_name || user.username || id);
+        const username = String(user.username || id);
+        option.textContent = `${name} · ${username} · ${id}`;
+        if (id === selected) option.selected = true;
+        userIdInput.appendChild(option);
+      }
+      if (!userIdInput.value && userIdInput.options.length) userIdInput.selectedIndex = 0;
+    }
+
+    async function loadUsers() {
+      try {
+        const resp = await fetch('/api/memory/users', { headers: authHeaders() });
+        const data = await resp.json();
+        if (!resp.ok || data.ok === false) throw new Error(data.detail || data.error || `HTTP ${resp.status}`);
+        setUserOptions(data.users || [], localStorage.getItem(STORAGE_USER_KEY), data.current_user_id);
+        saveUserId();
+        return data;
+      } catch (err) {
+        if (isAuthError(err)) redirectToLogin();
+        setUserOptions([], '', '');
+        listMeta.textContent = `用户列表加载失败：${String(err && err.message ? err.message : err)}`;
+        return { ok: false, error: String(err && err.message ? err.message : err), users: [] };
+      }
+    }
 
     function saveUserId() {
       const v = userIdInput.value.trim();
@@ -573,6 +641,13 @@
 
     function esc(text) {
       return String(text == null ? '' : text);
+    }
+
+    function authHeaders(extra) {
+      const token = localStorage.getItem(AUTH_TOKEN_KEY);
+      const headers = Object.assign({}, extra || {});
+      if (token) headers.Authorization = `Bearer ${token}`;
+      return headers;
     }
 
     function fmtTime(ts) {
@@ -738,36 +813,161 @@
       return card;
     }
 
+    function reminderStatusTone(status) {
+      if (status === 'pending') return 'primary';
+      if (status === 'triggered' || status === 'done') return 'good';
+      if (status === 'cancelled') return 'danger';
+      return 'warn';
+    }
+
+    function reminderPriorityTone(priority) {
+      if (priority === 'high') return 'danger';
+      if (priority === 'low') return 'good';
+      return 'primary';
+    }
+
+    function renderReminderGroups(items, target) {
+      clearNode(target);
+      if (!items || !items.length) {
+        const empty = document.createElement('div');
+        empty.className = 'empty';
+        empty.textContent = '没有查到提醒事项。';
+        target.appendChild(empty);
+        return;
+      }
+
+      const groups = new Map();
+      for (const item of items) {
+        const key = item.status || 'unknown';
+        if (!groups.has(key)) groups.set(key, []);
+        groups.get(key).push(item);
+      }
+
+      const orderWeight = { pending: 0, triggered: 1, done: 2, cancelled: 3 };
+      const order = Array.from(groups.entries()).sort((a, b) => {
+        const aw = orderWeight[a[0]] == null ? 99 : orderWeight[a[0]];
+        const bw = orderWeight[b[0]] == null ? 99 : orderWeight[b[0]];
+        return aw - bw || b[1].length - a[1].length;
+      });
+
+      for (const [status, groupItems] of order) {
+        const group = document.createElement('section');
+        group.className = 'group';
+        const head = document.createElement('div');
+        head.className = 'group-head';
+        const title = document.createElement('h4');
+        title.className = 'group-title';
+        title.textContent = status;
+        const count = document.createElement('div');
+        count.className = 'group-count';
+        count.textContent = `${groupItems.length} 条`;
+        head.appendChild(title);
+        head.appendChild(count);
+        group.appendChild(head);
+
+        for (const item of groupItems) {
+          group.appendChild(renderReminderCard(item));
+        }
+        target.appendChild(group);
+      }
+    }
+
+    function renderReminderCard(item) {
+      const card = document.createElement('article');
+      card.className = 'memory';
+
+      const top = document.createElement('div');
+      top.className = 'memory-top';
+
+      const content = document.createElement('div');
+      content.className = 'memory-content';
+      const title = String(item.title || '').trim();
+      const body = String(item.content || '').trim();
+      content.textContent = title && body && title !== body ? `${title}：${body}` : (title || body || '(空内容)');
+
+      const tags = document.createElement('div');
+      tags.className = 'memory-meta';
+
+      const statusTag = document.createElement('span');
+      statusTag.className = 'tag';
+      statusTag.dataset.tone = reminderStatusTone(item.status || '');
+      statusTag.textContent = item.status || 'unknown';
+      tags.appendChild(statusTag);
+
+      if (item.priority) {
+        const priorityTag = document.createElement('span');
+        priorityTag.className = 'tag';
+        priorityTag.dataset.tone = reminderPriorityTone(item.priority);
+        priorityTag.textContent = `priority ${item.priority}`;
+        tags.appendChild(priorityTag);
+      }
+
+      if (item.remind_at) {
+        const timeTag = document.createElement('span');
+        timeTag.className = 'tag';
+        timeTag.dataset.tone = 'primary';
+        timeTag.textContent = `remind ${fmtTime(item.remind_at)}`;
+        tags.appendChild(timeTag);
+      }
+
+      top.appendChild(content);
+      top.appendChild(tags);
+      card.appendChild(top);
+
+      const meta = document.createElement('div');
+      meta.className = 'mini';
+      const parts = [];
+      if (item.id) parts.push(`id: ${item.id}`);
+      if (item.user_id) parts.push(`user_id: ${item.user_id}`);
+      if (item.timezone) parts.push(`tz: ${item.timezone}`);
+      if (item.source) parts.push(`source: ${item.source}`);
+      if (item.created_at) parts.push(`created: ${fmtTime(item.created_at)}`);
+      if (item.updated_at) parts.push(`updated: ${fmtTime(item.updated_at)}`);
+      meta.textContent = parts.join(' · ') || '没有更多元数据';
+      card.appendChild(meta);
+
+      if (item.raw_user_input) {
+        const raw = document.createElement('div');
+        raw.className = 'mini';
+        raw.textContent = `原始输入：${item.raw_user_input}`;
+        card.appendChild(raw);
+      }
+
+      return card;
+    }
+
     async function postJson(url, body) {
       const resp = await fetch(url, {
         method: 'POST',
-        headers: { 'Content-Type': 'application/json' },
+        headers: authHeaders({ 'Content-Type': 'application/json' }),
         body: JSON.stringify(body || {}),
       });
       const data = await resp.json();
-      if (!resp.ok && !data.ok) throw new Error(data.error || resp.statusText || 'request failed');
+      if (!resp.ok || data.ok === false) throw new Error(data.detail || data.error || resp.statusText || 'request failed');
       return data;
     }
 
     async function loadHealth() {
       healthRaw.textContent = '正在加载…';
       try {
-        const resp = await fetch('/api/memory/health');
+        const resp = await fetch('/api/memory/health', { headers: authHeaders() });
         const data = await resp.json();
+        if (!resp.ok || data.ok === false) throw new Error(data.detail || data.error || `HTTP ${resp.status}`);
         healthRaw.textContent = JSON.stringify(data, null, 2);
         renderSummary(data);
         renderHealthChips(data);
         if (data.single_user_mode) {
-          const primaryUserId = data.primary_user_id || 'wangca';
-          userIdInput.value = primaryUserId;
-          userIdInput.readOnly = true;
+          const primaryUserId = data.primary_user_id || '';
+          setUserOptions(primaryUserId ? [{ id: primaryUserId, username: primaryUserId, display_name: primaryUserId }] : [], primaryUserId, primaryUserId);
+          userIdInput.disabled = true;
           userIdInput.title = '当前是单用户模式，user_id 已固定为后端主用户。';
-          listMeta.textContent = `当前为单用户模式，user_id 固定为 ${primaryUserId}。`;
+          listMeta.textContent = primaryUserId ? `当前为单用户模式，user_id 固定为 ${primaryUserId}。` : '当前为单用户模式，但后端未配置主用户。';
         } else {
-          userIdInput.readOnly = false;
+          userIdInput.disabled = false;
           userIdInput.title = '';
         }
       } catch (err) {
+        if (isAuthError(err)) redirectToLogin();
         const data = {
           ok: false,
           mode: 'fallback_in_memory',
@@ -778,6 +978,31 @@
         renderSummary({ mode: 'fallback_in_memory', degraded: true, redis: {}, embedding: {}, write_enabled: false, retrieve_enabled: false });
         clearNode(healthChips);
         healthChips.appendChild(makeChip(`error: ${data.reason}`, 'danger'));
+      }
+    }
+
+    async function loadReminders() {
+      saveUserId();
+      const userId = userIdInput.value.trim();
+      if (!userId) {
+        reminderMeta.textContent = '请输入 user_id。';
+        renderReminderGroups([], reminderList);
+        return;
+      }
+      reminderMeta.textContent = '正在加载…';
+      reminderRaw.textContent = '正在加载…';
+      try {
+        const resp = await fetch(`/api/reminders/list?user_id=${encodeURIComponent(userId)}`, { headers: authHeaders() });
+        const data = await resp.json();
+        reminderRaw.textContent = JSON.stringify(data, null, 2);
+        if (!resp.ok || data.ok === false) throw new Error(data.detail || data.error || `HTTP ${resp.status}`);
+        const items = data.items || data.reminders || [];
+        reminderMeta.textContent = `user_id=${data.user_id || userId}，共 ${items.length} 条提醒事项。`;
+        renderReminderGroups(items, reminderList);
+      } catch (err) {
+        reminderMeta.textContent = `加载失败：${String(err && err.message ? err.message : err)}`;
+        reminderRaw.textContent = reminderMeta.textContent;
+        renderReminderGroups([], reminderList);
       }
     }
 
@@ -793,13 +1018,15 @@
       listMeta.textContent = '正在加载…';
       listRaw.textContent = '正在加载…';
       try {
-        const resp = await fetch(`/api/memory/list?user_id=${encodeURIComponent(userId)}&limit=${encodeURIComponent(limit)}`);
+        const resp = await fetch(`/api/memory/list?user_id=${encodeURIComponent(userId)}&limit=${encodeURIComponent(limit)}`, { headers: authHeaders() });
         const data = await resp.json();
+        if (!resp.ok || data.ok === false) throw new Error(data.detail || data.error || `HTTP ${resp.status}`);
         listRaw.textContent = JSON.stringify(data, null, 2);
         const items = data.items || [];
         listMeta.textContent = `user_id=${data.user_id || userId} → resolved_user_id=${data.resolved_user_id || userId}，共 ${items.length} 条。`;
         renderMemoryGroups(items, memoryList);
       } catch (err) {
+        if (isAuthError(err)) redirectToLogin();
         listMeta.textContent = `加载失败：${String(err && err.message ? err.message : err)}`;
         listRaw.textContent = listMeta.textContent;
         renderMemoryGroups([], memoryList);
@@ -825,6 +1052,7 @@
         searchMeta.textContent = `query="${query}" → ${items.length} 条命中，resolved_user_id=${data.resolved_user_id || userId}。`;
         renderMemoryGroups(items, searchList);
       } catch (err) {
+        if (isAuthError(err)) redirectToLogin();
         searchMeta.textContent = `搜索失败：${String(err && err.message ? err.message : err)}`;
         searchRaw.textContent = searchMeta.textContent;
         renderMemoryGroups([], searchList);
@@ -841,6 +1069,7 @@
         await refreshAll();
         listMeta.textContent = `清空完成：${JSON.stringify(data)}`;
       } catch (err) {
+        if (isAuthError(err)) redirectToLogin();
         listMeta.textContent = `清空失败：${String(err && err.message ? err.message : err)}`;
       }
     }
@@ -867,17 +1096,21 @@
         await refreshAll();
         await loadList();
       } catch (err) {
+        if (isAuthError(err)) redirectToLogin();
         writeMeta.textContent = `写入失败：${String(err && err.message ? err.message : err)}`;
         writeRaw.textContent = writeMeta.textContent;
       }
     }
 
     async function refreshAll() {
+      await loadUsers();
       await loadHealth();
       await loadList();
+      await loadReminders();
     }
 
     loadListBtn.addEventListener('click', loadList);
+    loadRemindersBtn.addEventListener('click', loadReminders);
     clearBtn.addEventListener('click', clearMemory);
     searchBtn.addEventListener('click', searchMemory);
     refreshAllBtn.addEventListener('click', refreshAll);

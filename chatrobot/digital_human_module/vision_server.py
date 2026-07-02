@@ -13,6 +13,7 @@ import asyncio
 import queue
 import base64
 import hashlib
+import json
 import shlex
 import audioop
 import math
@@ -24,12 +25,13 @@ import uuid
 import wave
 import importlib.util
 import traceback
+import struct
 from collections import deque
 from concurrent.futures import ThreadPoolExecutor
+from fractions import Fraction
 from pathlib import Path
 from typing import Any, Dict, List, Optional
 
-import requests
 from fastapi import FastAPI, Request, WebSocket, WebSocketDisconnect
 from fastapi.staticfiles import StaticFiles
 from pydantic import BaseModel
@@ -54,6 +56,17 @@ def _env_bool(name: str, default: str = '0') -> bool:
     return os.getenv(name, default).strip().lower() in {'1', 'true', 'yes', 'on'}
 
 
+def _json_env(name: str, default: Any) -> Any:
+    raw = os.getenv(name, '').strip()
+    if not raw:
+        return default
+    try:
+        return json.loads(raw)
+    except Exception:
+        logger.warning('invalid json env ignored name=%s', name)
+        return default
+
+
 def _normalize_digital_human_2d(value: str | None, fallback: str = 'flashhead_2d') -> str:
     raw = str(value or '').strip()
     key = raw.lower().replace('-', '_').replace(' ', '_')
@@ -63,11 +76,9 @@ def _normalize_digital_human_2d(value: str | None, fallback: str = 'flashhead_2d
         'soulx_flashhead': 'flashhead_2d',
         'soulx_flashhead_2d': 'flashhead_2d',
         '2d_clone': 'flashhead_2d',
-        'musetalk': 'livetalking_musetalk',
-        'livetalking': 'livetalking_musetalk',
-        'livetalking_musetalk': 'livetalking_musetalk',
-        'musetalk_v15': 'livetalking_musetalk',
-        'realtime_2d': 'livetalking_musetalk',
+        'musetalk': 'musetalk',
+        'musetalk_v15': 'musetalk',
+        'realtime_2d': 'musetalk',
         'mock': 'mock',
         'none': 'none',
         'off': 'none',
@@ -85,7 +96,7 @@ DIGITAL_HUMAN_BACKEND = _normalize_digital_human_2d(
     os.getenv('DIGITAL_HUMAN_2D'),
     os.getenv('DIGITAL_HUMAN_BACKEND', DIGITAL_HUMAN_DEFAULT_MODE),
 )
-DIGITAL_HUMAN_STREAM_MODE = os.getenv('DIGITAL_HUMAN_STREAM_MODE', 'websocket').strip().lower() or 'websocket'
+DIGITAL_HUMAN_STREAM_MODE = os.getenv('DIGITAL_HUMAN_STREAM_MODE', 'flashhead_frames').strip().lower() or 'flashhead_frames'
 DIGITAL_HUMAN_TIMEOUT = int(os.getenv('DIGITAL_HUMAN_TIMEOUT', '1800'))
 DIGITAL_HUMAN_ASYNC_ENABLED = _env_bool('DIGITAL_HUMAN_ASYNC_ENABLED', '1')
 DIGITAL_HUMAN_MAX_WORKERS = max(1, int(os.getenv('DIGITAL_HUMAN_MAX_WORKERS', '1')))
@@ -94,6 +105,8 @@ DIGITAL_HUMAN_REALTIME_TARGET_MS = max(100, int(os.getenv('DIGITAL_HUMAN_REALTIM
 FLASHHEAD_INPROCESS_ENABLED = _env_bool('FLASHHEAD_INPROCESS_ENABLED', '1')
 DIGITAL_HUMAN_FRAME_POLL_MS = max(20, int(os.getenv('DIGITAL_HUMAN_FRAME_POLL_MS', '40')))
 DIGITAL_HUMAN_STREAM_IDLE_TIMEOUT = max(5, int(os.getenv('DIGITAL_HUMAN_STREAM_IDLE_TIMEOUT', '180')))
+WEBRTC_ICE_SERVERS = _json_env('WEBRTC_ICE_SERVERS', _json_env('DIGITAL_HUMAN_WEBRTC_ICE_SERVERS', []))
+WEBRTC_AUDIO_SAMPLE_RATE = max(8000, min(48000, int(os.getenv('WEBRTC_AUDIO_SAMPLE_RATE', '24000'))))
 DIGITAL_HUMAN_BUILTIN_2D_FALLBACK = _env_bool('DIGITAL_HUMAN_BUILTIN_2D_FALLBACK', '1')
 DIGITAL_HUMAN_BUILTIN_2D_FPS = max(8, min(30, int(os.getenv('DIGITAL_HUMAN_BUILTIN_2D_FPS', '20'))))
 
@@ -113,6 +126,16 @@ FLASHHEAD_WAV2VEC_DIR = Path(os.getenv('FLASHHEAD_WAV2VEC_DIR', '/app/models/wav
 FLASHHEAD_DEFAULT_IMAGE = Path(os.getenv('FLASHHEAD_DEFAULT_IMAGE', FLASHHEAD_ROOT / 'examples' / 'girl.png'))
 FLASHHEAD_MODEL_TYPE = os.getenv('FLASHHEAD_MODEL_TYPE', 'lite')
 FLASHHEAD_AUDIO_ENCODE_MODE = os.getenv('FLASHHEAD_AUDIO_ENCODE_MODE', 'stream')
+FLASHHEAD_LITE_STREAMING_ENABLED = _env_bool('FLASHHEAD_LITE_STREAMING_ENABLED', '0')
+FLASHHEAD_LITE_FALLBACK_TO_CURRENT = _env_bool('FLASHHEAD_LITE_FALLBACK_TO_CURRENT', '1')
+try:
+    FLASHHEAD_LITE_FIRST_FRAME_TIMEOUT_MS = max(100, min(30000, int(os.getenv('FLASHHEAD_LITE_FIRST_FRAME_TIMEOUT_MS', '2500'))))
+except ValueError:
+    FLASHHEAD_LITE_FIRST_FRAME_TIMEOUT_MS = 2500
+try:
+    FLASHHEAD_EMIT_FRAME_COUNT = max(1, min(24, int(os.getenv('FLASHHEAD_EMIT_FRAME_COUNT', '1'))))
+except ValueError:
+    FLASHHEAD_EMIT_FRAME_COUNT = 1
 
 IDOL_ROOT = Path(os.getenv('IDOL_ROOT', '/app/repos/IDOL'))
 IDOL_DEFAULT_RESUME = os.getenv('IDOL_DEFAULT_RESUME_PATH', '')
@@ -122,9 +145,6 @@ EMOTALK_ROOT = Path(os.getenv('EMOTALK_ROOT', '/app/repos/Emotalk'))
 EMOTALK_ENTRY = os.getenv('EMOTALK_ENTRY', 'demo.py')
 EMOTALK_CKPT_PATH = Path(os.getenv('EMOTALK_CKPT_PATH', '/app/models/EmoTalk/pretrain_model/EmoTalk.pth'))
 
-LIVETALKING_DIR = Path(os.getenv('LIVETALKING_DIR', '/models/digital_human/LiveTalking'))
-LIVETALKING_URL = os.getenv('LIVETALKING_URL', '').strip().rstrip('/')
-LIVETALKING_TIMEOUT = max(3, int(os.getenv('LIVETALKING_TIMEOUT', '30')))
 MUSETALK_ROOT = Path(os.getenv('MUSETALK_ROOT', '/models/digital_human/MuseTalk'))
 MUSETALK_MODEL_DIR = Path(os.getenv('MUSETALK_MODEL_DIR', '/models/digital_human/musetalk'))
 MUSETALK_V15_MODEL_DIR = Path(os.getenv('MUSETALK_V15_MODEL_DIR', '/models/digital_human/musetalkV15'))
@@ -162,15 +182,51 @@ app.mount('/outputs', StaticFiles(directory=str(OUTPUT_DIR)), name='digital_huma
 
 _TASK_LOCK = threading.Lock()
 _TASKS: Dict[str, Dict[str, Any]] = {}
+TASKS_SNAPSHOT_PATH = OUTPUT_DIR / 'task_records.json'
 _EXECUTOR = ThreadPoolExecutor(max_workers=DIGITAL_HUMAN_MAX_WORKERS)
 _FLASHHEAD_RUN_LOCK = threading.Lock()
 _FLASHHEAD_API: Dict[str, Any] | None = None
+_FLASHHEAD_LITE_INFERENCER: Any | None = None
+_FLASHHEAD_LITE_INFERENCER_KEY = ''
+_FLASHHEAD_LITE_IMPORT_ERROR = ''
 _FLASHHEAD_PIPELINES: Dict[str, Dict[str, Any]] = {}
 _FLASHHEAD_SESSION_LOCK = threading.Lock()
 _FLASHHEAD_SESSIONS: Dict[str, Dict[str, Any]] = {}
 _AVATAR_LOCK = threading.Lock()
 _AVATAR_SESSIONS: Dict[str, Dict[str, Any]] = {}
 _AVATAR_FRAME_QUEUES: Dict[str, "queue.Queue[Dict[str, Any]]"] = {}
+_WEBRTC_SESSIONS: Dict[str, Dict[str, Any]] = {}
+_AV_WS_SESSIONS: Dict[str, Dict[str, Any]] = {}
+
+_AV_WS_HEADER_VERSION = 1
+_AV_WS_KIND_AUDIO = 1
+_AV_WS_KIND_VIDEO = 2
+_AV_WS_HEADER_STRUCT = struct.Struct("!BBHIIIII")
+
+
+def _persist_tasks() -> None:
+    try:
+        TASKS_SNAPSHOT_PATH.parent.mkdir(parents=True, exist_ok=True)
+        TASKS_SNAPSHOT_PATH.write_text(json.dumps(_TASKS, ensure_ascii=False, indent=2), encoding='utf-8')
+    except Exception as exc:
+        logger.warning('persist task records failed: %s', exc)
+
+
+def _load_tasks() -> None:
+    if not TASKS_SNAPSHOT_PATH.exists():
+        return
+    try:
+        data = json.loads(TASKS_SNAPSHOT_PATH.read_text(encoding='utf-8'))
+        if isinstance(data, dict):
+            _TASKS.clear()
+            for key, value in data.items():
+                if isinstance(value, dict):
+                    _TASKS[str(key)] = value
+    except Exception as exc:
+        logger.warning('load task records failed: %s', exc)
+
+
+_load_tasks()
 
 
 def _has_file(path: Path, *names: str) -> bool:
@@ -246,23 +302,13 @@ def _musetalk_official_ready() -> bool:
     return _musetalk_repo_ready() and _musetalk_v15_ready() and bool(_musetalk_aux_status().get('ready'))
 
 
-def _livetalking_repo_ready() -> bool:
-    return (LIVETALKING_DIR / 'app.py').exists()
-
-
-def _livetalking_url_ready() -> bool:
-    if not LIVETALKING_URL:
-        return False
-    try:
-        resp = requests.get(f'{LIVETALKING_URL}/', timeout=3)
-        return resp.status_code < 500
-    except Exception:
-        return False
-
-
 def _is_realtime_2d_mode(mode: str = '') -> bool:
     raw = (mode or DIGITAL_HUMAN_BACKEND or '').strip().lower()
-    return raw in {'musetalk', 'musetalk_v15', 'livetalking_musetalk', 'livetalking', 'realtime_2d'}
+    return raw in {'musetalk', 'musetalk_v15', 'realtime_2d'}
+
+
+def _flashhead_frame_stream_ready() -> bool:
+    return (DIGITAL_HUMAN_STREAM_MODE or '').strip().lower() == 'flashhead_frames'
 
 
 def _torch_gpu_status(load_torch: bool | None = None) -> Dict[str, Any]:
@@ -334,6 +380,51 @@ def _flashhead_api() -> Dict[str, Any]:
     return _FLASHHEAD_API
 
 
+def _flashhead_lite_api_ready() -> bool:
+    if not FLASHHEAD_LITE_STREAMING_ENABLED:
+        return False
+    if not (FLASHHEAD_ROOT / 'flashhead_lite_streaming_inferencer.py').exists():
+        return False
+    if not _flashhead_ckpt_ready() or not _wav2vec_ready():
+        return False
+    return True
+
+
+def _get_flashhead_lite_inferencer(image_path: Path, *, base_seed: int = 42, use_face_crop: bool = False) -> Any:
+    global _FLASHHEAD_LITE_INFERENCER, _FLASHHEAD_LITE_INFERENCER_KEY, _FLASHHEAD_LITE_IMPORT_ERROR
+    if str(FLASHHEAD_ROOT) not in sys.path:
+        sys.path.insert(0, str(FLASHHEAD_ROOT))
+    key = '|'.join([str(FLASHHEAD_CKPT_DIR), str(FLASHHEAD_WAV2VEC_DIR)])
+    try:
+        original_cwd = os.getcwd()
+        try:
+            os.chdir(str(FLASHHEAD_ROOT))
+            from flashhead_lite_streaming_inferencer import FlashHeadLiteStreamingInferencer
+            if _FLASHHEAD_LITE_INFERENCER is None or _FLASHHEAD_LITE_INFERENCER_KEY != key:
+                _FLASHHEAD_LITE_INFERENCER = FlashHeadLiteStreamingInferencer(
+                    ckpt_dir=str(FLASHHEAD_CKPT_DIR),
+                    wav2vec_dir=str(FLASHHEAD_WAV2VEC_DIR),
+                    person_png=str(image_path),
+                    emit_frame_count=FLASHHEAD_EMIT_FRAME_COUNT,
+                    base_seed=int(base_seed or 42),
+                    use_face_crop=bool(use_face_crop),
+                )
+                _FLASHHEAD_LITE_INFERENCER_KEY = key
+            elif str(getattr(_FLASHHEAD_LITE_INFERENCER, 'person_png', '')) != str(image_path):
+                _FLASHHEAD_LITE_INFERENCER.replace_person_image(
+                    str(image_path),
+                    base_seed=int(base_seed or 42),
+                    use_face_crop=bool(use_face_crop),
+                )
+        finally:
+            os.chdir(original_cwd)
+        _FLASHHEAD_LITE_IMPORT_ERROR = ''
+        return _FLASHHEAD_LITE_INFERENCER
+    except Exception as exc:
+        _FLASHHEAD_LITE_IMPORT_ERROR = str(exc)
+        raise
+
+
 def _flashhead_pipeline_key(model_type: str, image_path: Path) -> str:
     return '|'.join([
         str(FLASHHEAD_CKPT_DIR),
@@ -388,6 +479,9 @@ class VisionRequest(BaseModel):
     emotion: str = 'neutral'
     user_id: str = 'wca'
     mode: str = ''
+    avatar_id: str = ''
+    avatar_provider: str = ''
+    avatar_config: Dict[str, Any] = {}
     audio_url: str = ''
     audio_urls: List[str] = []
     audio_path: str = ''
@@ -411,6 +505,8 @@ class AvatarInitRequest(BaseModel):
 
 class AvatarSpeakRequest(BaseModel):
     avatar_id: str = ''
+    avatar_provider: str = ''
+    avatar_config: Dict[str, Any] = {}
     session_id: str = ''
     audio_path: str = ''
     audio_url: str = ''
@@ -437,6 +533,8 @@ class FlashHeadSessionStartRequest(BaseModel):
 
 class FlashHeadAudioChunkRequest(BaseModel):
     session_id: str
+    stream_session_id: str = ''
+    stream_mode: str = ''
     chunk_index: int
     audio_chunk_path: str = ''
     audio_path: str = ''
@@ -445,6 +543,7 @@ class FlashHeadAudioChunkRequest(BaseModel):
     filename: str = ''
     text: str = ''
     turn_id: int = 0
+    sample_rate: int = 0
     cleanup_audio: bool = False
 
 
@@ -483,7 +582,6 @@ class VisionResponse(BaseModel):
     video_url: str | None = None
     stream_url: str | None = None
     stream_mode: str | None = None
-    webrtc: Dict[str, Any] | None = None
     output_path: str | None = None
     animation_data: Dict[str, Any] | None = None
     details: Dict[str, Any] | None = None
@@ -493,10 +591,12 @@ def _component_status() -> Dict[str, Any]:
     flashhead_entry = FLASHHEAD_ROOT / 'generate_video.py'
     idol_entry = IDOL_ROOT / 'run_demo.py'
     emotalk_entry = EMOTALK_ROOT / EMOTALK_ENTRY
-    dependency_modules = ['torch', 'torchvision', 'xformers', 'xfuser', 'diffusers', 'transformers', 'cv2', 'librosa', 'mediapipe', 'decord', 'omegaconf', 'ffmpeg', 'moviepy']
+    dependency_modules = ['torch', 'torchvision', 'xformers', 'xfuser', 'diffusers', 'transformers', 'cv2', 'librosa', 'mediapipe', 'decord', 'omegaconf', 'ffmpeg', 'moviepy', 'aiortc', 'av']
     gpu = _torch_gpu_status()
     musetalk_aux = _musetalk_aux_status()
-    return {
+    frame_stream_ready = _flashhead_frame_stream_ready()
+    webrtc_ready = _flashhead_webrtc_ready()
+    status = {
         'enabled': DIGITAL_HUMAN_ENABLED,
         'async_enabled': DIGITAL_HUMAN_ASYNC_ENABLED,
         'max_workers': DIGITAL_HUMAN_MAX_WORKERS,
@@ -512,18 +612,17 @@ def _component_status() -> Dict[str, Any]:
         },
         'backend': DIGITAL_HUMAN_BACKEND,
         'stream_mode': DIGITAL_HUMAN_STREAM_MODE,
+        'legacy_compat_enabled': True,
+        'ws_av_clocked_ready': True,
         'default_mode': DIGITAL_HUMAN_DEFAULT_MODE,
+        'frame_stream_ready': frame_stream_ready,
         'output_dir': str(OUTPUT_DIR),
         'tts_audio_dir': str(TTS_AUDIO_DIR),
         'dependencies': {name: importlib.util.find_spec(name) is not None for name in dependency_modules},
         'gpu': gpu,
         'models': {
-            'livetalking_musetalk': {
-                'name': 'LiveTalking + MuseTalk 1.5',
-                'livetalking_dir': str(LIVETALKING_DIR),
-                'livetalking_repo_found': _livetalking_repo_ready(),
-                'livetalking_url': LIVETALKING_URL,
-                'livetalking_url_ready': _livetalking_url_ready(),
+            'musetalk': {
+                'name': 'MuseTalk 1.5',
                 'musetalk_root': str(MUSETALK_ROOT),
                 'musetalk_repo_found': _musetalk_repo_ready(),
                 'musetalk_model_dir': str(MUSETALK_MODEL_DIR),
@@ -558,6 +657,15 @@ def _component_status() -> Dict[str, Any]:
                 'default_image': str(FLASHHEAD_DEFAULT_IMAGE),
                 'default_image_found': FLASHHEAD_DEFAULT_IMAGE.exists(),
                 'gpu_found': bool(gpu.get('cuda_available') and gpu.get('device_count')),
+                'frame_stream_ready': frame_stream_ready,
+                'lite_streaming_enabled': FLASHHEAD_LITE_STREAMING_ENABLED,
+                'lite_streaming_ready': _flashhead_lite_api_ready(),
+                'fallback_to_current': FLASHHEAD_LITE_FALLBACK_TO_CURRENT,
+                'emit_frame_count': FLASHHEAD_EMIT_FRAME_COUNT,
+                'first_frame_timeout_ms': FLASHHEAD_LITE_FIRST_FRAME_TIMEOUT_MS,
+                'lite_import_error': _FLASHHEAD_LITE_IMPORT_ERROR,
+                'ws_av_clocked_ready': True,
+                'legacy_compat_enabled': True,
             },
             'idol_3d_clone': {
                 'name': 'IDOL',
@@ -579,6 +687,32 @@ def _component_status() -> Dict[str, Any]:
             },
         },
     }
+    status.update(
+        {
+            'lite_streaming_enabled': FLASHHEAD_LITE_STREAMING_ENABLED,
+            'lite_streaming_ready': _flashhead_lite_api_ready(),
+            'fallback_to_current': FLASHHEAD_LITE_FALLBACK_TO_CURRENT,
+            'emit_frame_count': FLASHHEAD_EMIT_FRAME_COUNT,
+            'first_frame_timeout_ms': FLASHHEAD_LITE_FIRST_FRAME_TIMEOUT_MS,
+        }
+    )
+    if webrtc_ready:
+        status.update(
+            {
+                'fallback_stream_mode': 'flashhead_frames',
+                'webrtc_ready': True,
+                'webrtc_clock_mode': 'audio_master',
+                'ice_servers': _webrtc_ice_servers(),
+            }
+        )
+        status['models']['soulx_flashhead_2d'].update(
+            {
+                'webrtc_ready': True,
+                'fallback_stream_mode': 'flashhead_frames',
+                'webrtc_clock_mode': 'audio_master',
+            }
+        )
+    return status
 
 
 def _task_snapshot(task_id: str) -> Dict[str, Any]:
@@ -594,6 +728,7 @@ def _count_active_tasks() -> int:
 def _put_task(task_id: str, item: Dict[str, Any]) -> None:
     with _TASK_LOCK:
         _TASKS[task_id] = dict(item)
+        _persist_tasks()
 
 
 def _patch_task(task_id: str, **updates: Any) -> None:
@@ -601,6 +736,7 @@ def _patch_task(task_id: str, **updates: Any) -> None:
         item = dict(_TASKS.get(task_id) or {})
         item.update(updates)
         _TASKS[task_id] = item
+        _persist_tasks()
 
 
 def _queue_response(mode: str, task_id: str, req: VisionRequest) -> VisionResponse:
@@ -642,7 +778,7 @@ def _run_flashhead_task(task_id: str, req: VisionRequest) -> None:
 
 def _submit_flashhead_task(req: VisionRequest, mode: str) -> VisionResponse:
     entry = FLASHHEAD_ROOT / 'generate_video.py'
-    image_path = Path(req.image_path) if req.image_path else FLASHHEAD_DEFAULT_IMAGE
+    image_path = _flashhead_avatar_image_path(req.image_path or _avatar_config_image_path(req.avatar_config), req.avatar_id)
     if not entry.exists():
         return _unavailable_response(mode, 'SoulX-FlashHead 代码入口不存在。')
     if not _flashhead_ckpt_ready() or not _wav2vec_ready():
@@ -821,6 +957,97 @@ def _flashhead_public_url(path: Path) -> str:
         return f'/outputs/{path.name}'
 
 
+def _mark_flashhead_mp4_save_result(session_id: str, chunk_index: int, output_path: Path, result: Dict[str, Any]) -> None:
+    sid = _sanitize_output_token(session_id or '')
+    idx = max(0, int(chunk_index or 0))
+    ok = bool((result or {}).get('ok'))
+    with _FLASHHEAD_SESSION_LOCK:
+        session = _FLASHHEAD_SESSIONS.get(sid)
+        if not session:
+            return
+        chunk = session.setdefault('chunks', {}).setdefault(idx, {'chunk_index': idx})
+        chunk['mp4_save_status'] = 'done' if ok else 'error'
+        chunk['mp4_save_result'] = dict(result or {})
+        chunk['mp4_save_error'] = '' if ok else str((result or {}).get('error') or (result or {}).get('message') or 'mp4_save_failed')
+        if ok:
+            public_url = _flashhead_public_url(output_path)
+            chunk['video_chunk_path'] = str(output_path)
+            chunk['video_chunk_url'] = public_url
+            chunk['video_url'] = public_url
+            paths = session.setdefault('video_paths', [])
+            if str(output_path) not in paths:
+                paths.append(str(output_path))
+        session['updated_at'] = time.time()
+
+
+def _submit_flashhead_mp4_save(
+    session_id: str,
+    chunk_index: int,
+    generated_list: List[Any],
+    output_path: Path,
+    audio_path: Path,
+    fps: int,
+) -> Any:
+    sid = _sanitize_output_token(session_id or '')
+    idx = max(0, int(chunk_index or 0))
+
+    def save_job() -> Dict[str, Any]:
+        started_at = time.time()
+        try:
+            api = _flashhead_api()
+            api['save_video'](generated_list, str(output_path), str(audio_path), fps=int(fps or 0))
+            result: Dict[str, Any] = {
+                'ok': True,
+                'status': 'done',
+                'output_path': str(output_path),
+                'elapsed_sec': round(time.time() - started_at, 3),
+            }
+        except Exception as exc:
+            logger.exception('FlashHead mp4 fallback save failed session=%s chunk=%s: %s', sid, idx, exc)
+            result = {
+                'ok': False,
+                'status': 'error',
+                'output_path': str(output_path),
+                'error': str(exc),
+                'elapsed_sec': round(time.time() - started_at, 3),
+            }
+        _mark_flashhead_mp4_save_result(sid, idx, output_path, result)
+        return result
+
+    future = _EXECUTOR.submit(save_job)
+    with _FLASHHEAD_SESSION_LOCK:
+        session = _FLASHHEAD_SESSIONS.get(sid)
+        if session is not None:
+            session.setdefault('save_futures', {})[idx] = future
+            session['updated_at'] = time.time()
+    return future
+
+
+def _wait_flashhead_mp4_saves(session_id: str) -> Dict[int, Dict[str, Any]]:
+    sid = _sanitize_output_token(session_id or '')
+    with _FLASHHEAD_SESSION_LOCK:
+        session = _FLASHHEAD_SESSIONS.get(sid)
+        futures = dict((session or {}).get('save_futures') or {})
+    results: Dict[int, Dict[str, Any]] = {}
+    for raw_idx, future in sorted(futures.items()):
+        idx = max(0, int(raw_idx or 0))
+        with _FLASHHEAD_SESSION_LOCK:
+            current = _FLASHHEAD_SESSIONS.get(sid)
+            chunk = (current or {}).get('chunks', {}).get(idx) if current else None
+            output_path = Path(str((chunk or {}).get('video_chunk_path') or ''))
+        try:
+            result = future.result(timeout=max(1, min(300, DIGITAL_HUMAN_TIMEOUT)))
+            results[idx] = dict(result or {})
+            if str(output_path):
+                _mark_flashhead_mp4_save_result(sid, idx, output_path, dict(result or {'ok': True, 'status': 'done'}))
+        except Exception as exc:
+            result = {'ok': False, 'status': 'error', 'error': str(exc)}
+            results[idx] = result
+            if str(output_path):
+                _mark_flashhead_mp4_save_result(sid, idx, output_path, result)
+    return results
+
+
 def _flashhead_avatar_image_path(image_path: str = '', avatar_id: str = '') -> Path:
     if image_path:
         return Path(image_path)
@@ -911,6 +1138,32 @@ def _avatar_id(raw: str = '') -> str:
     return _sanitize_output_token(raw or MUSETALK_DEFAULT_AVATAR_ID, MUSETALK_DEFAULT_AVATAR_ID)
 
 
+def _avatar_mode(provider: str = '', mode: str = '') -> str:
+    raw_mode = _normalize_digital_human_2d(mode or '', '')
+    if raw_mode:
+        return raw_mode
+    mapping = {
+        'flashhead': 'flashhead_2d',
+        'flashhead_2d': 'flashhead_2d',
+        'soulx_flashhead': 'flashhead_2d',
+        '2d_clone': 'flashhead_2d',
+        'musetalk': 'musetalk',
+        'musetalk_v15': 'musetalk',
+        'realtime_2d': 'musetalk',
+    }
+    return mapping.get(str(provider or '').strip().lower(), DIGITAL_HUMAN_DEFAULT_MODE)
+
+
+def _avatar_config_image_path(value: Any) -> str:
+    if not isinstance(value, dict):
+        return ''
+    raw = str(value.get('source_image_path') or '').strip()
+    if not raw:
+        return ''
+    path = Path(raw)
+    return str(path) if path.exists() else ''
+
+
 def _stream_queue(session_id: str) -> "queue.Queue[Dict[str, Any]]":
     sid = _sanitize_output_token(session_id or 'default')
     with _AVATAR_LOCK:
@@ -936,6 +1189,639 @@ def _push_stream_event(session_id: str, event: Dict[str, Any]) -> None:
             q.put_nowait(payload)
         except Exception:
             logger.warning('avatar stream queue full session=%s event=%s', session_id, payload.get('type'))
+
+
+def _av_ws_config_message(session_id: str) -> Dict[str, Any]:
+    return {
+        'type': 'hello',
+        'session_id': _sanitize_output_token(session_id or 'default'),
+        'stream_mode': 'ws_av_clocked',
+        'clock_mode': 'audio_master',
+        'media_format': 'binary',
+        'audio_codec': 'pcm_s16le',
+        'video_codec': 'jpeg',
+        'sample_rate': WEBRTC_AUDIO_SAMPLE_RATE,
+        'channels': 1,
+        'fps': 25,
+    }
+
+
+def _av_ws_session(session_id: str) -> Dict[str, Any]:
+    sid = _sanitize_output_token(session_id or 'default')
+    with _AVATAR_LOCK:
+        session = _AV_WS_SESSIONS.get(sid)
+        if session is None:
+            session = {
+                'session_id': sid,
+                'queue': queue.Queue(maxsize=600),
+                'sequence': 0,
+                'audio_start_sample': 0,
+                'sample_rate': WEBRTC_AUDIO_SAMPLE_RATE,
+                'channels': 1,
+                'fps': 25,
+                'created_at': time.time(),
+                'updated_at': time.time(),
+            }
+            _AV_WS_SESSIONS[sid] = session
+        return session
+
+
+def _encode_av_ws_media_header(
+    *,
+    kind: str,
+    sequence: int,
+    pts_ms: int,
+    sample_rate: int,
+    channels: int,
+    frame_index: int,
+    payload_size: int,
+) -> bytes:
+    kind_code = _AV_WS_KIND_AUDIO if str(kind).strip().lower() == 'audio' else _AV_WS_KIND_VIDEO
+    return _AV_WS_HEADER_STRUCT.pack(
+        _AV_WS_HEADER_VERSION,
+        kind_code,
+        max(0, int(channels or 0)),
+        max(0, int(sequence or 0)),
+        max(0, int(pts_ms or 0)),
+        max(0, int(sample_rate or 0)),
+        max(0, int(frame_index or 0)),
+        max(0, int(payload_size or 0)),
+    )
+
+
+def _decode_av_ws_media_header(data: bytes) -> Dict[str, int | str]:
+    version, kind_code, channels, sequence, pts_ms, sample_rate, frame_index, payload_size = _AV_WS_HEADER_STRUCT.unpack(data)
+    return {
+        'version': int(version),
+        'kind': 'audio' if int(kind_code) == _AV_WS_KIND_AUDIO else 'video',
+        'channels': int(channels),
+        'sequence': int(sequence),
+        'pts_ms': int(pts_ms),
+        'sample_rate': int(sample_rate),
+        'frame_index': int(frame_index),
+        'payload_size': int(payload_size),
+    }
+
+
+def _push_av_ws_control(session_id: str, event: Dict[str, Any]) -> None:
+    session = _av_ws_session(session_id)
+    _queue_put_drop_oldest(session['queue'], {'kind': 'control', 'data': dict(event)})
+    session['updated_at'] = time.time()
+
+
+def _push_av_ws_audio_chunk(session_id: str, pcm: bytes, sample_rate: int, channels: int = 1) -> None:
+    if not pcm:
+        return
+    session = _av_ws_session(session_id)
+    sequence = int(session.get('sequence') or 0)
+    audio_start_sample = int(session.get('audio_start_sample') or 0)
+    header = _encode_av_ws_media_header(
+        kind='audio',
+        sequence=sequence,
+        pts_ms=round(audio_start_sample * 1000 / max(1, int(sample_rate or WEBRTC_AUDIO_SAMPLE_RATE))),
+        sample_rate=int(sample_rate or WEBRTC_AUDIO_SAMPLE_RATE),
+        channels=int(channels or 1),
+        frame_index=0,
+        payload_size=len(pcm),
+    )
+    _queue_put_drop_oldest(session['queue'], {'kind': 'media', 'data': header + pcm})
+    session['sequence'] = sequence + 1
+    session['audio_start_sample'] = audio_start_sample + (len(pcm) // 2 // max(1, int(channels or 1)))
+    session['sample_rate'] = int(sample_rate or WEBRTC_AUDIO_SAMPLE_RATE)
+    session['channels'] = int(channels or 1)
+    session['updated_at'] = time.time()
+
+
+def _push_av_ws_video_frame(session_id: str, frame_index: int, fps: int, jpeg: bytes) -> None:
+    if not jpeg:
+        return
+    session = _av_ws_session(session_id)
+    sequence = int(session.get('sequence') or 0)
+    header = _encode_av_ws_media_header(
+        kind='video',
+        sequence=sequence,
+        pts_ms=round(max(0, int(frame_index or 0)) * 1000 / max(1, int(fps or 25))),
+        sample_rate=0,
+        channels=0,
+        frame_index=max(0, int(frame_index or 0)),
+        payload_size=len(jpeg),
+    )
+    _queue_put_drop_oldest(session['queue'], {'kind': 'media', 'data': header + jpeg})
+    session['sequence'] = sequence + 1
+    session['fps'] = max(1, int(fps or 25))
+    session['updated_at'] = time.time()
+
+
+@app.post('/flashhead/av/audio_chunk')
+async def flashhead_av_audio_chunk(req: FlashHeadAudioChunkRequest) -> Dict[str, Any]:
+    if str(req.stream_mode or '').strip().lower() != 'ws_av_clocked':
+        return {'ok': False, 'status': 'invalid_mode', 'message': 'stream_mode must be ws_av_clocked'}
+    if not req.audio_b64:
+        return {'ok': False, 'status': 'unavailable', 'message': 'audio_b64_required'}
+    try:
+        pcm = base64.b64decode(req.audio_b64)
+    except Exception as exc:
+        return {'ok': False, 'status': 'error', 'message': f'invalid_audio_b64: {exc}'}
+    target_session = _sanitize_output_token(req.stream_session_id or req.session_id or 'default')
+    _push_av_ws_audio_chunk(target_session, pcm, int(req.sample_rate or WEBRTC_AUDIO_SAMPLE_RATE), 1)
+    return {
+        'ok': True,
+        'status': 'streaming',
+        'session_id': _sanitize_output_token(req.session_id or ''),
+        'stream_session_id': target_session,
+        'stream_mode': 'ws_av_clocked',
+        'clock_mode': 'audio_master',
+        'sample_rate': int(req.sample_rate or WEBRTC_AUDIO_SAMPLE_RATE),
+        'byte_length': len(pcm),
+    }
+
+
+def _queue_put_drop_oldest(q: "queue.Queue[Any]", item: Any) -> None:
+    try:
+        q.put_nowait(item)
+        return
+    except queue.Full:
+        pass
+    try:
+        q.get_nowait()
+    except Exception:
+        pass
+    try:
+        q.put_nowait(item)
+    except Exception:
+        pass
+
+
+def _flashhead_webrtc_ready() -> bool:
+    return (DIGITAL_HUMAN_STREAM_MODE or '').strip().lower() == 'webrtc'
+
+
+def _webrtc_ice_servers() -> List[Dict[str, Any]]:
+    servers = WEBRTC_ICE_SERVERS
+    if not isinstance(servers, list):
+        return []
+    return [dict(item) for item in servers if isinstance(item, dict)]
+
+
+def _webrtc_session(session_id: str) -> Dict[str, Any]:
+    sid = _sanitize_output_token(session_id or 'default')
+    with _AVATAR_LOCK:
+        session = _WEBRTC_SESSIONS.get(sid)
+        if session is None:
+            session = {
+                'session_id': sid,
+                'pc': None,
+                'video_queue': queue.Queue(maxsize=180),
+                'audio_queue': queue.Queue(maxsize=900),
+                'media_lock': threading.Lock(),
+                'video_frames': {},
+                'last_video_frame': None,
+                'last_video_frame_index': -1,
+                'next_video_frame_index': 0,
+                'audio_samples_sent': 0,
+                'audio_sample_rate': WEBRTC_AUDIO_SAMPLE_RATE,
+                'video_clock_fps': 25,
+                'connection_state': 'new',
+                'created_at': time.time(),
+                'updated_at': time.time(),
+            }
+            _WEBRTC_SESSIONS[sid] = session
+        return session
+
+
+def _reset_webrtc_media_clock(session: Dict[str, Any], fps: int = 25) -> None:
+    lock = session.get('media_lock')
+    if not hasattr(lock, 'acquire'):
+        lock = threading.Lock()
+        session['media_lock'] = lock
+    with lock:
+        session['video_frames'] = {}
+        session['last_video_frame'] = None
+        session['last_video_frame_index'] = -1
+        session['next_video_frame_index'] = 0
+        session['audio_samples_sent'] = 0
+        session['audio_sample_rate'] = WEBRTC_AUDIO_SAMPLE_RATE
+        session['video_clock_fps'] = max(1, int(fps or 25))
+    while True:
+        try:
+            session['audio_queue'].get_nowait()
+        except Exception:
+            break
+
+
+def _webrtc_target_frame_index(session: Dict[str, Any], fps: int) -> int:
+    sample_rate = max(1, int(session.get('audio_sample_rate') or WEBRTC_AUDIO_SAMPLE_RATE))
+    samples_sent = max(0, int(session.get('audio_samples_sent') or 0))
+    return max(0, int(round(samples_sent * max(1, int(fps or 25)) / sample_rate)))
+
+
+def _select_webrtc_video_frame(session: Dict[str, Any], target_frame_index: int) -> Any:
+    frames = session.setdefault('video_frames', {})
+    if not frames:
+        return session.get('last_video_frame')
+    indexed_frames = {int(index): frame for index, frame in frames.items()}
+    ready_indexes = [index for index in indexed_frames if index <= target_frame_index]
+    if not ready_indexes:
+        return session.get('last_video_frame') or indexed_frames[min(indexed_frames)]
+    selected_index = max(ready_indexes)
+    frame = indexed_frames[selected_index]
+    for index in list(frames.keys()):
+        if int(index) <= selected_index:
+            frames.pop(index, None)
+    session['last_video_frame'] = frame
+    session['last_video_frame_index'] = selected_index
+    return frame
+
+
+def _raw_frame_array(frame: Any) -> Any:
+    import numpy as np
+
+    array = frame.detach().cpu().numpy() if hasattr(frame, 'detach') else frame
+    array = np.asarray(array)
+    if array.ndim == 4:
+        array = array[0]
+    if array.dtype != np.uint8:
+        array = np.clip(array, 0, 255).astype(np.uint8)
+    if array.ndim != 3:
+        raise ValueError(f'unsupported WebRTC frame shape: {array.shape}')
+    if array.shape[-1] == 4:
+        array = array[:, :, :3]
+    if array.shape[-1] != 3:
+        raise ValueError(f'unsupported WebRTC frame channels: {array.shape}')
+    return array
+
+
+def _create_webrtc_tracks(session: Dict[str, Any], fps: int = 25) -> tuple[Any, Any]:
+    from aiortc import AudioStreamTrack, VideoStreamTrack  # type: ignore
+    import av  # type: ignore
+    import numpy as np
+
+    class QueueVideoTrack(VideoStreamTrack):
+        def __init__(self, media_session: Dict[str, Any], target_fps: int) -> None:
+            super().__init__()
+            self.media_session = media_session
+            self.target_fps = max(1, int(target_fps or 25))
+            self.pts_index = 0
+            self.last_frame: Any = None
+
+        async def recv(self) -> Any:
+            await asyncio.sleep(1 / self.target_fps)
+            lock = self.media_session.get('media_lock')
+            if not hasattr(lock, 'acquire'):
+                lock = threading.Lock()
+                self.media_session['media_lock'] = lock
+            with lock:
+                target_index = _webrtc_target_frame_index(self.media_session, self.target_fps)
+                selected = _select_webrtc_video_frame(self.media_session, target_index)
+            if selected is not None:
+                self.last_frame = selected
+            if self.last_frame is None:
+                self.last_frame = np.zeros((512, 512, 3), dtype=np.uint8)
+            frame = av.VideoFrame.from_ndarray(_raw_frame_array(self.last_frame), format='rgb24')
+            frame.pts = self.pts_index
+            frame.time_base = Fraction(1, self.target_fps)
+            self.pts_index += 1
+            return frame
+
+    class QueueAudioTrack(AudioStreamTrack):
+        def __init__(self, media_session: Dict[str, Any], sample_rate: int) -> None:
+            super().__init__()
+            self.media_session = media_session
+            self.audio_queue = media_session['audio_queue']
+            self.sample_rate = max(8000, int(sample_rate or WEBRTC_AUDIO_SAMPLE_RATE))
+            self.pts_index = 0
+
+        async def recv(self) -> Any:
+            samples = max(160, int(self.sample_rate * 0.02))
+            pcm = b'\x00' * samples * 2
+            speech_samples = 0
+            try:
+                item = await asyncio.to_thread(self.audio_queue.get, True, 0.001)
+                if isinstance(item, dict):
+                    self.sample_rate = max(8000, int(item.get('sample_rate') or self.sample_rate))
+                    pcm = bytes(item.get('pcm') or pcm)
+                    samples = max(1, len(pcm) // 2)
+                    speech_samples = samples
+            except queue.Empty:
+                pass
+            frame = av.AudioFrame(format='s16', layout='mono', samples=samples)
+            frame.planes[0].update(pcm)
+            frame.sample_rate = self.sample_rate
+            frame.pts = self.pts_index
+            frame.time_base = Fraction(1, self.sample_rate)
+            self.pts_index += samples
+            lock = self.media_session.get('media_lock')
+            if not hasattr(lock, 'acquire'):
+                lock = threading.Lock()
+                self.media_session['media_lock'] = lock
+            with lock:
+                self.media_session['audio_sample_rate'] = self.sample_rate
+                if speech_samples > 0:
+                    self.media_session['audio_samples_sent'] = int(self.media_session.get('audio_samples_sent') or 0) + speech_samples
+            return frame
+
+    session['video_clock_fps'] = max(1, int(fps or 25))
+    return QueueVideoTrack(session, fps), QueueAudioTrack(session, WEBRTC_AUDIO_SAMPLE_RATE)
+
+
+def _push_webrtc_video_frames(session_id: str, req: FlashHeadAudioChunkRequest, video: Any, fps: int, start_frame_index: int) -> int:
+    session = _webrtc_session(session_id)
+    emitted = 0
+    lock = session.get('media_lock')
+    if not hasattr(lock, 'acquire'):
+        lock = threading.Lock()
+        session['media_lock'] = lock
+    with lock:
+        next_index = max(int(session.get('next_video_frame_index') or 0), int(start_frame_index or 0))
+        session['video_clock_fps'] = max(1, int(fps or 25))
+    for frame in _iter_flashhead_frame_arrays(video):
+        try:
+            frame_array = _raw_frame_array(frame)
+            with lock:
+                frame_index = next_index + emitted
+                session.setdefault('video_frames', {})[frame_index] = frame_array
+                session['next_video_frame_index'] = frame_index + 1
+                max_frames = max(30, int(fps or 25) * 6)
+                frames = session.setdefault('video_frames', {})
+                while len(frames) > max_frames:
+                    frames.pop(min(frames), None)
+            emitted += 1
+        except Exception as exc:
+            _push_stream_event(
+                session_id,
+                {
+                    'type': 'warning',
+                    'mode': 'soulx_flashhead_2d',
+                    'stream_mode': 'webrtc',
+                    'session_id': session_id,
+                    'flashhead_session_id': _sanitize_output_token(req.session_id or ''),
+                    'turn_id': int(req.turn_id or 0),
+                    'chunk_index': int(req.chunk_index or 0),
+                    'frame_index': next_index + emitted,
+                    'message': f'FlashHead WebRTC frame queue failed: {exc}',
+                    'timestamp': time.time(),
+                },
+            )
+    session['updated_at'] = time.time()
+    return emitted
+
+
+def _iter_pcm_chunks(pcm: bytes, sample_rate: int, chunk_ms: int = 20) -> List[bytes]:
+    chunk_size = max(2, int(sample_rate * 2 * chunk_ms / 1000))
+    chunk_size -= chunk_size % 2
+    return [pcm[idx:idx + chunk_size] for idx in range(0, len(pcm), chunk_size) if pcm[idx:idx + chunk_size]]
+
+
+def _load_audio_pcm16(path: Path, target_sample_rate: int) -> tuple[bytes, int]:
+    try:
+        with wave.open(str(path), 'rb') as wav:
+            sample_rate = int(wav.getframerate() or target_sample_rate)
+            sample_width = int(wav.getsampwidth() or 2)
+            channels = int(wav.getnchannels() or 1)
+            pcm = wav.readframes(wav.getnframes())
+        if channels > 1:
+            pcm = audioop.tomono(pcm, sample_width, 1.0 / channels, 1.0 / channels)
+        if sample_width != 2:
+            pcm = audioop.lin2lin(pcm, sample_width, 2)
+        if sample_rate != target_sample_rate:
+            pcm, _ = audioop.ratecv(pcm, 2, 1, sample_rate, target_sample_rate, None)
+            sample_rate = target_sample_rate
+        return pcm, sample_rate
+    except Exception:
+        import librosa  # type: ignore
+        import numpy as np
+
+        speech, sample_rate = librosa.load(str(path), sr=target_sample_rate, mono=True)
+        pcm = (np.clip(speech, -1.0, 1.0) * 32767).astype('<i2').tobytes()
+        return pcm, int(sample_rate or target_sample_rate)
+
+
+def _push_webrtc_audio_file(session_id: str, path: Path, sample_rate: int = WEBRTC_AUDIO_SAMPLE_RATE) -> int:
+    sid = _sanitize_output_token(session_id or 'default')
+    session = _webrtc_session(sid)
+    pcm, sr = _load_audio_pcm16(path, max(8000, int(sample_rate or WEBRTC_AUDIO_SAMPLE_RATE)))
+    emitted = 0
+    for chunk in _iter_pcm_chunks(pcm, sr):
+        _queue_put_drop_oldest(session['audio_queue'], {'pcm': chunk, 'sample_rate': sr})
+        emitted += 1
+    session['updated_at'] = time.time()
+    return emitted
+
+
+async def _close_webrtc_session(session_id: str) -> None:
+    sid = _sanitize_output_token(session_id or 'default')
+    with _AVATAR_LOCK:
+        session = _WEBRTC_SESSIONS.get(sid)
+    pc = (session or {}).get('pc') if session else None
+    if pc is not None:
+        try:
+            await pc.close()
+        except Exception:
+            pass
+
+
+async def _handle_webrtc_offer_message(session_id: str, payload: Dict[str, Any]) -> Dict[str, Any]:
+    sid = _sanitize_output_token(session_id or 'default')
+    try:
+        from aiortc import RTCConfiguration, RTCIceServer, RTCPeerConnection, RTCSessionDescription  # type: ignore
+    except Exception as exc:
+        return {'type': 'webrtc_error', 'session_id': sid, 'message': f'aiortc unavailable: {exc}'}
+
+    offer = payload.get('offer') if isinstance(payload.get('offer'), dict) else payload
+    sdp = str(offer.get('sdp') or '')
+    sdp_type = str(offer.get('sdp_type') or offer.get('offer_type') or offer.get('type') or 'offer')
+    if not sdp:
+        return {'type': 'webrtc_error', 'session_id': sid, 'message': 'missing offer sdp'}
+
+    ice_servers = []
+    for item in _webrtc_ice_servers():
+        urls = item.get('urls')
+        if not urls:
+            continue
+        ice_servers.append(
+            RTCIceServer(
+                urls=urls,
+                username=item.get('username'),
+                credential=item.get('credential'),
+            )
+        )
+    session = _webrtc_session(sid)
+    old_pc = session.get('pc')
+    if old_pc is not None:
+        try:
+            await old_pc.close()
+        except Exception:
+            pass
+    pc = RTCPeerConnection(configuration=RTCConfiguration(iceServers=ice_servers))
+    _reset_webrtc_media_clock(session)
+    video_track, audio_track = _create_webrtc_tracks(session)
+    pc.addTrack(video_track)
+    pc.addTrack(audio_track)
+    session['pc'] = pc
+    session['connection_state'] = 'connecting'
+    session['updated_at'] = time.time()
+
+    @pc.on('connectionstatechange')
+    async def on_connectionstatechange() -> None:
+        session['connection_state'] = pc.connectionState
+        session['updated_at'] = time.time()
+        if pc.connectionState == 'connected':
+            _push_stream_event(sid, {'type': 'webrtc_ready', 'session_id': sid, 'stream_mode': 'webrtc', 'clock_mode': 'audio_master', 'timestamp': time.time()})
+        if pc.connectionState in {'failed', 'closed', 'disconnected'}:
+            _push_stream_event(
+                sid,
+                {
+                    'type': 'webrtc_error',
+                    'session_id': sid,
+                    'stream_mode': 'webrtc',
+                    'clock_mode': 'audio_master',
+                    'fallback_stream_mode': 'flashhead_frames',
+                    'message': f'WebRTC connection state: {pc.connectionState}',
+                    'timestamp': time.time(),
+                },
+            )
+
+    await pc.setRemoteDescription(RTCSessionDescription(sdp=sdp, type=sdp_type))
+    answer = await pc.createAnswer()
+    await pc.setLocalDescription(answer)
+    return {
+        'type': 'webrtc_answer',
+        'session_id': sid,
+        'stream_mode': 'webrtc',
+        'clock_mode': 'audio_master',
+        'fallback_stream_mode': 'flashhead_frames',
+        'sdp': pc.localDescription.sdp,
+        'sdp_type': pc.localDescription.type,
+    }
+
+
+async def _handle_webrtc_ice_message(session_id: str, payload: Dict[str, Any]) -> Dict[str, Any]:
+    sid = _sanitize_output_token(session_id or 'default')
+    with _AVATAR_LOCK:
+        session = _WEBRTC_SESSIONS.get(sid)
+    pc = (session or {}).get('pc') if session else None
+    if pc is None:
+        return {'type': 'webrtc_error', 'session_id': sid, 'message': 'peer connection not ready'}
+    candidate = payload.get('candidate')
+    try:
+        if candidate is None:
+            await pc.addIceCandidate(None)
+        else:
+            from aiortc.sdp import candidate_from_sdp  # type: ignore
+
+            if isinstance(candidate, dict):
+                candidate_sdp = str(candidate.get('candidate') or '')
+                if candidate_sdp.startswith('candidate:'):
+                    candidate_sdp = candidate_sdp[len('candidate:'):]
+                ice = candidate_from_sdp(candidate_sdp)
+                ice.sdpMid = candidate.get('sdpMid')
+                ice.sdpMLineIndex = candidate.get('sdpMLineIndex')
+                await pc.addIceCandidate(ice)
+            else:
+                candidate_sdp = str(candidate or '')
+                if candidate_sdp.startswith('candidate:'):
+                    candidate_sdp = candidate_sdp[len('candidate:'):]
+                await pc.addIceCandidate(candidate_from_sdp(candidate_sdp))
+    except Exception as exc:
+        return {'type': 'webrtc_error', 'session_id': sid, 'message': f'ICE candidate failed: {exc}'}
+    return {'type': 'webrtc_ice', 'session_id': sid, 'status': 'ok'}
+
+
+async def _handle_webrtc_signal(session_id: str, payload: Dict[str, Any]) -> Dict[str, Any]:
+    msg_type = str(payload.get('type') or '')
+    if msg_type == 'webrtc_offer':
+        return await _handle_webrtc_offer_message(session_id, payload)
+    if msg_type == 'webrtc_ice':
+        return await _handle_webrtc_ice_message(session_id, payload)
+    return {'type': 'webrtc_error', 'session_id': _sanitize_output_token(session_id or 'default'), 'message': f'unsupported signal: {msg_type}'}
+
+
+def _encode_flashhead_frame_jpeg(frame: Any) -> bytes:
+    import cv2  # type: ignore
+    import numpy as np
+
+    array = frame.detach().cpu().numpy() if hasattr(frame, 'detach') else frame
+    array = np.asarray(array)
+    if array.ndim == 4:
+        array = array[0]
+    if array.dtype != np.uint8:
+        array = np.clip(array, 0, 255).astype(np.uint8)
+    if array.ndim != 3 or array.shape[-1] not in {3, 4}:
+        raise ValueError(f'unsupported FlashHead frame shape: {array.shape}')
+    bgr = cv2.cvtColor(array, cv2.COLOR_RGBA2BGR if array.shape[-1] == 4 else cv2.COLOR_RGB2BGR)
+    ok, encoded = cv2.imencode('.jpg', bgr, [int(cv2.IMWRITE_JPEG_QUALITY), 85])
+    if not ok:
+        raise RuntimeError('cv2.imencode returned false')
+    return encoded.tobytes()
+
+
+def _iter_flashhead_frame_arrays(video: Any) -> List[Any]:
+    array = video.detach().cpu().numpy() if hasattr(video, 'detach') else video.cpu().numpy() if hasattr(video, 'cpu') else video
+    return [frame for frame in array]
+
+
+def _split_flashhead_frames(frames: Any, emit_frame_count: int) -> List[Any]:
+    count = max(1, min(24, int(emit_frame_count or 1)))
+    total = int(getattr(frames, 'shape', [0])[0] or 0)
+    if total <= 0:
+        return [frames]
+    return [frames[start : start + count] for start in range(0, total, count)]
+
+
+def _push_flashhead_frames(
+    session_id: str,
+    req: FlashHeadAudioChunkRequest,
+    video: Any,
+    fps: int,
+    start_frame_index: int,
+    stream_session_id: str = '',
+) -> int:
+    flashhead_session_id = _sanitize_output_token(session_id or '')
+    target_session_id = _sanitize_output_token(stream_session_id or req.stream_session_id or session_id or '')
+    emitted = 0
+    for offset, frame in enumerate(_iter_flashhead_frame_arrays(video)):
+        frame_index = start_frame_index + offset
+        try:
+            jpeg = _encode_flashhead_frame_jpeg(frame)
+        except Exception as exc:
+            _push_stream_event(
+                target_session_id,
+                {
+                    'type': 'warning',
+                    'mode': 'soulx_flashhead_2d',
+                    'stream_mode': 'flashhead_frames',
+                    'session_id': target_session_id,
+                    'flashhead_session_id': flashhead_session_id,
+                    'turn_id': int(req.turn_id or 0),
+                    'chunk_index': int(req.chunk_index or 0),
+                    'frame_index': frame_index,
+                    'message': f'FlashHead frame encode failed: {exc}',
+                    'timestamp': time.time(),
+                },
+            )
+            continue
+        _push_stream_event(
+            target_session_id,
+            {
+                'type': 'frame',
+                'mode': 'soulx_flashhead_2d',
+                'stream_mode': 'flashhead_frames',
+                'session_id': target_session_id,
+                'flashhead_session_id': flashhead_session_id,
+                'turn_id': int(req.turn_id or 0),
+                'segment_index': int(req.chunk_index or 0),
+                'chunk_index': int(req.chunk_index or 0),
+                'frame_index': frame_index,
+                'fps': int(fps or 0),
+                'mime': 'image/jpeg',
+                'data': base64.b64encode(jpeg).decode('ascii'),
+                'timestamp': time.time(),
+            },
+        )
+        if str(req.stream_mode or '').strip().lower() == 'ws_av_clocked':
+            _push_av_ws_video_frame(target_session_id, frame_index, int(fps or 0), jpeg)
+        emitted += 1
+    return emitted
 
 
 def _avatar_record(session_id: str, avatar_id: str = '') -> Dict[str, Any]:
@@ -1324,29 +2210,6 @@ def _run_musetalk_official_inference(task_id: str, req: AvatarSpeakRequest, audi
     return result
 
 
-def _call_livetalking_audio(session_id: str, audio_path: Path, avatar_id: str, text: str = '') -> Dict[str, Any]:
-    if not LIVETALKING_URL:
-        raise RuntimeError('LIVETALKING_URL is not configured.')
-    with audio_path.open('rb') as fh:
-        files = {'file': (audio_path.name, fh, 'audio/wav' if audio_path.suffix.lower() == '.wav' else 'application/octet-stream')}
-        data = {
-            'sessionid': session_id,
-            'session_id': session_id,
-            'avatar': avatar_id,
-            'avatar_id': avatar_id,
-            'type': 'echo',
-            'text': text or '',
-        }
-        resp = requests.post(f'{LIVETALKING_URL}/humanaudio', data=data, files=files, timeout=LIVETALKING_TIMEOUT)
-    try:
-        body = resp.json()
-    except Exception:
-        body = {'text': resp.text[-1000:]}
-    if resp.status_code >= 400:
-        raise RuntimeError(f'LiveTalking /humanaudio failed: HTTP {resp.status_code} {body}')
-    return {'status_code': resp.status_code, 'response': body}
-
-
 def _iter_builtin_2d_levels(audio_path: Path, fps: int) -> tuple[float, List[float]]:
     """Return duration and normalized mouth levels for a local wav file.
 
@@ -1465,24 +2328,11 @@ def _run_musetalk_stream_task(task_id: str, req: AvatarSpeakRequest, audio_path:
             'avatar_id': avatar_id,
             'turn_id': turn_id,
             'segment_index': segment_index,
-            'mode': 'livetalking_musetalk',
+            'mode': 'musetalk',
             'stream_mode': DIGITAL_HUMAN_STREAM_MODE,
         },
     )
     try:
-        if LIVETALKING_URL:
-            result = _call_livetalking_audio(session_id, audio_path, avatar_id, req.text)
-            _patch_task(
-                task_id,
-                status='success',
-                finished_at=time.time(),
-                message='LiveTalking accepted the audio. Video is delivered by its WebRTC session.',
-                result={'status': 'success', 'mode': 'livetalking_musetalk', 'details': result},
-            )
-            _push_stream_event(session_id, {'type': 'livetalking_audio_accepted', 'task_id': task_id, 'turn_id': turn_id, 'segment_index': segment_index, 'details': result})
-            _push_stream_event(session_id, {'type': 'done', 'task_id': task_id, 'turn_id': turn_id, 'segment_index': segment_index, 'message': 'LiveTalking accepted the audio. Video is delivered by its WebRTC session.'})
-            return
-
         if not _musetalk_repo_ready():
             raise RuntimeError(f'MuseTalk repo not found: {MUSETALK_ROOT}')
         if not _musetalk_v15_ready():
@@ -1565,7 +2415,7 @@ def _run_musetalk_stream_task(task_id: str, req: AvatarSpeakRequest, audio_path:
             status='failed',
             finished_at=time.time(),
             message=str(exc),
-            result={'status': 'error', 'message': str(exc), 'mode': 'livetalking_musetalk'},
+            result={'status': 'error', 'message': str(exc), 'mode': 'musetalk'},
         )
         _push_stream_event(session_id, {'type': 'error', 'task_id': task_id, 'turn_id': turn_id, 'segment_index': segment_index, 'message': str(exc)})
     finally:
@@ -1686,7 +2536,7 @@ def _flashhead_session_snapshot(session_id: str) -> Dict[str, Any] | None:
         }
 
 
-def _start_flashhead_session(req: FlashHeadSessionStartRequest) -> Dict[str, Any]:
+def _start_flashhead_current_session(req: FlashHeadSessionStartRequest) -> Dict[str, Any]:
     mode = 'soulx_flashhead_2d'
     if not DIGITAL_HUMAN_ENABLED:
         return {'ok': False, 'status': 'disabled', 'message': _disabled_response(mode).message}
@@ -1755,6 +2605,7 @@ def _start_flashhead_session(req: FlashHeadSessionStartRequest) -> Dict[str, Any
             'created_at': time.time(),
             'updated_at': time.time(),
             'status': 'active',
+            'engine': 'current',
             'pipeline_cache_hit': bool(pipeline_record.get('cache_hit')),
             'pipeline_load_elapsed_sec': pipeline_record.get('load_elapsed_sec', 0),
         }
@@ -1768,6 +2619,7 @@ def _start_flashhead_session(req: FlashHeadSessionStartRequest) -> Dict[str, Any
         'status': 'success',
         'message': 'FlashHead session initialized with streaming audio and motion cache.',
         'mode': mode,
+        'engine': 'current',
         'session_id': session_id,
         'image_path': str(image_path),
         'model_type': model_type,
@@ -1781,7 +2633,105 @@ def _start_flashhead_session(req: FlashHeadSessionStartRequest) -> Dict[str, Any
     }
 
 
-def _run_flashhead_session_chunk(req: FlashHeadAudioChunkRequest, audio_path: Path) -> Dict[str, Any]:
+def _start_flashhead_lite_session(req: FlashHeadSessionStartRequest) -> Dict[str, Any]:
+    mode = 'soulx_flashhead_2d'
+    if not DIGITAL_HUMAN_ENABLED:
+        return {'ok': False, 'status': 'disabled', 'message': _disabled_response(mode).message}
+    if not _flashhead_lite_api_ready():
+        raise RuntimeError('lite_streaming_unready')
+    if not _gpu_ready():
+        raise RuntimeError('SoulX-FlashHead Lite needs CUDA GPU.')
+    session_id = _sanitize_output_token(req.session_id or uuid.uuid4().hex)
+    image_path = _flashhead_avatar_image_path(req.image_path, req.avatar_id)
+    if not image_path.exists():
+        raise RuntimeError(f'SoulX-FlashHead Lite reference image not found: {image_path}')
+
+    import numpy as np
+
+    started_at = time.time()
+    with _FLASHHEAD_RUN_LOCK:
+        inferencer = _get_flashhead_lite_inferencer(image_path, base_seed=req.base_seed, use_face_crop=req.use_face_crop)
+        sample_rate = int(inferencer.sample_rate)
+        tgt_fps = int(inferencer.tgt_fps)
+        frame_num = int(inferencer.frame_num)
+        motion_frames_num = int(inferencer.motion_frames_num)
+        native_frame_count = int(getattr(inferencer, 'native_frame_count', frame_num - motion_frames_num))
+        cached_audio_duration = int(inferencer.cached_audio_duration)
+        cached_audio_length_sum = sample_rate * cached_audio_duration
+        session: Dict[str, Any] = {
+            'session_id': session_id,
+            'avatar_id': _sanitize_output_token(req.avatar_id or '', ''),
+            'image_path': str(image_path),
+            'model_type': 'lite',
+            'engine': 'lite_streaming',
+            'inferencer': inferencer,
+            'sample_rate': sample_rate,
+            'tgt_fps': tgt_fps,
+            'frame_num': frame_num,
+            'motion_frames_num': motion_frames_num,
+            'slice_len': native_frame_count,
+            'speech_slice_len': native_frame_count * sample_rate // tgt_fps,
+            'cached_audio_length_sum': cached_audio_length_sum,
+            'audio_start_idx': cached_audio_duration * tgt_fps - frame_num,
+            'audio_end_idx': cached_audio_duration * tgt_fps,
+            'audio_dq': deque([0.0] * cached_audio_length_sum, maxlen=cached_audio_length_sum),
+            'chunks': {},
+            'audio_paths': [],
+            'video_paths': [],
+            'created_at': time.time(),
+            'updated_at': time.time(),
+            'status': 'active',
+            'emit_frame_count': FLASHHEAD_EMIT_FRAME_COUNT,
+            'first_frame_ms': None,
+            'fallback_reason': '',
+        }
+        _flashhead_capture_session_state(inferencer.pipeline, session)
+
+    _flashhead_session_dir(session_id)
+    with _FLASHHEAD_SESSION_LOCK:
+        _FLASHHEAD_SESSIONS[session_id] = session
+    return {
+        'ok': True,
+        'status': 'success',
+        'message': 'FlashHead Lite streaming session initialized.',
+        'mode': mode,
+        'engine': 'lite_streaming',
+        'session_id': session_id,
+        'image_path': str(image_path),
+        'model_type': 'lite',
+        'sample_rate': int(session['sample_rate']),
+        'tgt_fps': int(session['tgt_fps']),
+        'emit_frame_count': FLASHHEAD_EMIT_FRAME_COUNT,
+        'elapsed_sec': round(time.time() - started_at, 3),
+        'cache': {'audio_dq': True, 'latent_motion_frames': True, 'generator_state': session.get('generator_state') is not None},
+        'numpy_version': getattr(np, '__version__', ''),
+    }
+
+
+def _mark_flashhead_fallback(result: Dict[str, Any], reason: str) -> Dict[str, Any]:
+    payload = dict(result or {})
+    payload['engine'] = 'current_fallback'
+    payload['fallback_reason'] = str(reason or 'lite_streaming_failed')
+    return payload
+
+
+def _start_flashhead_session(req: FlashHeadSessionStartRequest) -> Dict[str, Any]:
+    if not FLASHHEAD_LITE_STREAMING_ENABLED:
+        return _start_flashhead_current_session(req)
+    if not _flashhead_lite_api_ready():
+        if FLASHHEAD_LITE_FALLBACK_TO_CURRENT:
+            return _mark_flashhead_fallback(_start_flashhead_current_session(req), 'lite_streaming_unready')
+        return {'ok': False, 'status': 'unavailable', 'message': 'FlashHead Lite streaming is not ready.', 'engine': 'lite_streaming'}
+    try:
+        return _start_flashhead_lite_session(req)
+    except Exception as exc:
+        logger.exception('FlashHead Lite session start failed: %s', exc)
+        if FLASHHEAD_LITE_FALLBACK_TO_CURRENT:
+            return _mark_flashhead_fallback(_start_flashhead_current_session(req), str(exc))
+        return {'ok': False, 'status': 'error', 'message': str(exc), 'engine': 'lite_streaming'}
+
+
+def _run_flashhead_current_session_chunk(req: FlashHeadAudioChunkRequest, audio_path: Path, save_mp4: bool = True) -> Dict[str, Any]:
     import librosa
     import numpy as np
     import torch
@@ -1799,9 +2749,13 @@ def _run_flashhead_session_chunk(req: FlashHeadAudioChunkRequest, audio_path: Pa
 
     session_dir = _flashhead_session_dir(session_id)
     output_path = session_dir / f'chunk_{chunk_index:04d}.mp4'
+    stream_session_id = _sanitize_output_token(req.stream_session_id or req.session_id or '')
+    webrtc_primary = bool((req.stream_mode or '').strip().lower() == 'webrtc')
     started_at = time.time()
     generated_list = []
     internal_timings: List[Dict[str, Any]] = []
+    emitted_frame_count = 0
+    emitted_webrtc_frame_count = 0
 
     with _FLASHHEAD_RUN_LOCK:
         api = _flashhead_api()
@@ -1835,23 +2789,66 @@ def _run_flashhead_session_chunk(req: FlashHeadAudioChunkRequest, audio_path: Pa
             video = api['run_pipeline'](pipeline, audio_embedding)
             video = video[motion_frames_num:]
             _flashhead_cuda_sync(torch)
-            generated_list.append(video.cpu())
+            if webrtc_primary:
+                emitted_webrtc_frame_count += _push_webrtc_video_frames(
+                    stream_session_id,
+                    req,
+                    video,
+                    int(session['tgt_fps']),
+                    emitted_webrtc_frame_count,
+                )
+            elif _flashhead_frame_stream_ready():
+                emitted_frame_count += _push_flashhead_frames(
+                    session_id,
+                    req,
+                    video,
+                    int(session['tgt_fps']),
+                    emitted_frame_count,
+                    stream_session_id,
+                )
+            if save_mp4:
+                generated_list.append(video.cpu())
             internal_timings.append({'inner_chunk': inner_idx, 'elapsed_sec': round(time.time() - chunk_started_at, 3)})
         _flashhead_capture_session_state(pipeline, session)
 
-    api['save_video'](generated_list, str(output_path), str(audio_path), fps=int(session['tgt_fps']))
-    public_url = _flashhead_public_url(output_path)
+    public_url = ''
+    if save_mp4:
+        api['save_video'](generated_list, str(output_path), str(audio_path), fps=int(session['tgt_fps']))
+        public_url = _flashhead_public_url(output_path)
+    if webrtc_primary:
+        try:
+            _push_webrtc_audio_file(stream_session_id, audio_path, int(req.sample_rate or WEBRTC_AUDIO_SAMPLE_RATE))
+        except Exception as exc:
+            _push_stream_event(
+                stream_session_id,
+                {
+                    'type': 'webrtc_error',
+                    'mode': 'soulx_flashhead_2d',
+                    'stream_mode': 'webrtc',
+                    'clock_mode': 'audio_master',
+                    'fallback_stream_mode': 'flashhead_frames',
+                    'session_id': stream_session_id,
+                    'flashhead_session_id': session_id,
+                    'turn_id': int(req.turn_id or 0),
+                    'chunk_index': chunk_index,
+                    'message': f'FlashHead WebRTC audio queue failed: {exc}',
+                    'timestamp': time.time(),
+                },
+            )
     chunk_record = {
         'chunk_index': chunk_index,
         'text': req.text,
         'turn_id': int(req.turn_id or 0),
         'audio_path': str(audio_path),
-        'video_chunk_path': str(output_path),
+        'video_chunk_path': str(output_path) if save_mp4 else '',
         'video_chunk_url': public_url,
         'video_url': public_url,
         'elapsed_sec': round(time.time() - started_at, 3),
         'internal_chunk_count': len(internal_timings),
         'internal_timings': internal_timings,
+        'frame_stream_primary': bool(_flashhead_frame_stream_ready() and not webrtc_primary),
+        'webrtc_primary': webrtc_primary,
+        'frame_count': emitted_webrtc_frame_count if webrtc_primary else emitted_frame_count,
         'created_at': time.time(),
         'cache': {'audio_dq': True, 'latent_motion_frames': True},
     }
@@ -1860,20 +2857,316 @@ def _run_flashhead_session_chunk(req: FlashHeadAudioChunkRequest, audio_path: Pa
         if current is not None:
             current.setdefault('chunks', {})[chunk_index] = chunk_record
             current.setdefault('audio_paths', []).append(str(audio_path))
-            current.setdefault('video_paths', []).append(str(output_path))
+            if save_mp4:
+                current.setdefault('video_paths', []).append(str(output_path))
             current['updated_at'] = time.time()
+    if webrtc_primary and not save_mp4:
+        return {
+            'ok': True,
+            'status': 'streaming',
+            'message': 'FlashHead chunk forwarded to WebRTC media tracks.',
+            'mode': 'soulx_flashhead_2d',
+            'engine': 'current',
+            'session_id': session_id,
+            'stream_session_id': stream_session_id,
+            'chunk_index': chunk_index,
+            'stream_mode': 'webrtc',
+            'clock_mode': 'audio_master',
+            'fallback_stream_mode': 'flashhead_frames',
+            'webrtc_primary': True,
+            'frame_stream_primary': False,
+            'frame_count': emitted_webrtc_frame_count,
+            'details': chunk_record,
+        }
     return {
         'ok': True,
         'status': 'success',
         'message': 'FlashHead video chunk generated.',
         'mode': 'soulx_flashhead_2d',
+        'engine': 'current',
         'session_id': session_id,
         'chunk_index': chunk_index,
         'video_chunk_path': str(output_path),
         'video_chunk_url': public_url,
         'video_url': public_url,
+        'stream_mode': 'flashhead_frames' if _flashhead_frame_stream_ready() else '',
+        'frame_stream_primary': bool(_flashhead_frame_stream_ready() and not webrtc_primary),
+        'webrtc_primary': webrtc_primary,
+        'mp4_fallback': bool(_flashhead_frame_stream_ready() or webrtc_primary),
         'details': chunk_record,
     }
+
+
+def _fallback_flashhead_session_to_current(session_id: str, reason: str) -> Dict[str, Any]:
+    sid = _sanitize_output_token(session_id or '')
+    with _FLASHHEAD_SESSION_LOCK:
+        old = dict(_FLASHHEAD_SESSIONS.get(sid) or {})
+    image_path = str(old.get('image_path') or '')
+    avatar_id = str(old.get('avatar_id') or '')
+    start = _start_flashhead_current_session(
+        FlashHeadSessionStartRequest(
+            session_id=sid,
+            avatar_id=avatar_id,
+            image_path=image_path,
+            model_type=str(old.get('model_type') or FLASHHEAD_MODEL_TYPE),
+        )
+    )
+    with _FLASHHEAD_SESSION_LOCK:
+        current = _FLASHHEAD_SESSIONS.get(sid)
+        if current is not None:
+            current['engine'] = 'current'
+            current['fallback_reason'] = str(reason or 'lite_streaming_failed')
+    return start
+
+
+def _run_flashhead_lite_session_chunk(req: FlashHeadAudioChunkRequest, audio_path: Path, save_mp4: bool = True) -> Dict[str, Any]:
+    import librosa
+    import numpy as np
+
+    session_id = _sanitize_output_token(req.session_id or '')
+    chunk_index = max(0, int(req.chunk_index or 0))
+    with _FLASHHEAD_SESSION_LOCK:
+        session = _FLASHHEAD_SESSIONS.get(session_id)
+    if not session:
+        return {'ok': False, 'status': 'not_found', 'message': 'FlashHead session 不存在或已结束。', 'session_id': session_id}
+    if str(session.get('status') or '') != 'active':
+        return {'ok': False, 'status': 'finished', 'message': 'FlashHead session 已结束。', 'session_id': session_id}
+    if not audio_path.exists():
+        return {'ok': False, 'status': 'unavailable', 'message': 'audio_chunk_path 不存在。', 'audio_path': str(audio_path)}
+
+    session_dir = _flashhead_session_dir(session_id)
+    output_path = session_dir / f'chunk_{chunk_index:04d}.mp4'
+    stream_session_id = _sanitize_output_token(req.stream_session_id or req.session_id or '')
+    webrtc_primary = bool((req.stream_mode or '').strip().lower() == 'webrtc')
+    started_at = time.time()
+    first_frame_deadline = started_at + FLASHHEAD_LITE_FIRST_FRAME_TIMEOUT_MS / 1000.0
+    generated_list = []
+    internal_timings: List[Dict[str, Any]] = []
+    emitted_frame_count = 0
+    emitted_webrtc_frame_count = 0
+    first_frame_ms: float | None = None
+
+    with _FLASHHEAD_RUN_LOCK:
+        inferencer = session.get('inferencer')
+        if inferencer is None:
+            image_path = Path(str(session.get('image_path') or FLASHHEAD_DEFAULT_IMAGE))
+            inferencer = _get_flashhead_lite_inferencer(image_path)
+            session['inferencer'] = inferencer
+        pipeline = inferencer.pipeline
+        _flashhead_restore_session_state(pipeline, session)
+
+        sample_rate = int(session['sample_rate'])
+        tgt_fps = int(session['tgt_fps'])
+        speech_slice_len = int(session['speech_slice_len'])
+        motion_frames_num = int(session['motion_frames_num'])
+        speech, _ = librosa.load(str(audio_path), sr=sample_rate, mono=True)
+        speech = np.asarray(speech, dtype=np.float32)
+        remainder = len(speech) % speech_slice_len
+        if remainder > 0:
+            speech = np.concatenate([speech, np.zeros(speech_slice_len - remainder, dtype=speech.dtype)])
+        speech_chunks = speech.reshape(-1, speech_slice_len)
+        if len(speech_chunks) == 0:
+            return {'ok': False, 'status': 'error', 'message': 'Audio chunk too short: no FlashHead slices generated.'}
+
+        audio_dq = session['audio_dq']
+        with inferencer._torch.inference_mode():
+            for inner_idx, speech_chunk in enumerate(speech_chunks):
+                chunk_started_at = time.time()
+                audio_dq.extend(speech_chunk.tolist())
+                audio_array = np.array(audio_dq, dtype=np.float32)
+                audio_embedding = inferencer._get_audio_embedding(
+                    pipeline,
+                    audio_array,
+                    int(session['audio_start_idx']),
+                    int(session['audio_end_idx']),
+                )
+                inferencer._cuda_synchronize()
+                frames = inferencer._run_pipeline(pipeline, audio_embedding)
+                frames = frames[motion_frames_num:]
+                inferencer._cuda_synchronize()
+                if time.time() > first_frame_deadline and first_frame_ms is None:
+                    raise TimeoutError(f'FlashHead Lite first frame timeout after {FLASHHEAD_LITE_FIRST_FRAME_TIMEOUT_MS}ms')
+                if webrtc_primary:
+                    before = emitted_webrtc_frame_count
+                    emitted_webrtc_frame_count += _push_webrtc_video_frames(
+                        stream_session_id,
+                        req,
+                        frames,
+                        int(tgt_fps),
+                        emitted_webrtc_frame_count,
+                    )
+                    if emitted_webrtc_frame_count > before and first_frame_ms is None:
+                        first_frame_ms = round((time.time() - started_at) * 1000, 2)
+                elif _flashhead_frame_stream_ready():
+                    for frame_block in _split_flashhead_frames(frames, int(session.get('emit_frame_count') or FLASHHEAD_EMIT_FRAME_COUNT)):
+                        before = emitted_frame_count
+                        emitted_frame_count += _push_flashhead_frames(
+                            session_id,
+                            req,
+                            frame_block,
+                            int(tgt_fps),
+                            emitted_frame_count,
+                            stream_session_id,
+                        )
+                        if emitted_frame_count > before and first_frame_ms is None:
+                            first_frame_ms = round((time.time() - started_at) * 1000, 2)
+                if save_mp4:
+                    generated_list.append(frames.cpu())
+                internal_timings.append({'inner_chunk': inner_idx, 'elapsed_sec': round(time.time() - chunk_started_at, 3)})
+        _flashhead_capture_session_state(pipeline, session)
+
+    frame_stream_primary = bool(_flashhead_frame_stream_ready() and not webrtc_primary)
+    public_url = _flashhead_public_url(output_path) if save_mp4 else ''
+    if webrtc_primary:
+        try:
+            _push_webrtc_audio_file(stream_session_id, audio_path, int(req.sample_rate or WEBRTC_AUDIO_SAMPLE_RATE))
+        except Exception as exc:
+            _push_stream_event(
+                stream_session_id,
+                {
+                    'type': 'webrtc_error',
+                    'mode': 'soulx_flashhead_2d',
+                    'stream_mode': 'webrtc',
+                    'clock_mode': 'audio_master',
+                    'fallback_stream_mode': 'flashhead_frames',
+                    'session_id': stream_session_id,
+                    'flashhead_session_id': session_id,
+                    'turn_id': int(req.turn_id or 0),
+                    'chunk_index': chunk_index,
+                    'message': f'FlashHead WebRTC audio queue failed: {exc}',
+                    'timestamp': time.time(),
+                },
+            )
+    chunk_record = {
+        'chunk_index': chunk_index,
+        'text': req.text,
+        'turn_id': int(req.turn_id or 0),
+        'audio_path': str(audio_path),
+        'video_chunk_path': str(output_path) if save_mp4 else '',
+        'video_chunk_url': public_url,
+        'video_url': public_url,
+        'elapsed_sec': round(time.time() - started_at, 3),
+        'internal_chunk_count': len(internal_timings),
+        'internal_timings': internal_timings,
+        'frame_stream_primary': frame_stream_primary,
+        'webrtc_primary': webrtc_primary,
+        'frame_count': emitted_webrtc_frame_count if webrtc_primary else emitted_frame_count,
+        'first_frame_ms': first_frame_ms,
+        'emit_frame_count': int(session.get('emit_frame_count') or FLASHHEAD_EMIT_FRAME_COUNT),
+        'engine': 'lite_streaming',
+        'mp4_save_status': 'pending' if save_mp4 and frame_stream_primary else ('disabled' if not save_mp4 else 'saving'),
+        'mp4_save_async': bool(save_mp4 and frame_stream_primary),
+        'created_at': time.time(),
+        'cache': {'audio_dq': True, 'latent_motion_frames': True},
+    }
+    with _FLASHHEAD_SESSION_LOCK:
+        current = _FLASHHEAD_SESSIONS.get(session_id)
+        if current is not None:
+            current.setdefault('chunks', {})[chunk_index] = chunk_record
+            current.setdefault('audio_paths', []).append(str(audio_path))
+            if save_mp4 and not frame_stream_primary:
+                current.setdefault('video_paths', []).append(str(output_path))
+            current['updated_at'] = time.time()
+            if first_frame_ms is not None and current.get('first_frame_ms') is None:
+                current['first_frame_ms'] = first_frame_ms
+    if save_mp4:
+        if frame_stream_primary:
+            _submit_flashhead_mp4_save(
+                session_id,
+                chunk_index,
+                generated_list,
+                output_path,
+                audio_path,
+                int(session['tgt_fps']),
+            )
+        else:
+            api = _flashhead_api()
+            api['save_video'](generated_list, str(output_path), str(audio_path), fps=int(session['tgt_fps']))
+            _mark_flashhead_mp4_save_result(
+                session_id,
+                chunk_index,
+                output_path,
+                {'ok': True, 'status': 'done', 'output_path': str(output_path), 'elapsed_sec': round(time.time() - started_at, 3)},
+            )
+            with _FLASHHEAD_SESSION_LOCK:
+                current = _FLASHHEAD_SESSIONS.get(session_id)
+                if current is not None:
+                    chunk_record = dict(current.get('chunks', {}).get(chunk_index) or chunk_record)
+    if webrtc_primary and not save_mp4:
+        return {
+            'ok': True,
+            'status': 'streaming',
+            'message': 'FlashHead Lite chunk forwarded to WebRTC media tracks.',
+            'mode': 'soulx_flashhead_2d',
+            'engine': 'lite_streaming',
+            'session_id': session_id,
+            'stream_session_id': stream_session_id,
+            'chunk_index': chunk_index,
+            'stream_mode': 'webrtc',
+            'clock_mode': 'audio_master',
+            'fallback_stream_mode': 'flashhead_frames',
+            'webrtc_primary': True,
+            'frame_stream_primary': False,
+            'frame_count': emitted_webrtc_frame_count,
+            'first_frame_ms': first_frame_ms,
+            'details': chunk_record,
+        }
+    return {
+        'ok': True,
+        'status': 'success',
+        'message': 'FlashHead Lite video chunk generated.',
+        'mode': 'soulx_flashhead_2d',
+        'engine': 'lite_streaming',
+        'session_id': session_id,
+        'chunk_index': chunk_index,
+        'video_chunk_path': str(output_path),
+        'video_chunk_url': public_url,
+        'video_url': public_url,
+        'stream_mode': 'flashhead_frames' if _flashhead_frame_stream_ready() else '',
+        'frame_stream_primary': frame_stream_primary,
+        'webrtc_primary': webrtc_primary,
+        'mp4_fallback': bool(_flashhead_frame_stream_ready() or webrtc_primary),
+        'first_frame_ms': first_frame_ms,
+        'details': chunk_record,
+    }
+
+
+def _run_flashhead_session_chunk(req: FlashHeadAudioChunkRequest, audio_path: Path, save_mp4: bool = True) -> Dict[str, Any]:
+    session_id = _sanitize_output_token(req.session_id or '')
+    with _FLASHHEAD_SESSION_LOCK:
+        session = dict(_FLASHHEAD_SESSIONS.get(session_id) or {})
+    if str(session.get('engine') or '') != 'lite_streaming':
+        return _run_flashhead_current_session_chunk(req, audio_path, save_mp4=save_mp4)
+    try:
+        return _run_flashhead_lite_session_chunk(req, audio_path, save_mp4=save_mp4)
+    except Exception as exc:
+        logger.exception('FlashHead Lite chunk failed session=%s chunk=%s: %s', session_id, req.chunk_index, exc)
+        if not FLASHHEAD_LITE_FALLBACK_TO_CURRENT:
+            return {'ok': False, 'status': 'error', 'message': str(exc), 'engine': 'lite_streaming', 'session_id': session_id}
+        _fallback_flashhead_session_to_current(session_id, str(exc))
+        return _mark_flashhead_fallback(
+            _run_flashhead_current_session_chunk(req, audio_path, save_mp4=save_mp4),
+            str(exc),
+        )
+
+
+def _log_flashhead_chunk_result(result: Dict[str, Any]) -> Dict[str, Any]:
+    details = result.get('details') if isinstance(result, dict) else {}
+    if not isinstance(details, dict):
+        details = {}
+    logger.info(
+        'flashhead chunk result session=%s chunk=%s engine=%s status=%s first_frame_ms=%s frame_count=%s elapsed_sec=%s internal_chunks=%s mp4_save_status=%s',
+        result.get('session_id') if isinstance(result, dict) else '',
+        result.get('chunk_index') if isinstance(result, dict) else '',
+        result.get('engine') if isinstance(result, dict) else '',
+        result.get('status') if isinstance(result, dict) else '',
+        result.get('first_frame_ms') if isinstance(result, dict) else details.get('first_frame_ms'),
+        details.get('frame_count'),
+        details.get('elapsed_sec'),
+        details.get('internal_chunk_count'),
+        details.get('mp4_save_status'),
+    )
+    return result
 
 
 def _clone_2d_sync(req: VisionRequest) -> VisionResponse:
@@ -1968,7 +3261,8 @@ async def health() -> Dict[str, Any]:
         'enabled': DIGITAL_HUMAN_ENABLED,
         'backend': DIGITAL_HUMAN_BACKEND,
         'stream_mode': DIGITAL_HUMAN_STREAM_MODE,
-        'models': ['LiveTalking+MuseTalk1.5', 'SoulX-FlashHead', 'IDOL', 'Emotalk'],
+        'frame_stream_ready': bool(components.get('frame_stream_ready')),
+        'models': ['SoulX-FlashHead', 'MuseTalk1.5', 'IDOL', 'Emotalk'],
         'components': components,
     }
 
@@ -1995,7 +3289,29 @@ async def flashhead_push_audio_chunk(req: FlashHeadAudioChunkRequest) -> Dict[st
             'session_id': _sanitize_output_token(req.session_id or ''),
             'chunk_index': req.chunk_index,
         }
-    return _run_flashhead_session_chunk(req, audio_path)
+    return _log_flashhead_chunk_result(await asyncio.to_thread(_run_flashhead_session_chunk, req, audio_path))
+
+
+@app.post('/flashhead/webrtc/audio')
+async def flashhead_webrtc_audio(req: FlashHeadAudioChunkRequest) -> Dict[str, Any]:
+    req.stream_mode = 'webrtc'
+    audio_path = _write_flashhead_uploaded_audio(req)
+    if audio_path is None:
+        audio_path = _resolve_audio_path(
+            req.audio_chunk_path or req.audio_path,
+            req.audio_url,
+            [req.audio_url] if req.audio_url else [],
+        )
+    if not audio_path:
+        return {
+            'ok': False,
+            'status': 'unavailable',
+            'message': 'FlashHead WebRTC audio 需要 audio_chunk_path、audio_path、audio_url 或 audio_b64。',
+            'session_id': _sanitize_output_token(req.session_id or ''),
+            'stream_session_id': _sanitize_output_token(req.stream_session_id or req.session_id or ''),
+            'chunk_index': req.chunk_index,
+        }
+    return _log_flashhead_chunk_result(await asyncio.to_thread(_run_flashhead_session_chunk, req, audio_path, False))
 
 
 @app.post('/flashhead/session/push_audio_chunk/upload')
@@ -2017,7 +3333,7 @@ async def flashhead_push_audio_chunk_upload(request: Request) -> Dict[str, Any]:
         text=str(params.get('text') or ''),
         turn_id=int(params.get('turn_id') or 0),
     )
-    return _run_flashhead_session_chunk(req, audio_path)
+    return _log_flashhead_chunk_result(await asyncio.to_thread(_run_flashhead_session_chunk, req, audio_path))
 
 
 @app.get('/flashhead/session/{session_id}/chunks')
@@ -2036,6 +3352,7 @@ async def flashhead_session_finish(req: FlashHeadFinishRequest) -> Dict[str, Any
     if not session:
         return {'ok': False, 'status': 'not_found', 'message': 'FlashHead session 不存在或已结束。', 'session_id': session_id}
 
+    save_results = _wait_flashhead_mp4_saves(session_id)
     chunks = [dict(item) for _, item in sorted((session.get('chunks') or {}).items())]
     video_paths = [Path(item['video_chunk_path']) for item in chunks if item.get('video_chunk_path') and Path(item['video_chunk_path']).exists()]
     final_video_path = None
@@ -2076,6 +3393,7 @@ async def flashhead_session_finish(req: FlashHeadFinishRequest) -> Dict[str, Any
         'cleanup': bool(req.cleanup),
         'cleaned_paths': cleaned,
         'merge_result': merge_result,
+        'mp4_save_results': save_results,
     }
 
 
@@ -2084,7 +3402,7 @@ async def avatar_init(req: AvatarInitRequest) -> VisionResponse:
     session_id = _sanitize_output_token(req.session_id or uuid.uuid4().hex)
     avatar_id = _avatar_id(req.avatar_id)
     backend = (req.backend or DIGITAL_HUMAN_BACKEND or 'musetalk').strip()
-    stream_mode = (req.stream_mode or DIGITAL_HUMAN_STREAM_MODE or 'websocket').strip().lower()
+    stream_mode = (req.stream_mode or DIGITAL_HUMAN_STREAM_MODE or 'flashhead_frames').strip().lower()
     avatar_path = AVATAR_ASSET_DIR / avatar_id
     prepared = avatar_path.exists()
 
@@ -2096,8 +3414,6 @@ async def avatar_init(req: AvatarInitRequest) -> VisionResponse:
         'musetalk_aux': _musetalk_aux_status(),
         'musetalk_official_ready': _musetalk_official_ready(),
         'default_source_found': _musetalk_source_path(AvatarSpeakRequest(image_path=req.image_path, video_path=req.video_path)).exists(),
-        'livetalking_repo_found': _livetalking_repo_ready(),
-        'livetalking_url_ready': _livetalking_url_ready(),
     }
     record = _set_avatar_record(
         session_id,
@@ -2112,11 +3428,11 @@ async def avatar_init(req: AvatarInitRequest) -> VisionResponse:
         },
     )
     _stream_queue(session_id)
-    status = 'success' if (prepared or LIVETALKING_URL or MUSETALK_COMMAND_TEMPLATE or _musetalk_official_ready() or DIGITAL_HUMAN_BUILTIN_2D_FALLBACK) else 'unavailable'
+    status = 'success' if (prepared or MUSETALK_COMMAND_TEMPLATE or _musetalk_official_ready() or DIGITAL_HUMAN_BUILTIN_2D_FALLBACK) else 'unavailable'
     message = (
-        'LiveTalking + MuseTalk avatar session is ready.'
+        'MuseTalk avatar session is ready.'
         if status == 'success'
-        else 'Avatar assets or realtime backend are not ready. Mount MuseTalk 1.5 code/weights, configure LIVETALKING_URL/MUSETALK_COMMAND_TEMPLATE, or enable DIGITAL_HUMAN_BUILTIN_2D_FALLBACK.'
+        else 'Avatar assets or realtime backend are not ready. Mount MuseTalk 1.5 code/weights, configure MUSETALK_COMMAND_TEMPLATE, or enable DIGITAL_HUMAN_BUILTIN_2D_FALLBACK.'
     )
     return VisionResponse(
         status=status,
@@ -2134,6 +3450,7 @@ def _submit_avatar_speak(req: AvatarSpeakRequest, audio_path: Path) -> VisionRes
     session_id = _sanitize_output_token(req.session_id or uuid.uuid4().hex)
     avatar_id = _avatar_id(req.avatar_id)
     _avatar_record(session_id, avatar_id)
+    stream_mode = (req.stream_mode or DIGITAL_HUMAN_STREAM_MODE or 'flashhead_frames').strip().lower()
 
     task_id = uuid.uuid4().hex
     _set_avatar_record(
@@ -2149,7 +3466,7 @@ def _submit_avatar_speak(req: AvatarSpeakRequest, audio_path: Path) -> VisionRes
         task_id,
         {
             'status': 'queued',
-            'mode': 'livetalking_musetalk',
+            'mode': 'musetalk',
             'created_at': time.time(),
             'message': 'MuseTalk 任务已排队。',
             'session_id': session_id,
@@ -2160,18 +3477,17 @@ def _submit_avatar_speak(req: AvatarSpeakRequest, audio_path: Path) -> VisionRes
         },
     )
     _EXECUTOR.submit(_run_musetalk_stream_task, task_id, req.copy(update={'session_id': session_id, 'avatar_id': avatar_id}), audio_path)
-    stream_mode = (req.stream_mode or DIGITAL_HUMAN_STREAM_MODE or 'websocket').strip().lower()
     response = VisionResponse(
         status='streaming',
         message='MuseTalk 2D 数字人任务已接收，前端可连接流并等待真实视频帧或生成后的视频片段。',
-        mode='livetalking_musetalk',
+        mode='musetalk',
         enabled=DIGITAL_HUMAN_ENABLED,
         task_id=task_id,
         poll_url=f'/vision/tasks/{task_id}',
         stream_url=_avatar_stream_url(session_id),
         stream_mode=stream_mode,
         queued=True,
-        real_time_fallback=not (_musetalk_official_ready() or bool(LIVETALKING_URL) or bool(MUSETALK_COMMAND_TEMPLATE)),
+        real_time_fallback=not (_musetalk_official_ready() or bool(MUSETALK_COMMAND_TEMPLATE)),
         available=_component_status(),
         animation_data={'talking': True, 'source': 'musetalk_realtime_stream'},
         details={
@@ -2180,17 +3496,9 @@ def _submit_avatar_speak(req: AvatarSpeakRequest, audio_path: Path) -> VisionRes
             'turn_id': int(req.turn_id or 0),
             'segment_index': int(req.segment_index if req.segment_index is not None else -1),
             'musetalk_official_ready': _musetalk_official_ready(),
-            'livetalking_url_configured': bool(LIVETALKING_URL),
             'command_template_configured': bool(MUSETALK_COMMAND_TEMPLATE),
         },
     )
-    if stream_mode == 'webrtc':
-        response.webrtc = {
-            'offer_url': '/avatar/offer',
-            'speak_url': '/avatar/speak',
-            'session_id': session_id,
-            'livetalking_url_configured': bool(LIVETALKING_URL),
-        }
     return response
 
 
@@ -2198,7 +3506,7 @@ def _submit_avatar_speak(req: AvatarSpeakRequest, audio_path: Path) -> VisionRes
 async def avatar_speak(req: AvatarSpeakRequest) -> VisionResponse:
     audio_path = _resolve_audio_path(req.audio_path, req.audio_url, [req.audio_url] if req.audio_url else [])
     if not audio_path or not audio_path.exists():
-        return _unavailable_response('livetalking_musetalk', 'LiveTalking + MuseTalk 需要可访问的 TTS/语音音频文件。')
+        return _unavailable_response('musetalk', 'MuseTalk 需要可访问的 TTS/语音音频文件。')
     return _submit_avatar_speak(req, audio_path)
 
 
@@ -2216,7 +3524,7 @@ async def avatar_speak_upload(request: Request) -> VisionResponse:
     audio_path = UPLOAD_AUDIO_DIR / f'{uuid.uuid4().hex}{suffix}'
     audio_bytes = await request.body()
     if not audio_bytes:
-        return _unavailable_response('livetalking_musetalk', '上传音频为空。')
+        return _unavailable_response('musetalk', '上传音频为空。')
     audio_path.write_bytes(audio_bytes)
     req = AvatarSpeakRequest(
         avatar_id=str(params.get('avatar_id') or ''),
@@ -2229,44 +3537,88 @@ async def avatar_speak_upload(request: Request) -> VisionResponse:
     return _submit_avatar_speak(req, audio_path)
 
 
-@app.post('/avatar/offer')
-async def avatar_offer(payload: Dict[str, Any]) -> Dict[str, Any]:
-    if not LIVETALKING_URL:
-        return {'ok': False, 'status': 'unavailable', 'message': 'LIVETALKING_URL is not configured.'}
-    try:
-        resp = requests.post(f'{LIVETALKING_URL}/offer', json=payload, timeout=LIVETALKING_TIMEOUT)
-        data = resp.json() if resp.headers.get('content-type', '').startswith('application/json') else {'text': resp.text}
-        data['ok'] = resp.status_code < 400
-        data['status_code'] = resp.status_code
-        return data
-    except Exception as exc:
-        return {'ok': False, 'status': 'error', 'message': str(exc)}
-
-
 @app.websocket('/ws/avatar/{session_id}')
 async def avatar_ws(websocket: WebSocket, session_id: str) -> None:
     sid = _sanitize_output_token(session_id or 'default')
     await websocket.accept()
     q = _stream_queue(sid)
-    await websocket.send_json(
-        {
-            'type': 'ready',
-            'session_id': sid,
-            'mode': 'livetalking_musetalk',
-            'stream_mode': DIGITAL_HUMAN_STREAM_MODE,
-            'message': 'Avatar websocket connected.',
-        }
-    )
-    try:
+    send_lock = asyncio.Lock()
+    async with send_lock:
+        await websocket.send_json(
+            {
+                'type': 'ready',
+                'session_id': sid,
+                'mode': DIGITAL_HUMAN_BACKEND,
+                'stream_mode': DIGITAL_HUMAN_STREAM_MODE,
+                'fallback_stream_mode': 'flashhead_frames' if _flashhead_webrtc_ready() else '',
+                'webrtc_ready': _flashhead_webrtc_ready(),
+                'ice_servers': _webrtc_ice_servers() if _flashhead_webrtc_ready() else [],
+                'supported_signal_types': ['webrtc_offer', 'webrtc_ice'] if _flashhead_webrtc_ready() else [],
+                'message': 'Avatar websocket connected.',
+            }
+        )
+
+    async def send_stream_events() -> None:
         while True:
             try:
                 event = await asyncio.to_thread(q.get, True, 1.0)
             except queue.Empty:
-                await websocket.send_json({'type': 'heartbeat', 'session_id': sid, 'timestamp': time.time()})
+                event = {'type': 'heartbeat', 'session_id': sid, 'timestamp': time.time()}
+            async with send_lock:
+                await websocket.send_json(event)
+
+    async def receive_signals() -> None:
+        while True:
+            payload = await websocket.receive_json()
+            if not isinstance(payload, dict):
                 continue
-            await websocket.send_json(event)
+            msg_type = str(payload.get('type') or '')
+            if not msg_type.startswith('webrtc_'):
+                continue
+            reply = await _handle_webrtc_signal(sid, payload)
+            async with send_lock:
+                await websocket.send_json(reply)
+
+    send_task = asyncio.create_task(send_stream_events())
+    receive_task = asyncio.create_task(receive_signals())
+    try:
+        done, pending = await asyncio.wait(
+            {send_task, receive_task},
+            return_when=asyncio.FIRST_COMPLETED,
+        )
+        for task in done:
+            task.result()
+        for task in pending:
+            task.cancel()
     except WebSocketDisconnect:
         logger.info('avatar websocket disconnected session=%s', sid)
+    finally:
+        send_task.cancel()
+        receive_task.cancel()
+
+
+@app.websocket('/ws/av/{session_id}')
+async def avatar_av_ws(websocket: WebSocket, session_id: str) -> None:
+    sid = _sanitize_output_token(session_id or 'default')
+    await websocket.accept()
+    session = _av_ws_session(sid)
+    await websocket.send_json(_av_ws_config_message(sid))
+    try:
+        while True:
+            try:
+                event = await asyncio.to_thread(session['queue'].get, True, 1.0)
+            except queue.Empty:
+                await websocket.send_json({'type': 'heartbeat', 'session_id': sid, 'stream_mode': 'ws_av_clocked', 'timestamp': time.time()})
+                continue
+            if not isinstance(event, dict):
+                continue
+            if event.get('kind') == 'control':
+                await websocket.send_json(dict(event.get('data') or {}))
+                continue
+            if event.get('kind') == 'media':
+                await websocket.send_bytes(bytes(event.get('data') or b''))
+    except WebSocketDisconnect:
+        logger.info('av websocket disconnected session=%s', sid)
 
 
 @app.post('/vision/generate', response_model=VisionResponse)
@@ -2277,20 +3629,29 @@ async def generate_digital_human(req: VisionRequest) -> VisionResponse:
     the default mode currently routes to SoulX-FlashHead because it can generate
     a talking 2D avatar video from a reference image and speech audio.
     """
-    mode = req.mode or DIGITAL_HUMAN_DEFAULT_MODE
-    logger.info('digital_human generate mode=%s user=%s text=%s', mode, req.user_id, req.text[:80])
+    mode = _avatar_mode(req.avatar_provider, req.mode)
+    logger.info(
+        'digital_human generate mode=%s user=%s avatar_id=%s avatar_provider=%s text=%s',
+        mode,
+        req.user_id,
+        str(req.avatar_id or '')[:64],
+        str(req.avatar_provider or '')[:32],
+        req.text[:80],
+    )
     if not DIGITAL_HUMAN_ENABLED:
         return _disabled_response(mode)
     if _is_realtime_2d_mode(mode):
         audio = _resolve_audio_path(req.audio_path, req.audio_url, req.audio_urls)
         if not audio:
-            return _unavailable_response('livetalking_musetalk', 'LiveTalking + MuseTalk 需要 TTS/语音音频文件，当前请求未提供可解析音频。')
+            return _unavailable_response('musetalk', 'MuseTalk 需要 TTS/语音音频文件，当前请求未提供可解析音频。')
         return _submit_avatar_speak(
             AvatarSpeakRequest(
-                avatar_id=MUSETALK_DEFAULT_AVATAR_ID,
+                avatar_id=req.avatar_id or MUSETALK_DEFAULT_AVATAR_ID,
+                avatar_provider=req.avatar_provider,
+                avatar_config=req.avatar_config or {},
                 session_id=req.session_id or req.user_id,
                 audio_path=str(audio),
-                image_path=req.image_path,
+                image_path=req.image_path or _avatar_config_image_path(req.avatar_config),
                 emotion=req.emotion,
                 text=req.text,
                 stream_mode=DIGITAL_HUMAN_STREAM_MODE,
@@ -2321,6 +3682,8 @@ async def get_vision_task(task_id: str) -> Dict[str, Any]:
             'message': '数字人任务不存在或已清理。',
         }
     result = dict(task.get('result') or {})
+    result.pop('output_path', None)
+    result.pop('video_chunk_path', None)
     status = str(task.get('status') or 'unknown')
     return {
         'ok': status == 'success',

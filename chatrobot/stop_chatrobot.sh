@@ -4,24 +4,22 @@ set -Eeuo pipefail
 ROOT_DIR="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
 cd "$ROOT_DIR"
 
-PROJECT_NAME="${COMPOSE_PROJECT_NAME:-chatrobot_rebuild}"
-export COMPOSE_PROJECT_NAME="$PROJECT_NAME"
+CHATROBOT_STOP_NGINX="${CHATROBOT_STOP_NGINX:-1}"
 
 log() {
   printf '[chatrobot:stop] %s\n' "$*"
 }
 
-if ! docker compose version >/dev/null 2>&1; then
-  printf '[chatrobot:stop][error] docker compose is not available.\n' >&2
+die() {
+  printf '[chatrobot:stop][error] %s\n' "$*" >&2
   exit 1
-fi
+}
 
-if [[ "${CHATROBOT_DOWN:-0}" == "1" ]]; then
-  log "Stopping and removing containers for project '$PROJECT_NAME' without deleting volumes."
-  docker compose -p "$PROJECT_NAME" down --remove-orphans "$@"
-else
-  log "Stopping containers for project '$PROJECT_NAME'."
-  docker compose -p "$PROJECT_NAME" stop "$@"
-fi
+[[ -f "scripts/stop_nondocker.sh" ]] || die "Required file not found: scripts/stop_nondocker.sh"
+
+export CHATROBOT_STOP_NGINX
+log "Stopping ChatRobot non-Docker services."
+bash scripts/stop_nondocker.sh "$@"
 
 log "Stop complete."
+log "Set CHATROBOT_STOP_NGINX=0 to keep the nginx ChatRobot config installed during stop."

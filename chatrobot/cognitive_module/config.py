@@ -38,3 +38,11 @@ MEMORY_TOP_K = _int_env("MEMORY_TOP_K", 5, 1, 20)
 HIGH_RISK_ALERT_LOG_PATH = Path(
     os.getenv("HIGH_RISK_ALERT_LOG_PATH", "/tmp/chatrobot/logs/high_risk_alerts.jsonl")
 )
+
+DEVICE_AUDIO_WAKE_WORD = os.getenv("DEVICE_AUDIO_WAKE_WORD", "小伴小伴").strip() or "小伴小伴"
+DEVICE_AUDIO_SAMPLE_RATE = _int_env("DEVICE_AUDIO_SAMPLE_RATE", 16_000, 8_000, 48_000)
+DEVICE_AUDIO_FRAME_MS = _int_env("DEVICE_AUDIO_FRAME_MS", 20, 10, 200)
+DEVICE_AUDIO_KWS_MODEL_DIR = os.getenv(
+    "DEVICE_AUDIO_KWS_MODEL_DIR",
+    str(Path(os.getenv("MODEL_ROOT", "models")) / "speech" / "sherpa-onnx-kws"),
+).strip()

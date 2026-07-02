@@ -23,3 +23,7 @@ def format_clock_context(now: datetime | None = None) -> str:
 def resolve_session_id(session_id: str | None = None) -> str:
     value = (session_id or "").strip()
     return value or f"session-{uuid4().hex[:12]}"
+
+
+def resolve_person_id(person_id: str | None = None) -> str:
+    return resolve_session_id(person_id)

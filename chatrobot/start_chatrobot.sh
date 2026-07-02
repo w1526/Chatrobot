@@ -4,12 +4,19 @@ set -Eeuo pipefail
 ROOT_DIR="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
 cd "$ROOT_DIR"
 
-PROJECT_NAME="${COMPOSE_PROJECT_NAME:-chatrobot_rebuild}"
-export COMPOSE_PROJECT_NAME="$PROJECT_NAME"
+DATA_ROOT="${DATA_ROOT:-/root/autodl-tmp}"
+MINICONDA_ROOT="${MINICONDA_ROOT:-${DATA_ROOT}/miniconda3}"
+FRONTEND_STATIC_ROOT="${FRONTEND_STATIC_ROOT:-/var/www/chatrobot}"
+LOG_DIR="${LOG_DIR:-${DATA_ROOT}/logs/chatrobot}"
 
-# Demo switch: set to 1/on/开 to enable TTS, or 0/off/关 to skip TTS synthesis.
-# Leave empty to use $TTS_ENABLED from the shell or .env, then default to enabled.
-CHATROBOT_TTS_ENABLED="${CHATROBOT_TTS_ENABLED:-}"
+CORE_PYTHON="${CORE_PYTHON:-${MINICONDA_ROOT}/envs/chatrobot-core/bin/python}"
+SPEECH_PYTHON="${SPEECH_PYTHON:-${MINICONDA_ROOT}/envs/chatrobot-speech/bin/python}"
+VISION_PYTHON="${VISION_PYTHON:-${MINICONDA_ROOT}/envs/chatrobot-vision/bin/python}"
+
+CHATROBOT_WAIT_TIMEOUT="${CHATROBOT_WAIT_TIMEOUT:-600}"
+CHATROBOT_BUILD_FRONTEND_LOCAL="${CHATROBOT_BUILD_FRONTEND_LOCAL:-0}"
+CHATROBOT_PERSON_ID_LOGIN_ENABLED="${CHATROBOT_PERSON_ID_LOGIN_ENABLED:-1}"
+CHATROBOT_MANAGE_PERSON_ID_LOGIN="${CHATROBOT_MANAGE_PERSON_ID_LOGIN:-0}"
 
 log() {
   printf '[chatrobot:start] %s\n' "$*"
@@ -17,163 +24,108 @@ log() {
 
 die() {
   printf '[chatrobot:start][error] %s\n' "$*" >&2
-  docker compose -p "$PROJECT_NAME" ps >&2 || true
-  docker compose -p "$PROJECT_NAME" logs --tail="${CHATROBOT_LOG_TAIL:-120}" >&2 || true
   exit 1
 }
 
-port_listening() {
-  local port="$1"
-  timeout 1 bash -c ":</dev/tcp/127.0.0.1/${port}" >/dev/null 2>&1
+have() {
+  command -v "$1" >/dev/null 2>&1
 }
 
-port_owned_by_container() {
-  local port="$1"
-  local container="$2"
-  docker ps --filter "name=^/${container}$" --format '{{.Ports}}' 2>/dev/null | grep -Eq "(:|\\])${port}->"
-}
+set_env_value() {
+  local key="$1"
+  local value="$2"
+  local tmp_file
 
-normalize_bool() {
-  local raw
-  raw="$(printf '%s' "${1:-}" | tr '[:upper:]' '[:lower:]')"
-  case "$raw" in
-    1|true|yes|on|open|enable|enabled|kai|开)
-      printf '1'
-      ;;
-    0|false|no|off|close|closed|disable|disabled|guan|关)
-      printf '0'
-      ;;
-    *)
-      die "Invalid boolean value '$1'. Use 1/0, on/off, true/false, or 开/关."
-      ;;
-  esac
-}
-
-env_file_value() {
-  local name="$1"
-  local line
-  if [[ ! -f ".env" ]]; then
-    return 1
-  fi
-  line="$(grep -E "^${name}=" .env | tail -n 1 || true)"
-  [[ -n "$line" ]] || return 1
-  printf '%s' "${line#*=}"
-}
-
-choose_port() {
-  local var_name="$1"
-  local default_port="$2"
-  local fallback_start="$3"
-  local container_name="$4"
-  local current_port="${!var_name:-$default_port}"
-
-  if ! port_listening "$current_port" || port_owned_by_container "$current_port" "$container_name"; then
-    export "$var_name=$current_port"
-    return
-  fi
-
-  local candidate
-  for candidate in $(seq "$fallback_start" "$((fallback_start + 199))"); do
-    if ! port_listening "$candidate"; then
-      export "$var_name=$candidate"
-      log "$var_name=$current_port is already in use; using $candidate for this startup."
-      return
-    fi
-  done
-
-  die "No free host port found for $var_name near $fallback_start."
-}
-
-wait_http() {
-  local name="$1"
-  local url="$2"
-  local timeout_s="${3:-180}"
-  local start_ts
-  start_ts="$(date +%s)"
-
-  while true; do
-    if curl -fsS --max-time 4 "$url" >/dev/null 2>&1; then
-      log "$name is reachable: $url"
-      return 0
-    fi
-
-    if (( "$(date +%s)" - start_ts >= timeout_s )); then
-      return 1
-    fi
-    sleep 3
-  done
-}
-
-if ! docker compose version >/dev/null 2>&1; then
-  die "docker compose is not available."
-fi
-
-if [[ ! -f ".env" ]]; then
-  if [[ -f ".env.example" ]]; then
-    cp .env.example .env
-    log "Created .env from .env.example. Review it if you need real API keys or custom model paths."
+  [[ -f ".env" ]] || die ".env is missing. Restore or create it before starting ChatRobot."
+  tmp_file="$(mktemp)"
+  if grep -qE "^${key}=" ".env"; then
+    sed -E "s|^${key}=.*|${key}=${value}|" ".env" > "$tmp_file"
   else
-    die ".env is missing and .env.example was not found."
+    cp ".env" "$tmp_file"
+    printf '\n%s=%s\n' "$key" "$value" >> "$tmp_file"
   fi
-fi
+  install -m 600 "$tmp_file" ".env"
+  rm -f "$tmp_file"
+}
 
-mkdir -p logs record/tts_audio record/digital_human_outputs record/digital_human_faces .runtime
+require_file() {
+  local path="$1"
+  [[ -f "$path" ]] || die "Required file not found: $path"
+}
 
-if [[ -z "${CHATROBOT_TTS_ENABLED}" ]]; then
-  CHATROBOT_TTS_ENABLED="${TTS_ENABLED:-$(env_file_value TTS_ENABLED || true)}"
-fi
-CHATROBOT_TTS_ENABLED="${CHATROBOT_TTS_ENABLED:-1}"
-CHATROBOT_TTS_ENABLED="$(normalize_bool "$CHATROBOT_TTS_ENABLED")"
-export CHATROBOT_TTS_ENABLED
-export TTS_ENABLED="$CHATROBOT_TTS_ENABLED"
-export TTS_STREAM_ENABLED="$CHATROBOT_TTS_ENABLED"
-if [[ "$CHATROBOT_TTS_ENABLED" == "0" ]]; then
-  export ENABLE_TTS_QUICK_ACK=0
-  export QWEN_TTS_PRELOAD=0
-  export QWEN_TTS_WARMUP=0
-  log "TTS is disabled for this startup. Set CHATROBOT_TTS_ENABLED=1 in start_chatrobot.sh or the shell to enable it."
+require_executable() {
+  local path="$1"
+  [[ -x "$path" ]] || die "Required executable not found: $path"
+}
+
+copy_frontend_static() {
+  local dist_dir="${ROOT_DIR}/frontend/dist"
+  [[ -f "${dist_dir}/index.html" ]] || die "Frontend dist is missing: ${dist_dir}/index.html"
+
+  install -d -m 0755 "$FRONTEND_STATIC_ROOT"
+  if have rsync; then
+    rsync -a --delete "${dist_dir}/" "${FRONTEND_STATIC_ROOT}/"
+  else
+    cp -a "${dist_dir}/." "${FRONTEND_STATIC_ROOT}/"
+  fi
+  chmod -R a+rX "$FRONTEND_STATIC_ROOT"
+  log "Frontend static files are ready at ${FRONTEND_STATIC_ROOT}."
+}
+
+write_runtime_nginx_template() {
+  local src="${ROOT_DIR}/deploy/nondocker/nginx.conf"
+  local dst="${ROOT_DIR}/.runtime/nondocker/nginx.chatrobot-wrapper.conf"
+  require_file "$src"
+  mkdir -p "$(dirname "$dst")"
+  sed -E "s|^[[:space:]]*root .*/frontend/dist;|    root ${FRONTEND_STATIC_ROOT};|" "$src" > "$dst"
+  printf '%s\n' "$dst"
+}
+
+require_file "scripts/start_nondocker.sh"
+require_file "scripts/check_nondocker_env.sh"
+require_executable "$CORE_PYTHON"
+require_executable "$SPEECH_PYTHON"
+require_executable "$VISION_PYTHON"
+
+mkdir -p "$LOG_DIR" ".runtime/nondocker"
+
+if [[ "$CHATROBOT_MANAGE_PERSON_ID_LOGIN" == "1" ]]; then
+  set_env_value "AUTH_PERSON_ID_LOGIN_ENABLED" "$CHATROBOT_PERSON_ID_LOGIN_ENABLED"
+  log "AUTH_PERSON_ID_LOGIN_ENABLED=${CHATROBOT_PERSON_ID_LOGIN_ENABLED} is set for the current remote flow."
 else
-  export ENABLE_TTS_QUICK_ACK="${ENABLE_TTS_QUICK_ACK:-1}"
-  log "TTS is enabled for this startup. Set CHATROBOT_TTS_ENABLED=0 to skip synthesis during demos."
+  log "Leaving AUTH_PERSON_ID_LOGIN_ENABLED unchanged. Set CHATROBOT_MANAGE_PERSON_ID_LOGIN=1 to update it."
 fi
 
-choose_port REDIS_PORT 6379 16379 chatrobot_rebuild_redis
-choose_port LLM_PORT 8000 18000 chatrobot_rebuild_llm
-choose_port SPEECH_PORT 8001 18001 chatrobot_rebuild_speech
-choose_port COGNITIVE_PORT 8002 18002 chatrobot_rebuild_cognitive
-choose_port VISION_PORT 8003 18003 chatrobot_rebuild_vision
-choose_port FRONTEND_PORT 8080 18080 chatrobot_rebuild_frontend
+log "Checking .env."
+"$CORE_PYTHON" tools/check_env.py --quiet-ok
 
-cat > .runtime/chatrobot_ports.env <<EOF
-REDIS_PORT=${REDIS_PORT}
-LLM_PORT=${LLM_PORT}
-SPEECH_PORT=${SPEECH_PORT}
-COGNITIVE_PORT=${COGNITIVE_PORT}
-VISION_PORT=${VISION_PORT}
-FRONTEND_PORT=${FRONTEND_PORT}
-EOF
+log "Checking non-Docker runtime prerequisites."
+MIN_FREE_GB="${MIN_FREE_GB:-40}" PYTHON_BIN="$CORE_PYTHON" bash scripts/check_nondocker_env.sh
 
-log "Validating docker compose config."
-docker compose -p "$PROJECT_NAME" config --quiet || die "docker compose config validation failed."
-
-up_args=(up -d)
-if [[ "${CHATROBOT_BUILD:-0}" == "1" ]]; then
-  up_args+=(--build)
+if [[ "$CHATROBOT_BUILD_FRONTEND_LOCAL" == "1" ]]; then
+  have npm || die "npm is required when CHATROBOT_BUILD_FRONTEND_LOCAL=1."
+  log "Building frontend static assets."
+  (cd frontend && npm ci && npm run build)
+else
+  log "Using existing frontend/dist. Set CHATROBOT_BUILD_FRONTEND_LOCAL=1 to rebuild."
 fi
 
-log "Starting services with project '$PROJECT_NAME'."
-docker compose -p "$PROJECT_NAME" "${up_args[@]}" "$@" || die "docker compose up failed."
+copy_frontend_static
+NGINX_CONF_SRC="$(write_runtime_nginx_template)"
+export NGINX_CONF_SRC
+export CORE_PYTHON SPEECH_PYTHON VISION_PYTHON
+export CHATROBOT_BUILD_FRONTEND_LOCAL=0
+export CHATROBOT_WAIT_TIMEOUT
 
-if [[ "${CHATROBOT_WAIT_HEALTH:-1}" == "1" ]]; then
-  wait_timeout="${CHATROBOT_WAIT_TIMEOUT:-240}"
-  wait_http "llm_service" "http://127.0.0.1:${LLM_PORT}/health" "$wait_timeout" || die "llm_service health check timed out."
-  wait_http "speech_service" "http://127.0.0.1:${SPEECH_PORT}/health" "$wait_timeout" || die "speech_service health check timed out."
-  wait_http "vision_service" "http://127.0.0.1:${VISION_PORT}/health" "$wait_timeout" || die "vision_service health check timed out."
-  wait_http "cognitive_service" "http://127.0.0.1:${COGNITIVE_PORT}/health" "$wait_timeout" || die "cognitive_service health check timed out."
-  wait_http "frontend" "http://127.0.0.1:${FRONTEND_PORT}/" "$wait_timeout" || die "frontend health check timed out."
+log "Starting ChatRobot non-Docker services."
+bash scripts/start_nondocker.sh "$@"
+
+if [[ -f ".runtime/chatrobot_ports.env" ]]; then
+  # shellcheck disable=SC1091
+  source ".runtime/chatrobot_ports.env"
 fi
 
 log "Startup complete."
-log "Frontend:  http://127.0.0.1:${FRONTEND_PORT}/"
-log "Cognitive: http://127.0.0.1:${COGNITIVE_PORT}/health"
-log "Ports saved to .runtime/chatrobot_ports.env"
+log "Frontend:  http://127.0.0.1:${FRONTEND_PORT:-6008}/"
+log "Health:    curl -fsS http://127.0.0.1:8002/health"
+log "Logs:      ${LOG_DIR}"

@@ -680,9 +680,38 @@ def _looks_like_cancel_text(text: str) -> bool:
     return bool(compact) and any(marker in compact for marker in _CANCEL_MARKERS)
 
 
+def _strip_leading_greeting_prefix(text: str) -> str:
+    raw = str(text or "").strip()
+    if not raw:
+        return ""
+    for greeting in sorted(_GREETINGS, key=len, reverse=True):
+        if not raw.startswith(greeting):
+            continue
+        tail = raw[len(greeting) :]
+        tail = re.sub(r"^[\s，。！？!?,.、~～呀啊哈嘛呢哦噢哇]+", "", tail).strip()
+        if tail and tail != raw:
+            return tail
+    return ""
+
+
+def _semantic_text_after_greeting(text: str) -> str:
+    return _strip_leading_greeting_prefix(text) or str(text or "").strip()
+
+
 def _looks_like_greeting_text(text: str) -> bool:
-    compact = re.sub(r"[\s，。！？!?,.]+", "", str(text or ""))
-    return bool(compact) and (compact in _GREETINGS or any(compact.startswith(marker) for marker in _GREETINGS))
+    raw = str(text or "").strip()
+    compact = re.sub(r"[\s，。！？!?,.]+", "", raw)
+    if not compact:
+        return False
+    if compact in _GREETINGS:
+        return True
+    for greeting in _GREETINGS:
+        if not raw.startswith(greeting):
+            continue
+        tail = _strip_leading_greeting_prefix(raw)
+        if not tail:
+            return True
+    return False
 
 
 def _looks_like_greeting_or_ack(text: str) -> bool:
@@ -786,7 +815,7 @@ def _extract_time_from_text(text: str) -> str:
 
 
 def _extract_reminder_content_from_text(text: str) -> str:
-    raw = str(text or "").strip()
+    raw = _semantic_text_after_greeting(text)
     if not raw:
         return ""
     body = _strip_common_task_prefix(raw)
@@ -813,7 +842,7 @@ def _invalid_reminder_content_candidate(text: str) -> bool:
 
 
 def _extract_city_from_text(text: str) -> str:
-    raw = str(text or "").strip()
+    raw = _semantic_text_after_greeting(text)
     if not raw:
         return ""
     compact = re.sub(r"[\s，。！？!?,.]+", "", raw)
@@ -878,7 +907,7 @@ def _extract_topic_from_text(text: str) -> str:
 
 
 def _extract_symptom_from_text(text: str) -> str:
-    raw = str(text or "").strip()
+    raw = _semantic_text_after_greeting(text)
     if not raw:
         return ""
     if _looks_like_action_meta_question(raw, "health_consult"):
@@ -934,7 +963,7 @@ def _extract_severity_from_text(text: str) -> str:
 
 
 def _extract_memory_candidates_from_text(text: str) -> List[Dict[str, Any]]:
-    raw = str(text or "").strip()
+    raw = _semantic_text_after_greeting(text)
     if not raw:
         return []
     if _looks_like_question_text(raw) or raw.startswith(("根据我记住的信息", "我记得你", "你喜欢", "你不喜欢")):
@@ -1024,7 +1053,7 @@ def _extract_local_slots_for_intent(
         wanted = set(INTENT_REQUIRED_SLOTS.get(intent, ())) | set(INTENT_OPTIONAL_SLOTS.get(intent, ()))
     else:
         wanted = set(missing_slots)
-    raw = str(user_text or "").strip()
+    raw = _semantic_text_after_greeting(user_text)
     slots: Dict[str, Any] = {}
     if not raw:
         return slots
@@ -1151,15 +1180,16 @@ def _rule_intent_no_pending(text: str) -> str:
     raw = str(text or "").strip()
     if not raw:
         return "chat"
-    if _has_health_emergency_risk(raw):
+    semantic = _semantic_text_after_greeting(raw)
+    if _has_health_emergency_risk(semantic):
         return "health_emergency"
-    if _looks_like_action_meta_question(raw):
+    if _looks_like_action_meta_question(semantic):
         return "chat"
-    if _looks_like_cancel_text(raw):
+    if _looks_like_cancel_text(semantic):
         return "cancel"
-    if any(k in raw for k in ("你知道我", "你还记得我", "我叫什么", "我孙女叫什么", "记得我", "我之前说过", "我喜欢什么", "我的爱好", "平时喜欢干嘛")):
+    if any(k in semantic for k in ("你知道我", "你还记得我", "我叫什么", "我孙女叫什么", "记得我", "我之前说过", "我喜欢什么", "我的爱好", "平时喜欢干嘛")):
         return "memory_query"
-    memory_candidates = _extract_memory_candidates_from_text(raw)
+    memory_candidates = _extract_memory_candidates_from_text(semantic)
     if memory_candidates:
         first_type = str(memory_candidates[0].get("memory_type") or "")
         if first_type == "preference":
@@ -1167,17 +1197,17 @@ def _rule_intent_no_pending(text: str) -> str:
         if first_type in {"profile", "family", "routine", "health"}:
             return "self_disclosure"
         return "memory_candidate"
-    if _looks_like_greeting_text(raw):
+    if semantic == raw and _looks_like_greeting_text(raw):
         return "greeting"
-    if any(k in raw for k in ("天气", "气温", "温度", "下雨", "下雪", "空气质量", "冷不冷", "热不热", "多少度")):
+    if any(k in semantic for k in ("天气", "气温", "温度", "下雨", "下雪", "空气质量", "冷不冷", "热不热", "多少度")):
         return "weather_query"
-    if any(k in raw for k in ("提醒", "闹钟", "叫我", "待办", "备忘")):
+    if any(k in semantic for k in ("提醒", "闹钟", "叫我", "待办", "备忘")):
         return "reminder_create"
-    if _looks_like_health_state_share(raw):
-        return "health_consult" if _looks_like_health_action_request(raw) else "health_state_share"
-    if _looks_like_action_request_text(raw) and any(k in raw for k in ("故事", "摆个", "新闻", "音乐", "听歌", "歌曲", "内容", "笑话", "段子", "陪聊", "适合今天听")):
+    if _looks_like_health_state_share(semantic):
+        return "health_consult" if _looks_like_health_action_request(semantic) else "health_state_share"
+    if _looks_like_action_request_text(semantic) and any(k in semantic for k in ("故事", "摆个", "新闻", "音乐", "听歌", "歌曲", "内容", "笑话", "段子", "陪聊", "适合今天听")):
         return "content_request"
-    if _looks_like_statement_text(raw):
+    if _looks_like_statement_text(semantic):
         return "memory_candidate"
     return "chat"
 
@@ -1691,6 +1721,24 @@ def validate_intent_payload(
 
     raw_slots = before.get("slots") if isinstance(before.get("slots"), Mapping) else {}
     slots = _normalize_slots_for_intent(intent, raw_slots)
+    semantic_text = _semantic_text_after_greeting(raw_text)
+    greeting_prefix_rescue = False
+    if intent in {"greeting", "chat"} and semantic_text and semantic_text != raw_text:
+        rescued_intent = _rule_intent_no_pending(semantic_text)
+        if rescued_intent in STRONG_ACTION_INTENTS or rescued_intent in {"memory_query", "cancel"}:
+            intent = rescued_intent
+            slots = _normalize_slots_for_intent(intent, raw_slots)
+            slots.update(
+                {
+                    key: value
+                    for key, value in _extract_local_slots_for_intent(semantic_text, intent).items()
+                    if key not in slots
+                }
+            )
+            utterance_type = _infer_utterance_type(semantic_text, intent, pending_state)
+            intent_allowed = True
+            utterance_type_allowed = True
+            greeting_prefix_rescue = True
 
     pending = _normalize_pending_state(pending_state)
     pending_filled_slots: Dict[str, Any] = {}
@@ -1766,6 +1814,7 @@ def validate_intent_payload(
         "pending_boundary_violation": False,
         "used_rule_fallback": False,
         "fallback_reason": "",
+        "greeting_prefix_rescue": greeting_prefix_rescue,
     }
     return result
 

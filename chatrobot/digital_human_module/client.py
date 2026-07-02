@@ -27,6 +27,9 @@ def generate_digital_human(
     audio_url: str = "",
     *,
     mode: str = "",
+    avatar_id: str = "",
+    avatar_provider: str = "",
+    avatar_config: Dict[str, Any] | None = None,
 ) -> Dict[str, Any]:
     payload = {
         "text": text or "",
@@ -34,6 +37,9 @@ def generate_digital_human(
         "user_id": user_id or "default",
         "audio_url": audio_url or "",
         "mode": mode or "",
+        "avatar_id": avatar_id or "",
+        "avatar_provider": avatar_provider or "",
+        "avatar_config": dict(avatar_config or {}),
     }
     if not DIGITAL_HUMAN_CLIENT_ENABLED:
         return {
@@ -72,4 +78,3 @@ def generate_digital_human(
             "request": payload,
             "real_request_sent": True,
         }
-
