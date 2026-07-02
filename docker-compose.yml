@@ -1,0 +1,361 @@
+services:
+  redis:
+    image: redis/redis-stack-server:latest
+    container_name: chatrobot_rebuild_redis
+    ports:
+      - "${REDIS_PORT:-6379}:6379"
+    volumes:
+      - redis_data:/data
+    healthcheck:
+      test: ["CMD", "redis-cli", "ping"]
+      interval: 10s
+      timeout: 3s
+      retries: 10
+    restart: unless-stopped
+
+  cognitive_service:
+    build:
+      context: ./cognitive_module
+      network: host
+      args:
+        APT_MIRROR: ${APT_MIRROR:-https://mirrors.aliyun.com}
+        HTTP_PROXY: ${HTTP_PROXY:-}
+        HTTPS_PROXY: ${HTTPS_PROXY:-}
+        NO_PROXY: ${NO_PROXY:-localhost,127.0.0.1}
+    image: chatrobot-cognitive_service:rebuild
+    container_name: chatrobot_rebuild_cognitive
+    depends_on:
+      - redis
+      - speech_service
+      - llm_service
+      - vision_service
+    environment:
+      REDIS_URL: ${REDIS_URL:-redis://redis:6379/0}
+      AUTH_ENABLED: ${AUTH_ENABLED:-1}
+      AUTH_ALLOW_ANONYMOUS: ${AUTH_ALLOW_ANONYMOUS:-0}
+      AUTH_TOKEN_SECRET: ${AUTH_TOKEN_SECRET:?AUTH_TOKEN_SECRET must be set}
+      AUTH_TOKEN_EXPIRE_MINUTES: ${AUTH_TOKEN_EXPIRE_MINUTES:-10080}
+      AUTH_DB_PATH: ${AUTH_DB_PATH:-/app/runtime/auth.db}
+      DEVICE_SECRET_KEY: ${DEVICE_SECRET_KEY:?DEVICE_SECRET_KEY must be set}
+      SINGLE_USER_MODE: ${SINGLE_USER_MODE:-false}
+      PRIMARY_USER_ID: ${PRIMARY_USER_ID:-}
+      MEMORY_BACKEND: ${MEMORY_BACKEND:-scopemem}
+      SCOPEMEM_PROFILE: ${SCOPEMEM_PROFILE:-full}
+      SCOPEMEM_RUN_DIR: ${SCOPEMEM_RUN_DIR:-/app/runtime/scopemem}
+      SCOPEMEM_DASHSCOPE_MODEL: ${SCOPEMEM_DASHSCOPE_MODEL:-qwen-turbo}
+      SCOPEMEM_LLM_TIMEOUT: ${SCOPEMEM_LLM_TIMEOUT:-60}
+      SCOPEMEM_LLM_MAX_RETRIES: ${SCOPEMEM_LLM_MAX_RETRIES:-2}
+      PYTHONPATH: /opt/scopemem/src:/app
+      MEMORY_INDEX_NAME: ${MEMORY_INDEX_NAME:-chatrobot_memories}
+      MEMORY_TOP_K: ${MEMORY_TOP_K:-5}
+      MEMORY_MIN_SCORE: ${MEMORY_MIN_SCORE:-0.45}
+      MEMORY_VECTOR_DIM: ${MEMORY_VECTOR_DIM:-512}
+      MEMORY_DISTANCE_METRIC: ${MEMORY_DISTANCE_METRIC:-COSINE}
+      EMBEDDING_PROVIDER: ${EMBEDDING_PROVIDER:-local_bge}
+      EMBEDDING_MODEL_PATH: ${EMBEDDING_MODEL_PATH:-/models/embedding/bge-small-zh-v1.5}
+      DASHSCOPE_EMBEDDING_MODEL: ${DASHSCOPE_EMBEDDING_MODEL:-text-embedding-v3}
+      DASHSCOPE_API_KEY: ${DASHSCOPE_API_KEY:-}
+      LLM_SERVICE_URL: ${LLM_SERVICE_URL:-http://llm_service:8000}
+      LLM_CLIENT_REAL_HTTP_ENABLED: ${LLM_CLIENT_REAL_HTTP_ENABLED:-1}
+      LLM_RESPONSE_MAX_CHARS: ${LLM_RESPONSE_MAX_CHARS:-120}
+      LLM_RESPONSE_MAX_SENTENCES: ${LLM_RESPONSE_MAX_SENTENCES:-3}
+      MEMORY_LLM_EXTRACT_ENABLED: ${MEMORY_LLM_EXTRACT_ENABLED:-1}
+      MEMORY_LLM_EXTRACT_MIN_CONFIDENCE: ${MEMORY_LLM_EXTRACT_MIN_CONFIDENCE:-0.55}
+      SPEECH_SERVICE_URL: ${SPEECH_SERVICE_URL:-http://speech_service:8001}
+      ASR_SERVICE_URL: ${ASR_SERVICE_URL:-http://speech_service:8001}
+      VISION_SERVICE_URL: ${VISION_SERVICE_URL:-http://vision_service:8003}
+      DIGITAL_HUMAN_CLIENT_ENABLED: ${DIGITAL_HUMAN_CLIENT_ENABLED:-1}
+      DIGITAL_HUMAN_2D: ${DIGITAL_HUMAN_2D:-FlashHead}
+      DIGITAL_HUMAN_STREAM_MODE: ${DIGITAL_HUMAN_STREAM_MODE:-flashhead_frames}
+      DIGITAL_HUMAN_CLIENT_TIMEOUT: ${DIGITAL_HUMAN_CLIENT_TIMEOUT:-60}
+      DIGITAL_HUMAN_FLASHHEAD_TIMEOUT: ${DIGITAL_HUMAN_FLASHHEAD_TIMEOUT:-1800}
+      DIGITAL_HUMAN_2D_ENABLED: ${DIGITAL_HUMAN_2D_ENABLED:-1}
+      DIGITAL_HUMAN_2D_SEGMENT_MODE: ${DIGITAL_HUMAN_2D_SEGMENT_MODE:-1}
+      DIGITAL_HUMAN_2D_FALLBACK_FULL_VIDEO: ${DIGITAL_HUMAN_2D_FALLBACK_FULL_VIDEO:-1}
+      DIGITAL_HUMAN_2D_MAX_CONCURRENT_SEGMENTS: ${DIGITAL_HUMAN_2D_MAX_CONCURRENT_SEGMENTS:-1}
+      DIGITAL_HUMAN_FLASHHEAD_PCM_STREAM: ${DIGITAL_HUMAN_FLASHHEAD_PCM_STREAM:-1}
+      DIGITAL_HUMAN_FLASHHEAD_FIRST_CHUNK_MS: ${DIGITAL_HUMAN_FLASHHEAD_FIRST_CHUNK_MS:-1200}
+      DIGITAL_HUMAN_FLASHHEAD_CHUNK_MS: ${DIGITAL_HUMAN_FLASHHEAD_CHUNK_MS:-3800}
+      DIGITAL_HUMAN_FLASHHEAD_MIN_FLUSH_MS: ${DIGITAL_HUMAN_FLASHHEAD_MIN_FLUSH_MS:-700}
+      DIGITAL_HUMAN_FACE_DIR: /app/digital_human_faces
+      MAX_DIGITAL_HUMAN_FACE_SIZE_MB: ${MAX_DIGITAL_HUMAN_FACE_SIZE_MB:-8}
+      NOTIFICATION_PROVIDER: ${NOTIFICATION_PROVIDER:-mock_provider}
+      NOTIFICATION_AUDIT_LOG_PATH: ${NOTIFICATION_AUDIT_LOG_PATH:-/app/logs/notification_events.jsonl}
+      NOTIFICATION_DEFAULT_CHANNEL: ${NOTIFICATION_DEFAULT_CHANNEL:-send_message}
+      NOTIFICATION_DEFAULT_TARGET: ${NOTIFICATION_DEFAULT_TARGET:-family_and_care_center}
+      NOTIFICATION_WEBHOOK_URL: ${NOTIFICATION_WEBHOOK_URL:-}
+      NOTIFICATION_WEBHOOK_TIMEOUT_SEC: ${NOTIFICATION_WEBHOOK_TIMEOUT_SEC:-5}
+      MCP_CONTENT_SEARCH_ENABLED: ${MCP_CONTENT_SEARCH_ENABLED:-1}
+      TAVILY_API_KEY: ${TAVILY_API_KEY:-}
+      TAVILY_SEARCH_DEPTH: ${TAVILY_SEARCH_DEPTH:-basic}
+      TAVILY_MAX_RESULTS: ${TAVILY_MAX_RESULTS:-3}
+      TAVILY_HTTP_TIMEOUT: ${TAVILY_HTTP_TIMEOUT:-20}
+      WEATHER_CACHE_ENABLED: ${WEATHER_CACHE_ENABLED:-1}
+      WEATHER_CACHE_TTL_SECONDS: ${WEATHER_CACHE_TTL_SECONDS:-1800}
+      WEATHER_API_TIMEOUT: ${WEATHER_API_TIMEOUT:-5}
+      WEATHER_PREFETCH_CITIES: ${WEATHER_PREFETCH_CITIES:-上海}
+      CHATROBOT_MEMORY_REDIS_ENABLED: ${CHATROBOT_MEMORY_REDIS_ENABLED:-1}
+      MEMORY_EMBEDDING_MODEL_PATH: ${MEMORY_EMBEDDING_MODEL_PATH:-/models/embedding/bge-small-zh-v1.5}
+      TTS_SAMPLE_RATE: ${TTS_SAMPLE_RATE:-24000}
+      TTS_ENABLED: ${TTS_ENABLED:-${CHATROBOT_TTS_ENABLED:-1}}
+      TTS_STREAM_ENABLED: ${TTS_STREAM_ENABLED:-${CHATROBOT_TTS_ENABLED:-1}}
+      TTS_REALTIME_STREAM_ENABLED: ${TTS_REALTIME_STREAM_ENABLED:-1}
+      TTS_STREAM_CHUNK_SIZE: ${TTS_STREAM_CHUNK_SIZE:-8192}
+      TTS_SEGMENT_MIN_CHARS: ${TTS_SEGMENT_MIN_CHARS:-24}
+      TTS_SEGMENT_TARGET_CHARS: ${TTS_SEGMENT_TARGET_CHARS:-60}
+      TTS_SEGMENT_MAX_CHARS: ${TTS_SEGMENT_MAX_CHARS:-120}
+      TTS_FIRST_SEGMENT_MIN_CHARS: ${TTS_FIRST_SEGMENT_MIN_CHARS:-6}
+      TTS_FIRST_SEGMENT_TARGET_CHARS: ${TTS_FIRST_SEGMENT_TARGET_CHARS:-20}
+      TTS_FIRST_SEGMENT_MAX_CHARS: ${TTS_FIRST_SEGMENT_MAX_CHARS:-40}
+      TTS_ALLOW_COMMA_SPLIT: ${TTS_ALLOW_COMMA_SPLIT:-0}
+      TTS_FORCE_SPLIT_MAX_CHARS: ${TTS_FORCE_SPLIT_MAX_CHARS:-140}
+      TTS_SPEAK_SUMMARY_ONLY: ${TTS_SPEAK_SUMMARY_ONLY:-0}
+      TTS_SPEAK_MAX_CHARS: ${TTS_SPEAK_MAX_CHARS:-1000}
+      TTS_PARALLEL_SEGMENTS: ${TTS_PARALLEL_SEGMENTS:-3}
+      ENABLE_TTS_QUICK_ACK: ${ENABLE_TTS_QUICK_ACK:-0}
+      TTS_QUICK_ACK_USE_CACHE: ${TTS_QUICK_ACK_USE_CACHE:-1}
+      TTS_QUICK_ACK_MAX_CHARS: ${TTS_QUICK_ACK_MAX_CHARS:-20}
+      TTS_QUICK_ACK_EMOTION: ${TTS_QUICK_ACK_EMOTION:-neutral}
+      ENABLE_TTS_CACHE: ${ENABLE_TTS_CACHE:-1}
+      TTS_CACHE_MAX_ITEMS: ${TTS_CACHE_MAX_ITEMS:-128}
+      ENABLE_VOICE_PROFILE_CACHE: ${ENABLE_VOICE_PROFILE_CACHE:-1}
+      VOICE_PROFILE_CACHE_MAX_ITEMS: ${VOICE_PROFILE_CACHE_MAX_ITEMS:-32}
+      VOICE_CLONE_ENABLED: ${VOICE_CLONE_ENABLED:-1}
+      VOICE_CLONE_DIR: ${VOICE_CLONE_DIR:-/app/data/voice_clone}
+      MAX_REFERENCE_AUDIO_SIZE_MB: ${MAX_REFERENCE_AUDIO_SIZE_MB:-20}
+      MAX_REFERENCE_AUDIO_DURATION_SEC: ${MAX_REFERENCE_AUDIO_DURATION_SEC:-30}
+      MEMORY_CLEANUP_ENABLED: ${MEMORY_CLEANUP_ENABLED:-1}
+      MEMORY_CLEANUP_MAX_SCAN: ${MEMORY_CLEANUP_MAX_SCAN:-200}
+      MEMORY_CLEANUP_MAX_DELETE: ${MEMORY_CLEANUP_MAX_DELETE:-20}
+      MEMORY_CLEANUP_DELETE_CONFLICTS: ${MEMORY_CLEANUP_DELETE_CONFLICTS:-0}
+    volumes:
+      - ./:/app
+      - ${HOST_SCOPEMEM_DIR:-../memory/ScopeMem}:/opt/scopemem:ro
+      - ${HOST_LOG_DIR:-./logs}:/app/logs
+      - ${HOST_EMBEDDING_MODEL_DIR:-./models/embedding}:/models/embedding:ro
+      - ${HOST_DIGITAL_HUMAN_FACE_DIR:-./record/digital_human_faces}:/app/digital_human_faces
+    ports:
+      - "${COGNITIVE_PORT:-8002}:8002"
+    command: ["uvicorn", "cognitive_module.main:app", "--host", "0.0.0.0", "--port", "8002"]
+    healthcheck:
+      test: ["CMD-SHELL", "python -c \"import urllib.request; urllib.request.urlopen('http://127.0.0.1:8002/health', timeout=3).read()\""]
+      interval: 15s
+      timeout: 5s
+      retries: 12
+    restart: unless-stopped
+
+  speech_service:
+    build:
+      context: ./speech_module
+      network: host
+      args:
+        APT_MIRROR: ${APT_MIRROR:-https://mirrors.aliyun.com}
+        HTTP_PROXY: ${HTTP_PROXY:-}
+        HTTPS_PROXY: ${HTTPS_PROXY:-}
+        NO_PROXY: ${NO_PROXY:-localhost,127.0.0.1}
+    image: chatrobot-speech_service:rebuild
+    container_name: chatrobot_rebuild_speech
+    environment:
+      ASR_BACKEND: ${ASR_BACKEND:-local}
+      ASR_MODEL_PATH: ${ASR_MODEL_PATH:-/app/models/Qwen3-ASR-0.6B}
+      QWEN_ASR_MODEL_DIR: ${ASR_MODEL_PATH:-/app/models/Qwen3-ASR-0.6B}
+      ASR_MAX_UPLOAD_BYTES: ${ASR_MAX_UPLOAD_BYTES:-26214400}
+      ASR_MAX_DURATION_SEC: ${ASR_MAX_DURATION_SEC:-120}
+      ASR_FFMPEG_CONVERT: ${ASR_FFMPEG_CONVERT:-1}
+      DASHSCOPE_API_KEY: ${DASHSCOPE_API_KEY:-}
+      DASHSCOPE_ASR_BASE_URL: ${DASHSCOPE_ASR_BASE_URL:-https://dashscope.aliyuncs.com/compatible-mode/v1}
+      DASHSCOPE_ASR_MODEL: ${DASHSCOPE_ASR_MODEL:-qwen3-asr-flash}
+      DASHSCOPE_ASR_TIMEOUT_SEC: ${DASHSCOPE_ASR_TIMEOUT_SEC:-120}
+      DASHSCOPE_ASR_LANGUAGE: ${DASHSCOPE_ASR_LANGUAGE:-}
+      DASHSCOPE_ASR_ENABLE_ITN: ${DASHSCOPE_ASR_ENABLE_ITN:-0}
+      DASHSCOPE_ASR_CONTEXT: ${DASHSCOPE_ASR_CONTEXT:-}
+      DASHSCOPE_ASR_MAX_INLINE_BYTES: ${DASHSCOPE_ASR_MAX_INLINE_BYTES:-10485760}
+      DASHSCOPE_TTS_BASE_URL: ${DASHSCOPE_TTS_BASE_URL:-https://dashscope.aliyuncs.com/api/v1}
+      DASHSCOPE_TTS_MODEL: ${DASHSCOPE_TTS_MODEL:-qwen3-tts-instruct-flash}
+      DASHSCOPE_TTS_REALTIME_MODEL: ${DASHSCOPE_TTS_REALTIME_MODEL:-qwen3-tts-instruct-flash-realtime}
+      DASHSCOPE_TTS_REALTIME_URL: ${DASHSCOPE_TTS_REALTIME_URL:-wss://dashscope.aliyuncs.com/api-ws/v1/realtime}
+      DASHSCOPE_TTS_REALTIME_FIRST_AUDIO_TIMEOUT_SEC: ${DASHSCOPE_TTS_REALTIME_FIRST_AUDIO_TIMEOUT_SEC:-6}
+      DASHSCOPE_TTS_CLONE_MODEL: ${DASHSCOPE_TTS_CLONE_MODEL:-qwen3-tts-vc-2026-01-22}
+      DASHSCOPE_TTS_DEFAULT_VOICE: ${DASHSCOPE_TTS_DEFAULT_VOICE:-Cherry}
+      TTS_ENABLED: ${TTS_ENABLED:-${CHATROBOT_TTS_ENABLED:-1}}
+      QWEN_TTS_PRELOAD: ${QWEN_TTS_PRELOAD:-0}
+      QWEN_TTS_WARMUP: ${QWEN_TTS_WARMUP:-1}
+      TTS_SAMPLE_RATE: ${TTS_SAMPLE_RATE:-24000}
+      TTS_STREAM_CHUNK_SIZE: ${TTS_STREAM_CHUNK_SIZE:-8192}
+      VOICE_CLONE_ENABLED: ${VOICE_CLONE_ENABLED:-1}
+      SENSEVOICE_MODEL_PATH: ${SENSEVOICE_MODEL_PATH:-/app/models/SenseVoiceSmall}
+      SENSEVOICE_MODEL_DIR: ${SENSEVOICE_MODEL_PATH:-/app/models/SenseVoiceSmall}
+      QWEN_TTS_OUTPUT_DIR: /app/tts_audio
+    volumes:
+      - ./speech_module:/app
+      - ${HOST_SPEECH_MODELS_DIR:-./models/speech}:/app/models:ro
+      - ${HOST_TTS_OUTPUT_DIR:-./record/tts_audio}:/app/tts_audio
+      - ${HOST_LOG_DIR:-./logs}:/app/logs
+    ports:
+      - "${SPEECH_PORT:-8001}:8001"
+    healthcheck:
+      test: ["CMD-SHELL", "python3 -c \"import urllib.request; urllib.request.urlopen('http://127.0.0.1:8001/health', timeout=3).read()\""]
+      interval: 15s
+      timeout: 5s
+      retries: 12
+    restart: unless-stopped
+
+  llm_service:
+    build:
+      context: ./llm_module
+      network: host
+      args:
+        APT_MIRROR: ${APT_MIRROR:-https://mirrors.aliyun.com}
+        HTTP_PROXY: ${HTTP_PROXY:-}
+        HTTPS_PROXY: ${HTTPS_PROXY:-}
+        NO_PROXY: ${NO_PROXY:-localhost,127.0.0.1}
+    image: chatrobot-llm_service:rebuild
+    container_name: chatrobot_rebuild_llm
+    environment:
+      DASHSCOPE_API_KEY: ${DASHSCOPE_API_KEY:-}
+      DASHSCOPE_LLM_MODEL: ${DASHSCOPE_LLM_MODEL:-qwen3.6-flash}
+      DASHSCOPE_INTENT_MODEL: ${DASHSCOPE_INTENT_MODEL:-qwen3-30b-a3b}
+      LLM_BACKEND: ${LLM_BACKEND:-dashscope}
+      LLM_MODEL_DIR: ${LLM_MODEL_DIR:-/models/llm/Qwen2.5-32B}
+      LLM_MAX_NEW_TOKENS: ${LLM_MAX_NEW_TOKENS:-512}
+      ZHIPU_MAX_TOKENS: ${ZHIPU_MAX_TOKENS:-512}
+      LLM_RESPONSE_MAX_CHARS: ${LLM_RESPONSE_MAX_CHARS:-120}
+      LLM_RESPONSE_MAX_SENTENCES: ${LLM_RESPONSE_MAX_SENTENCES:-3}
+      LLM_TEMPERATURE: ${LLM_TEMPERATURE:-0.6}
+    volumes:
+      - ./llm_module:/app
+      - ${HOST_LLM_MODELS_DIR:-./models/llm}:/models/llm:ro
+      - ${HOST_LOG_DIR:-./logs}:/app/logs
+    ports:
+      - "${LLM_PORT:-8000}:8000"
+    healthcheck:
+      test: ["CMD-SHELL", "python -c \"import urllib.request; urllib.request.urlopen('http://127.0.0.1:8000/health', timeout=3).read()\""]
+      interval: 15s
+      timeout: 5s
+      retries: 12
+    restart: unless-stopped
+
+  vision_service:
+    build:
+      context: ./digital_human_module
+      network: host
+      args:
+        APT_MIRROR: ${APT_MIRROR:-https://mirrors.aliyun.com}
+        HTTP_PROXY: ${HTTP_PROXY:-}
+        HTTPS_PROXY: ${HTTPS_PROXY:-}
+        NO_PROXY: ${NO_PROXY:-localhost,127.0.0.1}
+        INSTALL_FLASHHEAD_DEPS: ${INSTALL_FLASHHEAD_DEPS:-1}
+        INSTALL_MUSETALK_DEPS: ${INSTALL_MUSETALK_DEPS:-1}
+        FLASHHEAD_TORCH_VERSION: ${FLASHHEAD_TORCH_VERSION:-2.7.1}
+        FLASHHEAD_TORCHVISION_VERSION: ${FLASHHEAD_TORCHVISION_VERSION:-0.22.1}
+        FLASHHEAD_TORCH_INDEX_URL: ${FLASHHEAD_TORCH_INDEX_URL:-https://download.pytorch.org/whl/cu128}
+        FLASHHEAD_PIP_RETRIES: ${FLASHHEAD_PIP_RETRIES:-10}
+        FLASHHEAD_PIP_TIMEOUT: ${FLASHHEAD_PIP_TIMEOUT:-180}
+    image: chatrobot-vision_service:rebuild
+    container_name: chatrobot_rebuild_vision
+    runtime: nvidia
+    gpus: ${VISION_GPUS:-all}
+    environment:
+      NVIDIA_VISIBLE_DEVICES: ${NVIDIA_VISIBLE_DEVICES:-all}
+      NVIDIA_DRIVER_CAPABILITIES: ${NVIDIA_DRIVER_CAPABILITIES:-compute,utility,video}
+      DIGITAL_HUMAN_ENABLED: ${DIGITAL_HUMAN_ENABLED:-0}
+      DIGITAL_HUMAN_2D: ${DIGITAL_HUMAN_2D:-FlashHead}
+      DIGITAL_HUMAN_STREAM_MODE: ${DIGITAL_HUMAN_STREAM_MODE:-flashhead_frames}
+      DIGITAL_HUMAN_ASYNC_ENABLED: ${DIGITAL_HUMAN_ASYNC_ENABLED:-1}
+      DIGITAL_HUMAN_MAX_WORKERS: ${DIGITAL_HUMAN_MAX_WORKERS:-1}
+      DIGITAL_HUMAN_QUEUE_LIMIT: ${DIGITAL_HUMAN_QUEUE_LIMIT:-4}
+      DIGITAL_HUMAN_REALTIME_TARGET_MS: ${DIGITAL_HUMAN_REALTIME_TARGET_MS:-1200}
+      DIGITAL_HUMAN_2D_ENABLED: ${DIGITAL_HUMAN_2D_ENABLED:-1}
+      DIGITAL_HUMAN_2D_SEGMENT_MODE: ${DIGITAL_HUMAN_2D_SEGMENT_MODE:-1}
+      DIGITAL_HUMAN_2D_FALLBACK_FULL_VIDEO: ${DIGITAL_HUMAN_2D_FALLBACK_FULL_VIDEO:-1}
+      DIGITAL_HUMAN_2D_MAX_CONCURRENT_SEGMENTS: ${DIGITAL_HUMAN_2D_MAX_CONCURRENT_SEGMENTS:-1}
+      SOULX_MODEL_PATH: ${SOULX_MODEL_PATH:-/models/digital_human/SoulX-FlashHead}
+      FLASHHEAD_ROOT: ${FLASHHEAD_ROOT:-/models/digital_human/SoulX-FlashHead-code}
+      FLASHHEAD_CKPT_DIR: ${SOULX_MODEL_PATH:-/models/digital_human/SoulX-FlashHead}
+      FLASHHEAD_WAV2VEC_DIR: ${FLASHHEAD_WAV2VEC_DIR:-/models/wav2vec2-base-960h}
+      FLASHHEAD_DEFAULT_IMAGE: ${FLASHHEAD_DEFAULT_IMAGE:-/models/digital_human/SoulX-FlashHead-code/examples/girl.png}
+      FLASHHEAD_MODEL_TYPE: ${FLASHHEAD_MODEL_TYPE:-lite}
+      FLASHHEAD_AUDIO_ENCODE_MODE: ${FLASHHEAD_AUDIO_ENCODE_MODE:-stream}
+      FLASHHEAD_INPROCESS_ENABLED: ${FLASHHEAD_INPROCESS_ENABLED:-1}
+      FLASHHEAD_COMPILE_MODEL: ${FLASHHEAD_COMPILE_MODEL:-0}
+      FLASHHEAD_COMPILE_VAE: ${FLASHHEAD_COMPILE_VAE:-0}
+      IDOL_MODEL_PATH: ${IDOL_MODEL_PATH:-/models/digital_human/IDOL}
+      IDOL_ROOT: ${IDOL_ROOT:-/models/digital_human/IDOL}
+      EMOTALK_MODEL_PATH: ${EMOTALK_MODEL_PATH:-/models/digital_human/Emotalk}
+      EMOTALK_ROOT: ${EMOTALK_ROOT:-/models/digital_human/Emotalk}
+      MUSETALK_ROOT: ${MUSETALK_ROOT:-/models/digital_human/MuseTalk}
+      MUSETALK_MODEL_DIR: ${MUSETALK_MODEL_DIR:-/models/digital_human/musetalk}
+      MUSETALK_V15_MODEL_DIR: ${MUSETALK_V15_MODEL_DIR:-/models/digital_human/musetalkV15}
+      MUSETALK_VAE_DIR: ${MUSETALK_VAE_DIR:-/models/digital_human/sd-vae}
+      MUSETALK_WHISPER_DIR: ${MUSETALK_WHISPER_DIR:-/models/digital_human/whisper}
+      MUSETALK_DWPOSE_DIR: ${MUSETALK_DWPOSE_DIR:-/models/digital_human/dwpose}
+      MUSETALK_FACE_PARSE_DIR: ${MUSETALK_FACE_PARSE_DIR:-/models/digital_human/face-parse-bisent}
+      S3FD_CKPT_PATH: ${S3FD_CKPT_PATH:-/models/digital_human/face_detection/s3fd-619a316812.pth}
+      MUSETALK_DEFAULT_IMAGE: ${MUSETALK_DEFAULT_IMAGE:-/models/digital_human/SoulX-FlashHead-code/examples/girl.png}
+      MUSETALK_DEFAULT_VIDEO: ${MUSETALK_DEFAULT_VIDEO:-}
+      MUSETALK_COMMAND_TEMPLATE: ${MUSETALK_COMMAND_TEMPLATE:-}
+      AVATAR_ASSET_DIR: ${AVATAR_ASSET_DIR:-/models/digital_human/avatars}
+      MUSETALK_DEFAULT_AVATAR_ID: ${MUSETALK_DEFAULT_AVATAR_ID:-musetalk_avatar1}
+      MUSETALK_FPS: ${MUSETALK_FPS:-25}
+      MUSETALK_BATCH_SIZE: ${MUSETALK_BATCH_SIZE:-4}
+      MUSETALK_EXTRA_MARGIN: ${MUSETALK_EXTRA_MARGIN:-22}
+      MUSETALK_PARSING_MODE: ${MUSETALK_PARSING_MODE:-raw}
+      MUSETALK_LEFT_CHEEK_WIDTH: ${MUSETALK_LEFT_CHEEK_WIDTH:-110}
+      MUSETALK_RIGHT_CHEEK_WIDTH: ${MUSETALK_RIGHT_CHEEK_WIDTH:-110}
+      MUSETALK_USE_FLOAT16: ${MUSETALK_USE_FLOAT16:-1}
+      MUSETALK_USE_SAVED_COORD: ${MUSETALK_USE_SAVED_COORD:-1}
+      MUSETALK_SAVE_COORD: ${MUSETALK_SAVE_COORD:-1}
+      MUSETALK_CUDA_VISIBLE_DEVICES: ${MUSETALK_CUDA_VISIBLE_DEVICES:-}
+      MUSETALK_PREPROCESS_SOURCE: ${MUSETALK_PREPROCESS_SOURCE:-1}
+      MUSETALK_SOURCE_SIZE: ${MUSETALK_SOURCE_SIZE:-768}
+      MUSETALK_FACE_CROP_SCALE: ${MUSETALK_FACE_CROP_SCALE:-3.2}
+      MUSETALK_FACE_CROP_Y_OFFSET: ${MUSETALK_FACE_CROP_Y_OFFSET:-0.22}
+      MUSETALK_BLEND_UPPER_RATIO: ${MUSETALK_BLEND_UPPER_RATIO:-0.40}
+      MUSETALK_BLEND_EXPAND: ${MUSETALK_BLEND_EXPAND:-1.85}
+      MUSETALK_BLEND_BLUR_RATIO: ${MUSETALK_BLEND_BLUR_RATIO:-0.12}
+      MUSETALK_BLEND_DILATE_RATIO: ${MUSETALK_BLEND_DILATE_RATIO:-0.012}
+      MUSETALK_QUALITY_CHECK: ${MUSETALK_QUALITY_CHECK:-1}
+      MUSETALK_MOUTH_MOTION_MIN_DIFF: ${MUSETALK_MOUTH_MOTION_MIN_DIFF:-0.03}
+      DIGITAL_HUMAN_BUILTIN_2D_FALLBACK: ${DIGITAL_HUMAN_BUILTIN_2D_FALLBACK:-1}
+      DIGITAL_HUMAN_BUILTIN_2D_FPS: ${DIGITAL_HUMAN_BUILTIN_2D_FPS:-20}
+      DIGITAL_HUMAN_OUTPUT_DIR: /app/digital_human_outputs
+      TTS_AUDIO_DIR: /app/tts_audio
+      DIGITAL_HUMAN_FACE_DIR: /app/digital_human_faces
+    volumes:
+      - ./digital_human_module:/app
+      - ${HOST_DIGITAL_HUMAN_MODELS_DIR:-./models/digital_human}:/models/digital_human:ro
+      - ${HOST_WAV2VEC_MODEL_DIR:-./models/wav2vec2-base-960h}:/models/wav2vec2-base-960h:ro
+      - ${HOST_DIGITAL_HUMAN_OUTPUT_DIR:-./record/digital_human_outputs}:/app/digital_human_outputs
+      - ${HOST_DIGITAL_HUMAN_FACE_DIR:-./record/digital_human_faces}:/app/digital_human_faces:ro
+      - ${HOST_TTS_OUTPUT_DIR:-./record/tts_audio}:/app/tts_audio:ro
+      - ${HOST_LOG_DIR:-./logs}:/app/logs
+    ports:
+      - "${VISION_PORT:-8003}:8003"
+    healthcheck:
+      test: ["CMD-SHELL", "python3 -c \"import urllib.request; urllib.request.urlopen('http://127.0.0.1:8003/health', timeout=3).read()\""]
+      interval: 20s
+      timeout: 5s
+      retries: 15
+    restart: unless-stopped
+
+  frontend:
+    build:
+      context: ./frontend
+    image: chatrobot-frontend:rebuild
+    container_name: chatrobot_rebuild_frontend
+    depends_on:
+      - cognitive_service
+    volumes:
+      - ./frontend/dist:/usr/share/nginx/html:ro
+      - ./frontend/nginx.conf:/etc/nginx/conf.d/default.conf:ro
+    ports:
+      - "${FRONTEND_PORT:-80}:80"
+    healthcheck:
+      test: ["CMD-SHELL", "wget -qO- http://127.0.0.1/ >/dev/null 2>&1 || exit 1"]
+      interval: 20s
+      timeout: 5s
+      retries: 10
+    restart: unless-stopped
+
+volumes:
+  redis_data:

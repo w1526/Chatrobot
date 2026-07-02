@@ -1,0 +1,496 @@
+<!doctype html>
+<html lang="zh-CN">
+<head>
+  <meta charset="UTF-8" />
+  <meta name="viewport" content="width=device-width, initial-scale=1.0" />
+  <title>ws_av_clocked 调试器</title>
+  <style>
+    :root {
+      --bg: #edf1f5;
+      --surface: #ffffff;
+      --surface-2: #f6f8fb;
+      --text: #16202f;
+      --muted: #5f6b7c;
+      --border: rgba(22, 32, 47, 0.14);
+      --accent: #0f766e;
+      --accent-2: #115e59;
+      --warn: #b45309;
+      --danger: #b91c1c;
+      --shadow: 0 14px 34px rgba(22, 32, 47, 0.09);
+      --radius: 8px;
+      font-family: "Segoe UI", "PingFang SC", "Microsoft YaHei", system-ui, sans-serif;
+    }
+
+    * { box-sizing: border-box; }
+
+    body {
+      margin: 0;
+      min-height: 100vh;
+      background:
+        linear-gradient(135deg, rgba(15, 118, 110, 0.10), transparent 34%),
+        linear-gradient(225deg, rgba(180, 83, 9, 0.08), transparent 34%),
+        var(--bg);
+      color: var(--text);
+    }
+
+    .shell {
+      width: min(1240px, calc(100vw - 28px));
+      margin: 0 auto;
+      padding: 18px 0;
+      display: grid;
+      gap: 12px;
+    }
+
+    header,
+    .panel {
+      background: var(--surface);
+      border: 1px solid var(--border);
+      border-radius: var(--radius);
+      box-shadow: var(--shadow);
+    }
+
+    header {
+      padding: 14px 16px;
+      display: flex;
+      align-items: center;
+      justify-content: space-between;
+      gap: 12px;
+      flex-wrap: wrap;
+    }
+
+    h1 {
+      margin: 0;
+      font-size: 1.08rem;
+      letter-spacing: 0;
+    }
+
+    .badge {
+      display: inline-flex;
+      align-items: center;
+      gap: 6px;
+      border: 1px solid var(--border);
+      background: var(--surface-2);
+      border-radius: 999px;
+      padding: 6px 10px;
+      color: var(--muted);
+      font-size: 0.84rem;
+    }
+
+    .grid {
+      display: grid;
+      grid-template-columns: minmax(320px, 0.86fr) minmax(360px, 1.14fr);
+      gap: 12px;
+      align-items: start;
+    }
+
+    .panel h2 {
+      margin: 0;
+      padding: 12px 14px;
+      border-bottom: 1px solid var(--border);
+      background: var(--surface-2);
+      font-size: 0.96rem;
+      letter-spacing: 0;
+    }
+
+    .body {
+      padding: 14px;
+      display: grid;
+      gap: 12px;
+    }
+
+    label {
+      display: grid;
+      gap: 6px;
+      color: var(--muted);
+      font-size: 0.84rem;
+    }
+
+    input {
+      width: 100%;
+      border: 1px solid var(--border);
+      border-radius: 6px;
+      background: #fff;
+      color: var(--text);
+      padding: 10px 11px;
+      font: inherit;
+      font-size: 0.92rem;
+    }
+
+    input:focus {
+      outline: none;
+      border-color: var(--accent);
+      box-shadow: 0 0 0 3px rgba(15, 118, 110, 0.14);
+    }
+
+    .actions {
+      display: flex;
+      gap: 8px;
+      flex-wrap: wrap;
+    }
+
+    button {
+      border: 1px solid transparent;
+      border-radius: 6px;
+      padding: 9px 12px;
+      font: inherit;
+      font-size: 0.9rem;
+      cursor: pointer;
+      background: var(--accent);
+      color: #fff;
+    }
+
+    button.secondary {
+      background: var(--surface-2);
+      border-color: var(--border);
+      color: var(--text);
+    }
+
+    button:disabled {
+      opacity: 0.58;
+      cursor: not-allowed;
+    }
+
+    .stats {
+      display: grid;
+      grid-template-columns: repeat(2, minmax(0, 1fr));
+      gap: 8px;
+    }
+
+    .stat {
+      border: 1px solid var(--border);
+      background: var(--surface-2);
+      border-radius: 6px;
+      padding: 10px;
+      min-width: 0;
+    }
+
+    .stat b {
+      display: block;
+      font-size: 1.1rem;
+      line-height: 1.2;
+      overflow-wrap: anywhere;
+    }
+
+    .stat span {
+      color: var(--muted);
+      font-size: 0.78rem;
+    }
+
+    canvas {
+      width: 100%;
+      aspect-ratio: 4 / 3;
+      display: block;
+      background: #101820;
+      border-radius: 6px;
+      border: 1px solid var(--border);
+    }
+
+    pre {
+      margin: 0;
+      max-height: 360px;
+      overflow: auto;
+      white-space: pre-wrap;
+      word-break: break-word;
+      background: #111827;
+      color: #d1fae5;
+      border-radius: 6px;
+      padding: 12px;
+      font: 12px/1.45 ui-monospace, SFMono-Regular, Menlo, Consolas, monospace;
+    }
+
+    .warn { color: var(--warn); }
+    .danger { color: var(--danger); }
+
+    @media (max-width: 820px) {
+      .grid { grid-template-columns: 1fr; }
+      .stats { grid-template-columns: 1fr; }
+    }
+  </style>
+</head>
+<body>
+  <main class="shell">
+    <header>
+      <h1>ws_av_clocked A/V 调试器</h1>
+      <span class="badge">clock_mode: audio_master</span>
+    </header>
+
+    <section class="grid">
+      <div class="panel">
+        <h2>连接</h2>
+        <div class="body">
+          <label>
+            WebSocket URL
+            <input id="url" spellcheck="false" />
+          </label>
+          <div class="actions">
+            <button id="connect">连接</button>
+            <button id="disconnect" class="secondary" disabled>断开</button>
+            <button id="clear" class="secondary">清空日志</button>
+          </div>
+          <div class="stats">
+            <div class="stat"><b id="state">idle</b><span>状态</span></div>
+            <div class="stat"><b id="mode">-</b><span>stream_mode</span></div>
+            <div class="stat"><b id="clock">-</b><span>clock_mode</span></div>
+            <div class="stat"><b id="sampleRate">-</b><span>sample_rate</span></div>
+            <div class="stat"><b id="audioChunks">0</b><span>音频块</span></div>
+            <div class="stat"><b id="videoFrames">0</b><span>视频帧</span></div>
+            <div class="stat"><b id="playedSamples">0</b><span>估算已播样本</span></div>
+            <div class="stat"><b id="targetFrame">0</b><span>目标帧</span></div>
+            <div class="stat"><b id="renderedFrame">-</b><span>已渲染帧</span></div>
+            <div class="stat"><b id="droppedFrames">0</b><span>丢弃旧帧</span></div>
+          </div>
+        </div>
+      </div>
+
+      <div class="panel">
+        <h2>画面</h2>
+        <div class="body">
+          <canvas id="canvas" width="640" height="480"></canvas>
+          <pre id="log"></pre>
+        </div>
+      </div>
+    </section>
+  </main>
+
+  <script>
+    const HEADER_SIZE = 24;
+    const KIND_AUDIO = 1;
+    const KIND_VIDEO = 2;
+
+    const els = {
+      url: document.getElementById('url'),
+      connect: document.getElementById('connect'),
+      disconnect: document.getElementById('disconnect'),
+      clear: document.getElementById('clear'),
+      state: document.getElementById('state'),
+      mode: document.getElementById('mode'),
+      clock: document.getElementById('clock'),
+      sampleRate: document.getElementById('sampleRate'),
+      audioChunks: document.getElementById('audioChunks'),
+      videoFrames: document.getElementById('videoFrames'),
+      playedSamples: document.getElementById('playedSamples'),
+      targetFrame: document.getElementById('targetFrame'),
+      renderedFrame: document.getElementById('renderedFrame'),
+      droppedFrames: document.getElementById('droppedFrames'),
+      canvas: document.getElementById('canvas'),
+      log: document.getElementById('log'),
+    };
+
+    const canvasCtx = els.canvas.getContext('2d');
+    let ws = null;
+    let audioCtx = null;
+    let nextAudioTime = 0;
+    let audioStartTime = null;
+    let scheduledSamples = 0;
+    let currentSampleRate = 48000;
+    let channels = 1;
+    let fps = 25;
+    let audioChunks = 0;
+    let videoFrames = 0;
+    let droppedFrames = 0;
+    let renderedFrame = -1;
+    let videoBuffer = new Map();
+
+    function defaultUrl() {
+      const protocol = location.protocol === 'https:' ? 'wss:' : 'ws:';
+      return `${protocol}//${location.host}/ws/av/default`;
+    }
+
+    els.url.value = defaultUrl();
+
+    function log(line, cls = '') {
+      const time = new Date().toLocaleTimeString();
+      els.log.textContent += `[${time}] ${line}\n`;
+      els.log.scrollTop = els.log.scrollHeight;
+      if (cls) console.warn(line);
+    }
+
+    function setConnected(connected) {
+      els.connect.disabled = connected;
+      els.disconnect.disabled = !connected;
+      els.state.textContent = connected ? 'connected' : 'idle';
+    }
+
+    function parseHeader(buffer) {
+      const view = new DataView(buffer, 0, HEADER_SIZE);
+      return {
+        version: view.getUint8(0),
+        kind: view.getUint8(1),
+        channels: view.getUint16(2, false),
+        sequence: view.getUint32(4, false),
+        ptsMs: view.getUint32(8, false),
+        sampleRate: view.getUint32(12, false),
+        frameIndex: view.getUint32(16, false),
+        payloadSize: view.getUint32(20, false),
+      };
+    }
+
+    function ensureAudioContext() {
+      if (!audioCtx) {
+        audioCtx = new (window.AudioContext || window.webkitAudioContext)();
+      }
+      if (audioCtx.state === 'suspended') {
+        audioCtx.resume();
+      }
+      return audioCtx;
+    }
+
+    function scheduleAudio(payload, header) {
+      const ctx = ensureAudioContext();
+      currentSampleRate = header.sampleRate || currentSampleRate;
+      channels = Math.max(1, header.channels || channels);
+      const int16 = new Int16Array(payload);
+      const frames = Math.floor(int16.length / channels);
+      if (!frames) return;
+      const buffer = ctx.createBuffer(channels, frames, currentSampleRate);
+      for (let ch = 0; ch < channels; ch += 1) {
+        const out = buffer.getChannelData(ch);
+        for (let i = 0; i < frames; i += 1) {
+          out[i] = int16[i * channels + ch] / 32768;
+        }
+      }
+      const source = ctx.createBufferSource();
+      source.buffer = buffer;
+      source.connect(ctx.destination);
+      const startAt = Math.max(ctx.currentTime + 0.04, nextAudioTime || 0);
+      if (audioStartTime === null) {
+        audioStartTime = startAt;
+      }
+      source.start(startAt);
+      nextAudioTime = startAt + frames / currentSampleRate;
+      scheduledSamples += frames;
+      audioChunks += 1;
+      els.audioChunks.textContent = String(audioChunks);
+      els.sampleRate.textContent = String(currentSampleRate);
+    }
+
+    async function storeVideoFrame(payload, header) {
+      try {
+        const blob = new Blob([payload], { type: 'image/jpeg' });
+        const bitmap = await createImageBitmap(blob);
+        const old = videoBuffer.get(header.frameIndex);
+        if (old && typeof old.close === 'function') old.close();
+        videoBuffer.set(header.frameIndex, bitmap);
+        videoFrames += 1;
+        els.videoFrames.textContent = String(videoFrames);
+      } catch (err) {
+        log(`JPEG 解码失败: ${err.message}`, 'danger');
+      }
+    }
+
+    function playedSamplesEstimate() {
+      if (!audioCtx || audioStartTime === null) return 0;
+      const elapsed = Math.max(0, audioCtx.currentTime - audioStartTime);
+      return Math.min(scheduledSamples, Math.floor(elapsed * currentSampleRate));
+    }
+
+    function renderLoop() {
+      const playedSamples = playedSamplesEstimate();
+      const target = Math.round((playedSamples / Math.max(1, currentSampleRate)) * fps);
+      els.playedSamples.textContent = String(playedSamples);
+      els.targetFrame.textContent = String(target);
+
+      let chosenIndex = -1;
+      for (const frameIndex of videoBuffer.keys()) {
+        if (frameIndex <= target && frameIndex > chosenIndex) {
+          chosenIndex = frameIndex;
+        }
+      }
+
+      if (chosenIndex >= 0 && chosenIndex !== renderedFrame) {
+        const bitmap = videoBuffer.get(chosenIndex);
+        canvasCtx.clearRect(0, 0, els.canvas.width, els.canvas.height);
+        canvasCtx.drawImage(bitmap, 0, 0, els.canvas.width, els.canvas.height);
+        renderedFrame = chosenIndex;
+        els.renderedFrame.textContent = String(renderedFrame);
+      }
+
+      for (const [frameIndex, bitmap] of videoBuffer.entries()) {
+        if (frameIndex < renderedFrame) {
+          if (bitmap && typeof bitmap.close === 'function') bitmap.close();
+          videoBuffer.delete(frameIndex);
+          droppedFrames += 1;
+        }
+      }
+      els.droppedFrames.textContent = String(droppedFrames);
+      requestAnimationFrame(renderLoop);
+    }
+
+    requestAnimationFrame(renderLoop);
+
+    function handleText(data) {
+      let msg = null;
+      try {
+        msg = JSON.parse(data);
+      } catch {
+        log(`text: ${data}`);
+        return;
+      }
+      if (msg.type === 'hello') {
+        els.mode.textContent = msg.stream_mode || '-';
+        els.clock.textContent = msg.clock_mode || '-';
+        currentSampleRate = Number(msg.sample_rate || currentSampleRate);
+        channels = Number(msg.channels || channels);
+        fps = Number(msg.fps || fps);
+        els.sampleRate.textContent = String(currentSampleRate);
+      }
+      log(JSON.stringify(msg));
+    }
+
+    async function handleBinary(buffer) {
+      if (buffer.byteLength < HEADER_SIZE) {
+        log(`二进制消息太短: ${buffer.byteLength}`, 'warn');
+        return;
+      }
+      const header = parseHeader(buffer);
+      const payload = buffer.slice(HEADER_SIZE);
+      if (payload.byteLength !== header.payloadSize) {
+        log(`payload_size 不匹配 seq=${header.sequence} header=${header.payloadSize} actual=${payload.byteLength}`, 'warn');
+      }
+      if (header.kind === KIND_AUDIO) {
+        scheduleAudio(payload, header);
+        return;
+      }
+      if (header.kind === KIND_VIDEO) {
+        await storeVideoFrame(payload, header);
+        return;
+      }
+      log(`未知媒体类型 kind=${header.kind}`, 'warn');
+    }
+
+    els.connect.addEventListener('click', () => {
+      if (ws) ws.close();
+      const url = els.url.value.trim() || defaultUrl();
+      ws = new WebSocket(url);
+      ws.binaryType = 'arraybuffer';
+      els.state.textContent = 'connecting';
+      log(`connect ${url}`);
+      ws.onopen = () => {
+        setConnected(true);
+        log('opened');
+      };
+      ws.onmessage = async (event) => {
+        if (typeof event.data === 'string') {
+          handleText(event.data);
+        } else {
+          await handleBinary(event.data);
+        }
+      };
+      ws.onerror = () => log('websocket error', 'danger');
+      ws.onclose = () => {
+        setConnected(false);
+        log('closed');
+        ws = null;
+      };
+    });
+
+    els.disconnect.addEventListener('click', () => {
+      if (ws) ws.close();
+    });
+
+    els.clear.addEventListener('click', () => {
+      els.log.textContent = '';
+    });
+  </script>
+</body>
+</html>
