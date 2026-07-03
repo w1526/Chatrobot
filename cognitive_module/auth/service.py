@@ -196,6 +196,19 @@ class AuthService:
             return ""
         return str(binding.get("role_id") or "").strip()
 
+    def set_device_role_id(self, device_sn: str, person_id: str, role_id: str) -> dict[str, Any] | None:
+        clean_device_sn = str(device_sn or "").strip()
+        clean_person_id = validate_service_person_id(person_id)
+        clean_role_id = str(role_id or "").strip()
+        if not clean_device_sn:
+            raise AuthError("device_sn_required", status_code=400)
+        binding = self.store.get_device_binding(clean_device_sn)
+        if not binding or str(binding.get("status") or "") != "active":
+            raise AuthError("device_binding_not_found", status_code=404)
+        if str(binding.get("person_id") or "") != clean_person_id:
+            raise AuthError("device_person_mismatch", status_code=403)
+        return self.store.update_device_role(clean_device_sn, clean_person_id, clean_role_id)
+
     def logout(self, token: str) -> dict[str, Any]:
         if not token:
             return {"ok": True}

@@ -24,9 +24,10 @@ class DeviceAudioRuntime:
     chat_graph: Any
     resolve_person_id: Callable[..., str]
     resolve_ws_person_id: Callable[[str, str], str]
-    resolve_ws_persona: Callable[[str, str], dict]
+    resolve_ws_persona: Callable[..., dict]
     begin_turn_context: Callable[..., dict]
     external_stream_event: Callable[..., dict]
+    resolve_role_switch: Callable[..., dict] | None = None
     wake_word: str = "小伴小伴"
     sample_rate: int = 16_000
     frame_ms: int = 20
@@ -47,12 +48,14 @@ class DeviceCommandSubmitter:
         persona: dict,
         client_turn_id: str = "",
         device_id: str = "",
+        secret_key: str = "",
     ) -> None:
         self.rt = rt
         self.person_id = person_id
         self.persona = persona
         self.client_turn_id = client_turn_id
         self.device_id = device_id
+        self.secret_key = secret_key
         self.queue = rt.queues.setdefault(person_id, asyncio.Queue())
 
     async def publish(self, event: dict[str, Any]) -> None:
@@ -68,6 +71,12 @@ class DeviceCommandSubmitter:
         )
 
     async def submit(self, text: str, *, interrupt: bool = False, utterance_id: str | None = None) -> None:
+        switch_result = self._resolve_role_switch(text)
+        if switch_result.get("matched") and isinstance(switch_result.get("persona"), dict):
+            self.persona = switch_result["persona"]
+            event = switch_result.get("event") if isinstance(switch_result.get("event"), dict) else {}
+            if event:
+                await self.queue.put({**event, "utterance_id": utterance_id, "ts_ms": now_ms()})
         await self.queue.put(
             {
                 "type": "user_command",
@@ -104,6 +113,22 @@ class DeviceCommandSubmitter:
                     "ts_ms": now_ms(),
                 }
             )
+
+    def _resolve_role_switch(self, text: str) -> dict[str, Any]:
+        resolver = self.rt.resolve_role_switch
+        if resolver is None:
+            return {"matched": False}
+        try:
+            result = resolver(
+                self.person_id,
+                text,
+                current_persona=self.persona,
+                device_sn=self.device_id,
+                secret_key=self.secret_key,
+            )
+            return result if isinstance(result, dict) else {"matched": False}
+        except Exception as exc:
+            return {"matched": False, "error": str(exc)}
 
     async def submit_fixed_reply(self, text: str, *, utterance_id: str | None = None, reason: str = "") -> None:
         await self.queue.put(
@@ -172,6 +197,9 @@ async def device_audio_capabilities() -> dict[str, Any]:
             "speaker_gate_default": True,
             "idle_timeout_ms": 90_000,
             "non_target_timeout_ms": 20_000,
+            "target_speaker_window_ms": 600,
+            "target_speaker_end_timeout_ms": 900,
+            "target_speaker_trailing_pad_ms": 200,
         },
         "events": [
             "status",
@@ -238,13 +266,15 @@ async def ws_device_audio(websocket: WebSocket) -> None:
 
         secret_key = str(payload.get("secretKey") or "")
         person_id = runtime.resolve_ws_person_id(str(payload.get("person_id") or "default"), secret_key)
-        persona = runtime.resolve_ws_persona(person_id, str(payload.get("persona_id") or payload.get("role_id") or ""))
+        device_id = str(payload.get("device_id") or payload.get("deviceSn") or payload.get("device_sn") or "")
+        persona = _resolve_ws_persona(runtime, person_id, str(payload.get("persona_id") or payload.get("role_id") or ""), device_id, secret_key)
         submitter = DeviceCommandSubmitter(
             runtime,
             person_id=person_id,
             persona=persona,
             client_turn_id=str(payload.get("client_turn_id") or ""),
-            device_id=str(payload.get("device_id") or payload.get("deviceSn") or payload.get("device_sn") or ""),
+            device_id=device_id,
+            secret_key=secret_key,
         )
         engine = build_engine(runtime, submitter)
         runtime.sessions[person_id] = engine
@@ -348,6 +378,13 @@ def build_engine(rt: DeviceAudioRuntime, submitter: DeviceCommandSubmitter) -> A
         sample_rate=rt.sample_rate,
         vad_chunk_ms=max(rt.frame_ms, 20),
     )
+
+
+def _resolve_ws_persona(rt: DeviceAudioRuntime, person_id: str, persona_id: str, device_id: str, secret_key: str) -> dict:
+    try:
+        return rt.resolve_ws_persona(person_id, persona_id, device_id, secret_key)
+    except TypeError:
+        return rt.resolve_ws_persona(person_id, persona_id)
 
 
 def now_ms() -> int:

@@ -2,7 +2,7 @@ import { useCallback, useEffect, useMemo, useRef, useState, type RefObject } fro
 import type { ChatMessage, Persona, PersonaAvatarAsset, PersonaVoiceAsset, ReminderItem, StatusCardState, StatusKind, StreamEvent } from '../types';
 import { bindPersonaAvatar, bindPersonaVoice, clearPersonaAvatar, clearPersonaVoice, consumeNdjsonStream, createPersona, fetchAuthenticatedObjectUrl, getFaceStatus, getMemoryHealth, getPersonaAssets, getPersonas, getReminders, getVoiceStatus, pollReminders, resetFace, resetVoiceReference, sendAudioChunk, sendAudioStream, sendTextStream, uploadFace, uploadPersonaAvatarAsset, uploadPersonaVoiceAsset, uploadVoiceReference } from '../services/api';
 import { asDisplay, assetStatusLabel, digitalHumanEngineLabel, publicUrl } from '../services/format';
-import { getPersonId } from '../config';
+import { config, getPersonId } from '../config';
 import { useTtsPlayer } from './useTtsPlayer';
 import { useAvatarQueue } from './useAvatarQueue';
 
@@ -26,6 +26,99 @@ const relationDefaults: Record<string, { name: string; userCall: string }> = {
   granddaughter: { name: '孙女', userCall: '奶奶' },
   family: { name: '家属', userCall: '' },
 };
+
+interface SavedPersonaSelection {
+  id: string;
+  display_name: string;
+  name: string;
+}
+
+const selectedPersonaStoragePrefix = 'chatrobot_selected_persona';
+
+function selectedPersonaStorageKey(personId: string): string {
+  return `${selectedPersonaStoragePrefix}:${personId}`;
+}
+
+function savedSelectionPersonId(userId?: string): string {
+  const authenticatedUserId = String(userId || '').trim();
+  if (authenticatedUserId) return authenticatedUserId;
+  try {
+    return window.localStorage.getItem(config.personKey) || '';
+  } catch {
+    return '';
+  }
+}
+
+function readSavedPersonaSelection(personId: string): SavedPersonaSelection | null {
+  const cleanPersonId = String(personId || '').trim();
+  if (!cleanPersonId) return null;
+  try {
+    const raw = window.localStorage.getItem(selectedPersonaStorageKey(cleanPersonId));
+    if (!raw) return null;
+    const parsed = JSON.parse(raw) as Partial<SavedPersonaSelection>;
+    const id = String(parsed.id || '').trim();
+    if (!id) return null;
+    const displayName = String(parsed.display_name || parsed.name || id).trim();
+    const name = String(parsed.name || parsed.display_name || displayName || id).trim();
+    return { id, display_name: displayName || name || id, name: name || displayName || id };
+  } catch {
+    return null;
+  }
+}
+
+function personaToSavedSelection(persona: Persona | null): SavedPersonaSelection | null {
+  const id = String(persona?.id || '').trim();
+  if (!id) return null;
+  const displayName = String(persona?.display_name || persona?.name || id).trim();
+  const name = String(persona?.name || persona?.display_name || displayName || id).trim();
+  return { id, display_name: displayName || name || id, name: name || displayName || id };
+}
+
+function writeSavedPersonaSelection(personId: string, persona: Persona | null): SavedPersonaSelection | null {
+  const cleanPersonId = String(personId || '').trim();
+  if (!cleanPersonId) return null;
+  const selection = personaToSavedSelection(persona);
+  try {
+    if (selection) {
+      window.localStorage.setItem(selectedPersonaStorageKey(cleanPersonId), JSON.stringify(selection));
+    } else {
+      window.localStorage.removeItem(selectedPersonaStorageKey(cleanPersonId));
+    }
+  } catch {
+    // localStorage may be unavailable in private or embedded browser contexts.
+  }
+  return selection;
+}
+
+function savedSelectionToPersona(selection: SavedPersonaSelection | null, personId: string): Persona | null {
+  if (!selection) return null;
+  const now = new Date(0).toISOString();
+  return {
+    id: selection.id,
+    role_id: selection.id,
+    persona_id: selection.id,
+    user_id: personId,
+    name: selection.name,
+    relation_type: '',
+    display_name: selection.display_name,
+    self_call: '',
+    user_call: '',
+    prompt_style: '',
+    voice_id: '',
+    voice_name: '',
+    voice_provider: 'default',
+    voice_config: {},
+    avatar_id: '',
+    avatar_name: '',
+    avatar_provider: 'default',
+    avatar_config: {},
+    avatar_preview_url: '',
+    is_default: false,
+    is_active: true,
+    created_at: now,
+    updated_at: now,
+  };
+}
 
 function defaultStatuses(): Record<string, StatusCardState> {
   return Object.fromEntries(
@@ -101,9 +194,11 @@ export function useChatRobot(
   const [memoryHealth, setMemoryHealth] = useState<unknown>(null);
   const [reminders, setReminders] = useState<ReminderItem[]>([]);
   const [personas, setPersonas] = useState<Persona[]>([]);
+  const [personasLoaded, setPersonasLoaded] = useState(false);
   const [fallbackPersona, setFallbackPersona] = useState<Persona | null>(null);
+  const [cachedSelectedPersona, setCachedSelectedPersona] = useState<SavedPersonaSelection | null>(() => readSavedPersonaSelection(savedSelectionPersonId(userId)));
   const [sessionFaceUrl, setSessionFaceUrl] = useState('');
-  const [selectedRoleId, setSelectedRoleId] = useState('');
+  const [selectedRoleId, setSelectedRoleIdState] = useState(() => readSavedPersonaSelection(savedSelectionPersonId(userId))?.id || '');
   const [personaVoiceDraft, setPersonaVoiceDraft] = useState('');
   const [personaVoiceBusy, setPersonaVoiceBusy] = useState(false);
   const [personaAvatarDraft, setPersonaAvatarDraft] = useState('');
@@ -114,6 +209,7 @@ export function useChatRobot(
   const [personaAvatarUploadBusy, setPersonaAvatarUploadBusy] = useState(false);
   const [newPersonaDraft, setNewPersonaDraft] = useState({ relation_type: 'son', name: '儿子', user_call: '爸' });
   const [newPersonaBusy, setNewPersonaBusy] = useState(false);
+  const selectedRoleIdRef = useRef(selectedRoleId);
   const abortRef = useRef<AbortController | null>(null);
   const currentTurnRef = useRef(0);
   const activeStreamRef = useRef<ActiveStreamContext | null>(null);
@@ -136,6 +232,14 @@ export function useChatRobot(
   const suppressLocalTtsRef = useRef(false);
   const avatar = useAvatarQueue(videoRef, standbyVideoRef, canvasRef);
   const avatarFaceObjectUrlRef = useRef('');
+
+  const setSelectedRoleId = useCallback((roleId: string) => {
+    const cleanRoleId = String(roleId || '').trim();
+    selectedRoleIdRef.current = cleanRoleId;
+    setSelectedRoleIdState(cleanRoleId);
+    const persona = cleanRoleId ? personas.find((item) => item.id === cleanRoleId) || null : null;
+    setCachedSelectedPersona(writeSavedPersonaSelection(personId, persona));
+  }, [personId, personas]);
 
   const setStatus = useCallback((key: string, status: StatusKind, badge: string, detail: unknown) => {
     setStatuses((prev) => ({
@@ -195,22 +299,22 @@ export function useChatRobot(
 
   const refreshPersonas = useCallback(async () => {
     const data = await getPersonas(false).catch(() => null);
-    if (!data) {
-      setPersonas([]);
-      setFallbackPersona(null);
-      setSelectedRoleId('');
-      return;
-    }
+    if (!data) return;
     const items = Array.isArray(data.items) ? data.items.filter((item) => item?.is_active) : [];
     const nextFallback = data.fallback_persona || null;
+    const activeId = String(data.active_persona?.role_id || data.active_persona?.id || data.default_role_id || data.default_persona_id || '');
+    const currentRoleId = selectedRoleIdRef.current;
+    const nextRoleId = currentRoleId && items.some((item) => item.id === currentRoleId)
+      ? currentRoleId
+      : (items.some((item) => item.id === activeId) ? activeId : '');
+    const nextPersona = nextRoleId ? items.find((item) => item.id === nextRoleId) || null : null;
     setPersonas(items);
     setFallbackPersona(nextFallback);
-    setSelectedRoleId((prev) => {
-      if (prev && items.some((item) => item.id === prev)) return prev;
-      const activeId = String(data.active_persona?.role_id || data.active_persona?.id || data.default_role_id || data.default_persona_id || '');
-      return items.some((item) => item.id === activeId) ? activeId : '';
-    });
-  }, []);
+    setPersonasLoaded(true);
+    selectedRoleIdRef.current = nextRoleId;
+    setSelectedRoleIdState(nextRoleId);
+    setCachedSelectedPersona(writeSavedPersonaSelection(personId, nextPersona));
+  }, [personId]);
 
   const applyDone = useCallback((event: StreamEvent) => {
     setStatus('intent', 'success', '完成', event.intent || '对话');
@@ -486,6 +590,16 @@ export function useChatRobot(
         if (data.user_text) {
           setPartialTranscript(String(data.user_text));
           setStatus('asr', 'processing', '部分识别', data.user_text);
+        }
+        if (data.force_final) {
+          const reason = String(data.target_speaker?.reason || 'target_speaker_timeout');
+          setStatus('asr', 'processing', '识别中', reason);
+          const recorder = mediaRecorderRef.current;
+          if (recorder && recorder.state === 'recording') {
+            speakingRef.current = false;
+            recorder.requestData();
+            recorder.stop();
+          }
         }
       }
     } finally {
@@ -785,12 +899,24 @@ export function useChatRobot(
 
   useEffect(() => {
     const nextPersonId = getPersonId(userId);
+    const nextCachedPersona = readSavedPersonaSelection(nextPersonId);
     setPersonId((prev) => (prev === nextPersonId ? prev : nextPersonId));
+    setPersonasLoaded(false);
+    setPersonas([]);
+    setFallbackPersona(null);
+    selectedRoleIdRef.current = nextCachedPersona?.id || '';
+    setSelectedRoleIdState(nextCachedPersona?.id || '');
+    setCachedSelectedPersona(nextCachedPersona);
   }, [userId]);
 
+  const cachedPersona = useMemo(
+    () => savedSelectionToPersona(cachedSelectedPersona, personId),
+    [cachedSelectedPersona, personId],
+  );
+
   const selectedPersona = useMemo(
-    () => personas.find((item) => item.id === selectedRoleId) || (selectedRoleId ? null : fallbackPersona),
-    [fallbackPersona, personas, selectedRoleId],
+    () => personas.find((item) => item.id === selectedRoleId) || (selectedRoleId ? cachedPersona : fallbackPersona),
+    [cachedPersona, fallbackPersona, personas, selectedRoleId],
   );
   const selectedPersonaAvatarPreview = selectedPersona?.avatar_preview_url || '';
 
@@ -849,6 +975,14 @@ export function useChatRobot(
     void refreshPersonas();
     return () => stopRecording();
   }, [refreshMemoryHealth, refreshPersonas, refreshReminders, stopRecording]);
+
+  useEffect(() => {
+    if (personasLoaded) return undefined;
+    const timer = window.setInterval(() => {
+      void refreshPersonas();
+    }, 2500);
+    return () => window.clearInterval(timer);
+  }, [personasLoaded, refreshPersonas]);
 
   useEffect(() => {
     void refreshFace();
@@ -999,6 +1133,7 @@ export function useChatRobot(
     memoryHealth,
     reminders,
     personas,
+    personasLoaded,
     fallbackPersona,
     selectedPersona,
     selectedRoleId,

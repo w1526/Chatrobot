@@ -22,12 +22,15 @@ class ScriptedASR:
     def __init__(self, finals):
         self.finals = list(finals)
         self.calls = 0
+        self.final_pcms = []
 
     def new_stream(self):
         return {}
 
     def accept_chunk(self, stream, pcm, *, is_final=False):
         self.calls += 1
+        if is_final:
+            self.final_pcms.append(pcm)
         text = self.finals.pop(0) if is_final else ""
         return [text] if text else [], text
 
@@ -164,3 +167,41 @@ async def _non_target_speaker_rejects_before_asr():
     assert asr.calls == 0
     assert submitter.submitted == []
     assert any(event["type"] == "speaker_reject" for event in submitter.events)
+
+
+def test_target_speaker_timeout_finishes_before_other_speaker_keeps_talking():
+    asyncio.run(_target_speaker_timeout_finishes_before_other_speaker_keeps_talking())
+
+
+async def _target_speaker_timeout_finishes_before_other_speaker_keeps_talking():
+    submitter = RecordingSubmitter()
+    gate = VoiceSessionGate()
+    gate.on_wake(
+        VoiceFeatures(duration_ms=900, rms=0.12, snr_db=18.0, embedding=ACTIVE),
+        now_ms=0,
+    )
+    asr = ScriptedASR(["帮我打开灯"])
+    engine = AudioSessionEngine(
+        submitter=submitter,
+        voice_gate=gate,
+        vad=ScriptedVAD([["speech_start"], ["speech_chunk"], ["speech_chunk"]] + [["speech_chunk"]] * 8),
+        asr=asr,
+        speaker=ScriptedSpeaker([ACTIVE, OTHER, OTHER, OTHER, OTHER, OTHER, ACTIVE]),
+        wake_detector=ScriptedWake([]),
+        target_extractor=NullTargetExtractor(),
+        final_tail_silence_ms=0,
+        target_speaker_trailing_pad_ms=0,
+    )
+
+    owner_chunk = pcm_chunk(1000)
+    other_chunk = pcm_chunk(2000)
+    for idx, chunk in enumerate([owner_chunk, owner_chunk, owner_chunk, other_chunk, other_chunk, other_chunk, other_chunk, other_chunk]):
+        await engine.process_pcm16(chunk, now_ms=13_000 + idx * 200)
+
+    assert asr.calls == 1
+    assert asr.final_pcms == [owner_chunk * 3]
+    assert submitter.submitted == [("帮我打开灯", False, submitter.submitted[0][2])]
+    assert any(
+        event["type"] == "speech_end" and event["payload"].get("source") == "target_speaker_timeout"
+        for event in submitter.events
+    )

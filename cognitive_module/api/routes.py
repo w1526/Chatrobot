@@ -7,6 +7,7 @@ stable while moving HTTP concerns out of ``main.py``.
 from __future__ import annotations
 
 import hmac
+import io
 import os
 import shutil
 import subprocess
@@ -36,6 +37,19 @@ CHAT_AUDIO_SPEAKER_GATE_ENABLED = os.getenv("CHAT_AUDIO_SPEAKER_GATE_ENABLED", "
 }
 _CHAT_AUDIO_VOICE_GATES: dict[str, Any] = {}
 _CHAT_AUDIO_SPEAKER_VERIFIER: Any | None = None
+_CHAT_AUDIO_TARGET_STATES: dict[str, dict[str, Any]] = {}
+
+
+def _int_env(name: str, default: int) -> int:
+    try:
+        return int(os.getenv(name, str(default)))
+    except Exception:
+        return default
+
+
+CHAT_AUDIO_TARGET_SPEAKER_WINDOW_MS = _int_env("CHAT_AUDIO_TARGET_SPEAKER_WINDOW_MS", 600)
+CHAT_AUDIO_TARGET_SPEAKER_END_TIMEOUT_MS = _int_env("CHAT_AUDIO_TARGET_SPEAKER_END_TIMEOUT_MS", 900)
+CHAT_AUDIO_TARGET_SPEAKER_TRAILING_PAD_MS = _int_env("CHAT_AUDIO_TARGET_SPEAKER_TRAILING_PAD_MS", 200)
 
 
 def _bearer_token(request: Request | None) -> str:
@@ -225,15 +239,39 @@ def _resolve_device_audio_ws_person_id(raw_person_id: str = '', secret_key: str 
     raise HTTPException(status_code=401, detail='authentication_required')
 
 
-def _resolve_device_audio_ws_persona(person_id: str, persona_id: str = '') -> dict:
+def _resolve_device_audio_ws_persona(person_id: str, persona_id: str = '', device_sn: str = '', secret_key: str = '') -> dict:
     try:
-        return persona_service.resolve_chat_persona(
+        payload = {'role_id': persona_id, 'deviceSn': device_sn, 'device_sn': device_sn}
+        selected_role_id, role_source = _chat_role_selection_for_request(str(person_id or 'default'), None, payload, secret_key=secret_key)
+        persona = persona_service.resolve_chat_persona(
             str(person_id or 'default'),
-            persona_id=str(persona_id or '').strip(),
+            persona_id=str(selected_role_id or '').strip(),
             session_id=str(person_id or 'default'),
         )
+        if role_source and str(persona.get('id') or '').strip() == str(selected_role_id or '').strip():
+            persona = dict(persona)
+            persona['persona_source'] = role_source
+        return persona
     except Exception:
         return {}
+
+
+def _resolve_device_audio_role_switch(
+    person_id: str,
+    text: str,
+    current_persona: dict | None = None,
+    device_sn: str = '',
+    secret_key: str = '',
+) -> dict:
+    payload = {'deviceSn': device_sn, 'device_sn': device_sn}
+    return _resolve_spoken_role_switch(
+        str(person_id or 'default'),
+        str(text or ''),
+        current_persona or {},
+        request=None,
+        payload=payload,
+        secret_key=secret_key,
+    )
 
 
 def _external_person_payload(payload: dict | None) -> dict:
@@ -414,6 +452,71 @@ def _resolve_chat_persona(
         return persona
     except ValueError as exc:
         raise _persona_http_exception(str(exc))
+
+
+def _resolve_spoken_role_switch(
+    person_id: str,
+    text: str,
+    current_persona: dict | None,
+    *,
+    request: Request | None = None,
+    payload: dict | None = None,
+    secret_key: str = '',
+) -> dict:
+    try:
+        from cognitive_module.services.role_switch_service import resolve_spoken_role_switch
+    except Exception:
+        from services.role_switch_service import resolve_spoken_role_switch  # type: ignore
+
+    try:
+        result = resolve_spoken_role_switch(
+            persona_service,
+            str(person_id or ''),
+            str(text or ''),
+            current_persona=current_persona or {},
+            session_id=str(person_id or ''),
+        )
+    except Exception as exc:
+        if 'logger' in globals():
+            logger.warning('spoken role switch resolution failed person=%s err=%s', person_id, exc)
+        return {'matched': False, 'error': str(exc)}
+    if result.get('matched'):
+        _persist_spoken_role_switch(person_id, result, request=request, payload=payload, secret_key=secret_key)
+    return result
+
+
+def _persist_spoken_role_switch(
+    person_id: str,
+    switch_result: dict,
+    *,
+    request: Request | None = None,
+    payload: dict | None = None,
+    secret_key: str = '',
+) -> None:
+    if not _device_secret_matches(request, secret_key):
+        return
+    persona = switch_result.get('persona') if isinstance(switch_result.get('persona'), dict) else {}
+    role_id = str(persona.get('id') or persona.get('persona_id') or '').strip()
+    device_sn = _request_device_sn(request, payload)
+    if not role_id or not device_sn or 'auth_service' not in globals():
+        return
+    try:
+        auth_service.set_device_role_id(device_sn, str(person_id or '').strip(), role_id)
+    except Exception as exc:
+        if 'logger' in globals():
+            logger.warning('spoken role switch device persist failed person=%s device=%s role=%s err=%s', person_id, device_sn, role_id, exc)
+
+
+def _with_role_switch_payload(out: dict, switch_result: dict) -> dict:
+    if not switch_result.get('matched'):
+        return out
+    event = switch_result.get('event') if isinstance(switch_result.get('event'), dict) else {}
+    persona = switch_result.get('persona') if isinstance(switch_result.get('persona'), dict) else {}
+    merged = dict(out or {})
+    merged['role_switch'] = event
+    if persona and (not isinstance(merged.get('persona'), dict) or not merged.get('persona')):
+        merged['persona'] = persona
+    return merged
 
 
 def _chat_role_id_from_payload(payload: dict | None) -> str:
@@ -1125,7 +1228,6 @@ def frontend_contract() -> dict:
         ],
         'digital_human': {
             'preferred_stream_mode': str(globals().get('DIGITAL_HUMAN_STREAM_MODE') or 'flashhead_frames').strip().lower() or 'flashhead_frames',
-            'fallback_stream_mode': 'flashhead_frames',
             'entry_stream_url': '/ws/avatar/{person_id}',
             'stream_modes': ['segment_video', 'ws_av_clocked', 'webrtc', 'webrtc_sync', 'flashhead_frames'],
             'av_ws': {
@@ -1142,10 +1244,6 @@ def frontend_contract() -> dict:
                 'url': '/ws/avatar/{person_id}',
                 'message_types': ['webrtc_offer', 'webrtc_answer', 'webrtc_ice', 'webrtc_ready', 'webrtc_error'],
                 'ice_servers': _digital_human_ice_servers() if '_digital_human_ice_servers' in globals() else [],
-            },
-            'legacy_fallback': {
-                'stream_mode': 'flashhead_frames',
-                'message_types': ['ready', 'frame', 'warning', 'heartbeat', 'done'],
             },
             'compatibility': {
                 'digital_human_start_stream_url_unchanged': True,
@@ -2127,14 +2225,18 @@ def chat_text(request: Request, payload: dict):
     units = _coerce_units(payload)
     secret_key = _payload_secret(payload)
     person_id = _effective_person_id((payload or {}).get('person_id'), request, secret_key=secret_key)
+    text = payload.get('text', '').strip() or '你好'
     role_id, role_source = _chat_role_selection_for_request(person_id, request, payload, secret_key=secret_key)
     persona = _resolve_chat_persona(person_id, request, role_id, secret_key=secret_key, persona_source=role_source)
-    return _external_person_payload(chat_graph.run(
+    switch_result = _resolve_spoken_role_switch(person_id, text, persona, request=request, payload=payload, secret_key=secret_key)
+    if switch_result.get('matched') and isinstance(switch_result.get('persona'), dict):
+        persona = switch_result['persona']
+    return _external_person_payload(_with_role_switch_payload(chat_graph.run(
         person_id,
-        payload.get('text', '').strip() or '你好',
+        text,
         units=units,
         persona=persona,
-    ))
+    ), switch_result))
 
 
 @router.post('/api/chat/text/stream')
@@ -2148,6 +2250,9 @@ def chat_text_stream(request: Request, payload: dict):
     persona = _resolve_chat_persona(person_id, request, role_id, secret_key=secret_key, persona_source=role_source)
     device_sn = _request_device_sn(request, payload)
     digital_human_transport = _device_transport_for_request(request, payload)
+    switch_result = _resolve_spoken_role_switch(person_id, text, persona, request=request, payload=payload, secret_key=secret_key)
+    if switch_result.get('matched') and isinstance(switch_result.get('persona'), dict):
+        persona = switch_result['persona']
     turn_context = _begin_turn_context(
         person_id,
         client_turn_id=(payload or {}).get('client_turn_id'),
@@ -2156,6 +2261,8 @@ def chat_text_stream(request: Request, payload: dict):
     )
 
     def gen() -> Iterator[str]:
+        if switch_result.get('matched') and isinstance(switch_result.get('event'), dict):
+            yield json.dumps(_external_stream_event(turn_context, switch_result['event']), ensure_ascii=False) + '\n'
         for evt in chat_graph.iter_stream_events(person_id, text, units=units, persona=persona, turn_context=turn_context):
             yield json.dumps(_external_stream_event(turn_context, evt), ensure_ascii=False) + '\n'
 
@@ -2203,7 +2310,11 @@ async def chat_audio(
     else:
         text = '未检测到有效语音，请重试' if err_detail == 'vad_no_speech' else (f"ASR接口异常：{err_detail}" if err_detail else 'ASR接口异常：unknown')
 
+    switch_result = _resolve_spoken_role_switch(resolved_person_id, text, persona, request=request, payload=device_payload, secret_key=secretKey)
+    if switch_result.get('matched') and isinstance(switch_result.get('persona'), dict):
+        persona = switch_result['persona']
     out = chat_graph.run(resolved_person_id, text, emotion_preset=emotion_preset, persona=persona)
+    out = _with_role_switch_payload(out, switch_result)
     pipeline_wall_ms = (time.perf_counter() - t_pipeline) * 1000
     merged = pre_asr + list(out.get('node_timings') or [])
     out['node_timings'] = merged
@@ -2264,6 +2375,9 @@ async def chat_audio_stream(
     }
     device_sn = _request_device_sn(request, device_payload)
     digital_human_transport = _device_transport_for_request(request, device_payload)
+    switch_result = _resolve_spoken_role_switch(sid, text, persona, request=request, payload=device_payload, secret_key=secretKey)
+    if switch_result.get('matched') and isinstance(switch_result.get('persona'), dict):
+        persona = switch_result['persona']
     turn_context = _begin_turn_context(
         sid,
         client_turn_id=client_turn_id,
@@ -2274,6 +2388,8 @@ async def chat_audio_stream(
     def gen() -> Iterator[str]:
         yield json.dumps(_external_stream_event(turn_context, frontend_state_event('transcribing', phase='asr.final', session_id=sid, message='ASR final 文本已生成')), ensure_ascii=False) + '\n'
         yield json.dumps(_external_stream_event(turn_context, {'type': 'transcript', 'user_text': text, 'is_final': True}), ensure_ascii=False) + '\n'
+        if switch_result.get('matched') and isinstance(switch_result.get('event'), dict):
+            yield json.dumps(_external_stream_event(turn_context, switch_result['event']), ensure_ascii=False) + '\n'
         for evt in chat_graph.iter_stream_events(
             sid,
             text,
@@ -2430,6 +2546,161 @@ def _chat_audio_voice_features(audio_bytes: bytes, *, filename: str | None = '',
     )
 
 
+def _chat_audio_target_state(audio_session_id: str) -> dict[str, Any]:
+    key = str(audio_session_id or 'default')
+    state = _CHAT_AUDIO_TARGET_STATES.get(key)
+    if state is None:
+        state = {
+            'last_duration_ms': 0,
+            'target_absent_ms': 0,
+            'target_cutoff_ms': None,
+            'target_seen': False,
+            'speaker_score': None,
+            'reason': 'inactive',
+        }
+        _CHAT_AUDIO_TARGET_STATES[key] = state
+    return state
+
+
+def _chat_audio_clear_target_state(audio_session_id: str) -> None:
+    _CHAT_AUDIO_TARGET_STATES.pop(str(audio_session_id or 'default'), None)
+
+
+def _chat_audio_track_target_speaker_partial(
+    audio_session_id: str,
+    gate_session_id: str,
+    audio_bytes: bytes,
+    *,
+    filename: str | None = '',
+    content_type: str | None = '',
+    is_cumulative: bool = True,
+) -> dict[str, Any]:
+    payload = {
+        'force_final': False,
+        'target_speaker': {
+            'state': 'inactive',
+            'reason': 'speaker_gate_inactive',
+            'target_absent_ms': 0,
+            'target_cutoff_ms': None,
+            'speaker_score': None,
+        },
+    }
+    if not _chat_audio_speaker_gate_enabled() or CHAT_AUDIO_TARGET_SPEAKER_END_TIMEOUT_MS <= 0:
+        return payload
+
+    gate = _chat_audio_gate_for_session(gate_session_id)
+    if getattr(gate, 'active_speaker', None) is None or str(getattr(getattr(gate, 'state', None), 'value', '')) != 'listening':
+        return payload
+
+    state = _chat_audio_target_state(audio_session_id)
+    try:
+        from cognitive_module.device_audio.features import pcm16_stats
+        from cognitive_module.device_audio.speaker import cosine_similarity
+    except Exception:
+        from device_audio.features import pcm16_stats  # type: ignore
+        from device_audio.speaker import cosine_similarity  # type: ignore
+
+    try:
+        pcm = _chat_audio_upload_to_pcm16(audio_bytes, filename=filename, content_type=content_type)
+        stats = pcm16_stats(pcm, sample_rate=16000)
+        window_bytes = round(16000 * CHAT_AUDIO_TARGET_SPEAKER_WINDOW_MS / 1000) * 2
+        if not pcm or len(pcm) < max(2, window_bytes):
+            state['reason'] = 'not_enough_audio'
+            return {
+                'force_final': False,
+                'target_speaker': _chat_audio_target_payload(state, active=True),
+            }
+        window_pcm = pcm[-window_bytes:]
+        embedding = _chat_audio_speaker_verifier().extract_embedding(window_pcm)
+        speaker_score = cosine_similarity(gate.active_speaker, embedding)
+    except Exception as exc:
+        state['reason'] = f'target_speaker_unavailable:{type(exc).__name__}'
+        return {
+            'force_final': False,
+            'target_speaker': _chat_audio_target_payload(state, active=True),
+        }
+
+    last_duration_ms = int(state.get('last_duration_ms') or 0)
+    duration_ms = stats.duration_ms
+    if is_cumulative:
+        delta_ms = max(0, duration_ms - last_duration_ms)
+    else:
+        delta_ms = max(0, duration_ms)
+    if delta_ms <= 0:
+        delta_ms = min(CHAT_AUDIO_TARGET_SPEAKER_WINDOW_MS, max(duration_ms, 0))
+    state['last_duration_ms'] = max(last_duration_ms, duration_ms)
+    state['speaker_score'] = speaker_score
+
+    if speaker_score >= gate.config.speaker_threshold:
+        state['target_absent_ms'] = 0
+        state['target_seen'] = True
+        state['target_cutoff_ms'] = duration_ms
+        state['reason'] = 'target_present'
+        return {
+            'force_final': False,
+            'target_speaker': _chat_audio_target_payload(state, active=True),
+        }
+
+    state['target_absent_ms'] = int(state.get('target_absent_ms') or 0) + delta_ms
+    force_final = state['target_absent_ms'] >= CHAT_AUDIO_TARGET_SPEAKER_END_TIMEOUT_MS
+    state['reason'] = 'target_speaker_timeout' if force_final else 'target_absent'
+    return {
+        'force_final': force_final,
+        'target_speaker': _chat_audio_target_payload(state, active=True),
+    }
+
+
+def _chat_audio_target_payload(state: dict[str, Any], *, active: bool) -> dict[str, Any]:
+    return {
+        'state': 'active' if active else 'inactive',
+        'reason': str(state.get('reason') or ''),
+        'target_absent_ms': int(state.get('target_absent_ms') or 0),
+        'target_cutoff_ms': state.get('target_cutoff_ms'),
+        'speaker_score': state.get('speaker_score'),
+    }
+
+
+def _chat_audio_apply_target_cutoff(
+    audio_session_id: str,
+    audio_bytes: bytes,
+    *,
+    filename: str | None = '',
+    content_type: str | None = '',
+) -> tuple[bytes, str | None, str | None, dict[str, Any]]:
+    state = _CHAT_AUDIO_TARGET_STATES.get(str(audio_session_id or 'default'))
+    if not state or not state.get('target_seen') or state.get('target_cutoff_ms') is None:
+        return audio_bytes, filename, content_type, {'applied': False}
+    try:
+        cutoff_ms = int(state.get('target_cutoff_ms') or 0) + CHAT_AUDIO_TARGET_SPEAKER_TRAILING_PAD_MS
+        cutoff_bytes = round(16000 * max(0, cutoff_ms) / 1000) * 2
+        pcm = _chat_audio_upload_to_pcm16(audio_bytes, filename=filename, content_type=content_type)
+        trimmed_pcm = pcm[: min(len(pcm), cutoff_bytes)]
+        if not trimmed_pcm:
+            return audio_bytes, filename, content_type, {'applied': False, 'reason': 'empty_trimmed_pcm'}
+        return (
+            _chat_audio_pcm16_to_wav_bytes(trimmed_pcm, sample_rate=16000),
+            'target_speaker_cutoff.wav',
+            'audio/wav',
+            {
+                'applied': True,
+                'target_cutoff_ms': state.get('target_cutoff_ms'),
+                'target_trailing_pad_ms': CHAT_AUDIO_TARGET_SPEAKER_TRAILING_PAD_MS,
+            },
+        )
+    except Exception as exc:
+        return audio_bytes, filename, content_type, {'applied': False, 'reason': f'cutoff_failed:{type(exc).__name__}'}
+
+
+def _chat_audio_pcm16_to_wav_bytes(pcm: bytes, *, sample_rate: int) -> bytes:
+    output = io.BytesIO()
+    with wave.open(output, 'wb') as wav:
+        wav.setnchannels(1)
+        wav.setsampwidth(2)
+        wav.setframerate(sample_rate)
+        wav.writeframes(pcm)
+    return output.getvalue()
+
+
 def _chat_audio_decision_event(event_type: str, decision: Any, *, text: str = '') -> dict:
     return {
         'type': event_type,
@@ -2465,10 +2736,31 @@ def _chat_audio_speaker_gate_decide(
         from device_audio.intent import contains_wake_word, is_exit_intent, strip_wake_word  # type: ignore
         from device_audio.voice_gate import VoiceSessionState  # type: ignore
 
+    wake_word = _chat_audio_wake_word()
     try:
         features = _chat_audio_voice_features(audio_bytes, filename=filename, content_type=content_type)
     except Exception as exc:
         logger.warning('audio_chunk speaker_gate unavailable session=%s reason=%s', session_id, str(exc)[:200])
+        if contains_wake_word(clean_text, wake_word) and not strip_wake_word(clean_text, wake_word):
+            return {
+                'action': 'fixed_reply',
+                'text': '',
+                'reply_text': '我在',
+                'events': [
+                    {
+                        'type': 'speaker_pass',
+                        'accepted': True,
+                        'reason': 'speaker_gate_unavailable_wake_word_only',
+                        'state': '',
+                        'send_to_asr': False,
+                        'allow_interrupt': False,
+                        'speaker_score': None,
+                        'semantic_addressed': True,
+                        'user_text': clean_text,
+                    }
+                ],
+                'fail_open_reason': str(exc),
+            }
         return {'action': 'pass', 'text': text, 'events': [], 'fail_open_reason': str(exc)}
 
     gate = _chat_audio_gate_for_session(session_id)
@@ -2495,7 +2787,6 @@ def _chat_audio_speaker_gate_decide(
             ],
         }
 
-    wake_word = _chat_audio_wake_word()
     if gate.state == VoiceSessionState.STANDBY or gate.active_speaker is None:
         if not contains_wake_word(clean_text, wake_word):
             return {
@@ -2594,6 +2885,7 @@ async def chat_audio_chunk(
     input_stream_id: str = Form(''),
     digital_human_transport: str = Form(''),
     secretKey: str = Form(''),
+    is_cumulative: bool = Form(True),
 ):
     """VAD流式支持：接收前端VAD分片的音频chunk，进行ASR并累积transcript。
     - chunk_id: 分片序号，用于调试
@@ -2636,6 +2928,14 @@ async def chat_audio_chunk(
         pre_asr.extend(timing_chunk('asr.upload_read', t_upload))
 
         if not is_final:
+            target_progress = _chat_audio_track_target_speaker_partial(
+                audio_session_id,
+                sid,
+                audio_bytes,
+                filename=file.filename,
+                content_type=file.content_type,
+                is_cumulative=is_cumulative,
+            )
             # 非 final VAD 片段只用于前端录音状态反馈；Qwen3-ASR 只跑 final，
             # 避免 partial 反复识别造成高延迟和重复转写污染。
             return {
@@ -2646,17 +2946,25 @@ async def chat_audio_chunk(
                     'is_final': False,
                     'no_speech': False,
                     'asr_skipped': True,
+                    'force_final': bool(target_progress.get('force_final')),
+                    'target_speaker': target_progress.get('target_speaker') or {},
                     'asr_ms': round((time.perf_counter() - t_start) * 1000, 2),
                     'node_timings': pre_asr + [{'node': 'asr.partial_skipped', 'elapsed_ms': 0.0}],
                 })
             }
 
-        # final chunk 才调用 Qwen3-ASR，并触发完整对话链路。
-        ok_asr, raw_text, err_detail, emotion_preset, asr_emo_chunks = run_asr_and_emotion_for_audio(
+        asr_audio_bytes, asr_filename, asr_content_type, target_cutoff = _chat_audio_apply_target_cutoff(
+            audio_session_id,
             audio_bytes,
-            CHAT_AUDIO_ASR_EMOTION_PARALLEL,
             filename=file.filename,
             content_type=file.content_type,
+        )
+        # final chunk 才调用 Qwen3-ASR，并触发完整对话链路。
+        ok_asr, raw_text, err_detail, emotion_preset, asr_emo_chunks = run_asr_and_emotion_for_audio(
+            asr_audio_bytes,
+            CHAT_AUDIO_ASR_EMOTION_PARALLEL,
+            filename=asr_filename,
+            content_type=asr_content_type,
             session_id=sid,
             chunk_id=chunk_id,
             is_final=is_final,
@@ -2681,6 +2989,7 @@ async def chat_audio_chunk(
 
         if is_final:
             clear_audio_session(audio_session_id)  # 清理本次录音流状态
+            _chat_audio_clear_target_state(audio_session_id)
             if no_speech and not full_text.strip():
                 def gen_no_speech() -> Iterator[str]:
                     yield json.dumps(_external_stream_event(turn_context, frontend_state_event('error', phase='asr.final', session_id=sid, message='未检测到有效语音', error_code='ASR_NO_SPEECH')), ensure_ascii=False) + '\n'
@@ -2696,10 +3005,10 @@ async def chat_audio_chunk(
 
             speaker_gate = _chat_audio_speaker_gate_decide(
                 sid,
-                audio_bytes,
+                asr_audio_bytes,
                 full_text,
-                filename=file.filename,
-                content_type=file.content_type,
+                filename=asr_filename,
+                content_type=asr_content_type,
             )
             speaker_gate_events = list(speaker_gate.get('events') or [])
             full_text = str(speaker_gate.get('text') if speaker_gate.get('text') is not None else full_text).strip()
@@ -2783,6 +3092,10 @@ async def chat_audio_chunk(
                         return StreamingResponse(gen_pending(), media_type='application/x-ndjson; charset=utf-8')
                     full_text = str(utterance_decision.get('merged_text') or full_text).strip() or full_text
 
+            switch_result = _resolve_spoken_role_switch(sid, full_text, persona, request=request, payload=device_payload, secret_key=secretKey)
+            if switch_result.get('matched') and isinstance(switch_result.get('persona'), dict):
+                persona = switch_result['persona']
+
             def gen() -> Iterator[str]:
                 for event in speaker_gate_events:
                     yield json.dumps(_external_stream_event(turn_context, event), ensure_ascii=False) + '\n'
@@ -2791,8 +3104,11 @@ async def chat_audio_chunk(
                     'type': 'transcript',
                     'user_text': full_text,
                     'is_final': True,
-                    'chunk_id': chunk_id
+                    'chunk_id': chunk_id,
+                    'target_speaker_cutoff': target_cutoff,
                 }), ensure_ascii=False) + '\n'
+                if switch_result.get('matched') and isinstance(switch_result.get('event'), dict):
+                    yield json.dumps(_external_stream_event(turn_context, switch_result['event']), ensure_ascii=False) + '\n'
 
                 for evt in chat_graph.iter_stream_events(
                     sid,
@@ -2812,6 +3128,7 @@ async def chat_audio_chunk(
     except Exception as e:
         logger.exception('audio_chunk failed session=%s chunk=%s: %s', sid, chunk_id, e)
         clear_audio_session(audio_session_id)
+        _chat_audio_clear_target_state(audio_session_id)
         return _external_stream_event(turn_context, {
             'type': 'error',
             'error': str(e),
@@ -2873,6 +3190,7 @@ def install_routes(app: Any, runtime: Any) -> None:
             resolve_person_id=_effective_person_id,
             resolve_ws_person_id=_resolve_device_audio_ws_person_id,
             resolve_ws_persona=_resolve_device_audio_ws_persona,
+            resolve_role_switch=_resolve_device_audio_role_switch,
             begin_turn_context=_begin_turn_context,
             external_stream_event=_external_stream_event,
             wake_word=str(DEVICE_AUDIO_WAKE_WORD or '小伴小伴'),

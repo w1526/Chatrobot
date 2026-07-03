@@ -141,7 +141,6 @@ export interface StreamEvent {
   mode?: string;
   stream_url?: string;
   stream_mode?: string;
-  fallback_stream_mode?: string;
   ice_servers?: RTCIceServer[];
   ice_transport_policy?: RTCIceTransportPolicy;
   suppress_local_tts?: boolean;
@@ -212,7 +211,6 @@ export interface DigitalHumanState {
   currentSegment?: number;
   flashheadSessionId?: string;
   preloadingSegment?: number;
-  finalVideoUrl?: string;
   activeVideoSlot?: 'primary' | 'standby';
   avTargetFrameIndex?: number;
   avRenderedFrameIndex?: number;

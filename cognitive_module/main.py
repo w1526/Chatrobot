@@ -5015,7 +5015,9 @@ def _normalize_persona_voice(persona: Optional[Mapping[str, Any]]) -> Optional[D
     if not isinstance(persona, Mapping):
         return None
     voice_id = str(persona.get('voice_id') or '').strip()
-    if not voice_id:
+    default_voice = persona.get('default_voice') if isinstance(persona.get('default_voice'), Mapping) else {}
+    default_speaker = str((default_voice or {}).get('speaker') or '').strip()
+    if not voice_id and not default_speaker:
         return None
     raw_config = persona.get('voice_config')
     if isinstance(raw_config, Mapping):
@@ -5029,6 +5031,11 @@ def _normalize_persona_voice(persona: Optional[Mapping[str, Any]]) -> Optional[D
         'voice_name': str(persona.get('voice_name') or '').strip(),
         'voice_provider': str(persona.get('voice_provider') or 'qwen3_tts').strip().lower() or 'qwen3_tts',
         'voice_config': voice_config,
+        'default_speaker': default_speaker,
+        'default_voice': dict(default_voice or {}),
+        'voice_fallback': bool(persona.get('voice_fallback')),
+        'voice_fallback_reason': str(persona.get('voice_fallback_reason') or (default_voice or {}).get('reason') or ''),
+        'voice_gender': str(persona.get('gender') or (default_voice or {}).get('gender') or ''),
     }
 
 
@@ -5128,6 +5135,8 @@ def _voice_cache_id(
             'persona_voice',
             str(persona_voice.get('voice_provider') or 'default'),
             str(persona_voice.get('voice_id') or ''),
+            str(persona_voice.get('default_speaker') or ''),
+            str(persona_voice.get('voice_gender') or ''),
             json.dumps(persona_voice.get('voice_config') or {}, ensure_ascii=False, sort_keys=True),
         ])
     return str(voice_profile.get('voice_id') or voice_profile.get('reference_audio_path') or 'voice_clone')
@@ -5455,21 +5464,23 @@ def _post_tts_segment_pcm(
                 fallback_reason[:200],
             )
             resp = _default_pcm_request()
-            data = resp.json() if resp.headers.get('content-type', '').startswith('application/json') else {}
-            return {
-                'ok': False,
-                'error': fallback_reason or 'persona_voice_failed',
-                'voice_id_requested': requested_voice_id,
-                'voice_provider_requested': requested_provider,
-                'voice_provider_used': requested_provider or 'qwen3_tts',
-                'persona_voice_requested': True,
-                'persona_voice_used': False,
-                'voice_fallback': False,
-                'voice_fallback_reason': fallback_reason,
-            }
-        fallback_to_default = False
-        fallback_reason = ''
+        else:
+            fallback_to_default = False
+            fallback_reason = ''
     elif persona_voice:
+        default_speaker = str(persona_voice.get('default_speaker') or '').strip()
+        request_body = {
+            'text': clean,
+            'speaker': default_speaker or 'default',
+            'emotion': emotion or 'neutral',
+            **context_fields,
+        }
+        if requested_voice_id:
+            request_body.update({
+                'voice_id': requested_voice_id,
+                'voice_provider': requested_provider,
+                'voice_config': dict(persona_voice.get('voice_config') or {}),
+            })
         logger.info(
             'tts persona voice request user_id=%s persona_id=%s voice_id=%s provider=%s',
             str((persona_voice or {}).get('user_id') or ''),
@@ -5479,19 +5490,11 @@ def _post_tts_segment_pcm(
         )
         resp = requests.post(
             f'{SPEECH_SERVICE_URL}/tts/synthesize_pcm',
-            json={
-                'text': clean,
-                'speaker': 'default',
-                'emotion': emotion or 'neutral',
-                'voice_id': requested_voice_id,
-                'voice_provider': requested_provider,
-                'voice_config': dict(persona_voice.get('voice_config') or {}),
-                **context_fields,
-            },
+            json=request_body,
             timeout=timeout,
         )
-        fallback_to_default = False
-        fallback_reason = ''
+        fallback_to_default = bool(persona_voice.get('voice_fallback')) and not requested_voice_id
+        fallback_reason = str(persona_voice.get('voice_fallback_reason') or '')
         preview_data = resp.json() if resp.headers.get('content-type', '').startswith('application/json') else {}
         if resp.status_code != 200:
             fallback_to_default = True
@@ -5504,17 +5507,7 @@ def _post_tts_segment_pcm(
                 requested_provider[:32],
                 fallback_reason[:200],
             )
-            return {
-                'ok': False,
-                'error': fallback_reason or 'persona_voice_failed',
-                'voice_id_requested': requested_voice_id,
-                'voice_provider_requested': requested_provider,
-                'voice_provider_used': requested_provider or 'default',
-                'persona_voice_requested': True,
-                'persona_voice_used': False,
-                'voice_fallback': False,
-                'voice_fallback_reason': fallback_reason,
-            }
+            resp = _default_pcm_request()
     else:
         resp = _default_pcm_request()
         fallback_to_default = False
@@ -5542,7 +5535,7 @@ def _post_tts_segment_pcm(
         data.setdefault('voice_provider_requested', requested_provider)
         data.setdefault('voice_provider_used', requested_provider or 'qwen3_tts')
         data.setdefault('persona_voice_requested', True)
-        data.setdefault('persona_voice_used', True)
+        data.setdefault('persona_voice_used', not fallback_to_default)
         data.setdefault('voice_fallback', fallback_to_default)
         data.setdefault('voice_fallback_reason', fallback_reason)
     elif persona_voice:
@@ -5550,9 +5543,11 @@ def _post_tts_segment_pcm(
         data.setdefault('voice_provider_requested', requested_provider)
         data.setdefault('voice_provider_used', requested_provider or 'default')
         data.setdefault('persona_voice_requested', True)
-        data.setdefault('persona_voice_used', True)
+        data.setdefault('persona_voice_used', bool(requested_voice_id) and not fallback_to_default)
         data.setdefault('voice_fallback', fallback_to_default)
         data.setdefault('voice_fallback_reason', fallback_reason)
+        data.setdefault('voice_gender', str(persona_voice.get('voice_gender') or ''))
+        data.setdefault('default_voice_speaker', str(persona_voice.get('default_speaker') or ''))
     else:
         data.setdefault('voice_provider_used', 'default')
     if cache_enabled and not data.get('voice_fallback'):
@@ -5615,11 +5610,17 @@ def _iter_tts_segment_stream_events(
                 },
             })
     elif persona_voice:
-        request_body.update({
-            'voice_id': requested_voice_id,
-            'voice_provider': requested_provider,
-            'voice_config': dict(persona_voice.get('voice_config') or {}),
-        })
+        default_speaker = str(persona_voice.get('default_speaker') or '').strip()
+        if default_speaker and not requested_voice_id:
+            request_body['speaker'] = default_speaker
+            fallback_to_default = bool(persona_voice.get('voice_fallback'))
+            fallback_reason = str(persona_voice.get('voice_fallback_reason') or '')
+        if requested_voice_id:
+            request_body.update({
+                'voice_id': requested_voice_id,
+                'voice_provider': requested_provider,
+                'voice_config': dict(persona_voice.get('voice_config') or {}),
+            })
     resp = requests.post(
         f'{SPEECH_SERVICE_URL}/tts/synthesize_stream',
         json=request_body,
@@ -5679,6 +5680,8 @@ def _iter_tts_segment_stream_events(
                 event.setdefault('voice_provider_used', 'default' if fallback_to_default else requested_provider)
                 event.setdefault('voice_fallback', fallback_to_default)
                 event.setdefault('voice_fallback_reason', fallback_reason)
+                event.setdefault('voice_gender', str(persona_voice.get('voice_gender') or ''))
+                event.setdefault('default_voice_speaker', str(persona_voice.get('default_speaker') or ''))
             yield event
 
 
@@ -6198,7 +6201,13 @@ class TTSAudioEventStreamer:
             )
         except TypeError:
             # Keep older tests and monkeypatched call sites compatible.
-            payload = _post_tts_segment_pcm(text, emotion, self.voice_profile)
+            payload = _post_tts_segment_pcm(
+                text,
+                emotion,
+                self.voice_profile,
+                self.persona_voice,
+                cache_enabled=(TTS_QUICK_ACK_USE_CACHE if meta.get('quick_ack') else True),
+            )
         elapsed_ms = (time.perf_counter() - t0) * 1000
         payload['_segment_id'] = segment_id
         payload['_elapsed_ms'] = round(elapsed_ms, 2)
@@ -6786,7 +6795,6 @@ class DigitalHumanSegmentEventStreamer:
             'stream_url': (f'/ws/av/{self.session_id}' if flashhead_av_ws else (f'/ws/avatar/{self.session_id}' if stream_active else '')),
             'av_stream_url': f'/ws/av/{self.session_id}' if flashhead_av_ws else '',
             'stream_mode': self.stream_mode if (stream_active or flashhead_segment_video) else '',
-            'fallback_stream_mode': 'flashhead_frames' if flashhead_webrtc_any else '',
             'ice_servers': _digital_human_ice_servers() if flashhead_webrtc_any else [],
             'suppress_local_tts': bool(flashhead_webrtc_any or flashhead_av_ws),
             'webrtc_primary': bool(flashhead_webrtc_any),
@@ -6897,7 +6905,6 @@ class DigitalHumanSegmentEventStreamer:
                 'audio_duration_ms': round(audio_duration_ms, 2),
                 'pcm_stream': True,
                 'stream_mode': self._control_stream_mode(),
-                'fallback_stream_mode': 'flashhead_frames' if (self._is_webrtc_stream_mode() or self._is_webrtc_sync_stream_mode()) else '',
                 'suppress_local_tts': bool(self._is_webrtc_stream_mode() or self._is_webrtc_sync_stream_mode() or self._is_av_ws_stream_mode()),
                 'webrtc_primary': bool(self._is_webrtc_stream_mode() or self._is_webrtc_sync_stream_mode()),
                 'av_stream_url': f'/ws/av/{self.session_id}' if self._is_av_ws_stream_mode() else '',
@@ -7050,7 +7057,6 @@ class DigitalHumanSegmentEventStreamer:
                 'avatar_fallback_reason': self.avatar_fallback_reason,
                 'trigger_event': event_type,
                 'stream_mode': self._control_stream_mode(),
-                'fallback_stream_mode': 'flashhead_frames' if (self._is_webrtc_stream_mode() or self._is_webrtc_sync_stream_mode()) else '',
                 'suppress_local_tts': bool(self._is_webrtc_stream_mode() or self._is_webrtc_sync_stream_mode() or self._is_av_ws_stream_mode()),
                 'webrtc_primary': bool(self._is_webrtc_stream_mode() or self._is_webrtc_sync_stream_mode()),
                 'av_stream_url': f'/ws/av/{self.session_id}' if self._is_av_ws_stream_mode() else '',
@@ -7098,12 +7104,7 @@ class DigitalHumanSegmentEventStreamer:
             yield evt
 
     def should_fallback_full_video(self) -> bool:
-        return bool(
-            self.enabled
-            and DIGITAL_HUMAN_2D_FALLBACK_FULL_VIDEO
-            and self.segment_count > 0
-            and self.success_count == 0
-        )
+        return False
 
     def _segment_payload(self, item: Mapping[str, Any]) -> Dict[str, Any]:
         avatar_image_path = _persona_avatar_source_image_path(self.persona_avatar)
@@ -7180,21 +7181,11 @@ class DigitalHumanSegmentEventStreamer:
                     if flashhead_webrtc_sync
                     else ('/flashhead/webrtc/audio' if flashhead_webrtc else '/flashhead/session/push_audio_chunk')
                 )
-                try:
-                    resp = requests.post(
-                        f'{VISION_SERVICE_URL}{endpoint_path}',
-                        json=payload,
-                        timeout=DIGITAL_HUMAN_FLASHHEAD_TIMEOUT,
-                    )
-                except Exception:
-                    if not flashhead_webrtc_any:
-                        raise
-                    payload['stream_mode'] = 'flashhead_frames'
-                    resp = requests.post(
-                        f'{VISION_SERVICE_URL}/flashhead/session/push_audio_chunk',
-                        json=payload,
-                        timeout=DIGITAL_HUMAN_FLASHHEAD_TIMEOUT,
-                    )
+                resp = requests.post(
+                    f'{VISION_SERVICE_URL}{endpoint_path}',
+                    json=payload,
+                    timeout=DIGITAL_HUMAN_FLASHHEAD_TIMEOUT,
+                )
                 self._record_flashhead_elapsed((time.perf_counter() - t0) * 1000)
                 data = resp.json() if resp.headers.get('content-type', '').startswith('application/json') else {}
                 video_url = _public_vision_url(str(data.get('video_chunk_url') or data.get('video_url') or ''))
@@ -7221,13 +7212,11 @@ class DigitalHumanSegmentEventStreamer:
                         'audio_url': audio_url,
                         'stream_url': f'/ws/avatar/{self.session_id}',
                         'stream_mode': 'webrtc_sync' if flashhead_webrtc_sync else 'webrtc',
-                        'fallback_stream_mode': 'flashhead_frames',
                         'ice_servers': _digital_human_ice_servers(),
                         'suppress_local_tts': True,
                         'webrtc_primary': True,
                         'frame_stream_primary': False,
                         'clock_mode': 'frame_audio_sync' if flashhead_webrtc_sync else '',
-                        'mp4_fallback': False,
                         'mode': data.get('mode') or self.mode,
                         'avatar_id_requested': str((self.persona_avatar_requested or {}).get('avatar_id') or ''),
                         'avatar_provider_requested': str((self.persona_avatar_requested or {}).get('avatar_provider') or 'default'),
@@ -7264,10 +7253,6 @@ class DigitalHumanSegmentEventStreamer:
                         'clock_mode': 'audio_master',
                         'suppress_local_tts': True,
                         'frame_stream_primary': False,
-                        'mp4_fallback': bool(video_url),
-                        'fallback_video_url': video_url,
-                        'fallback_mse_chunk_url': mse_chunk_url,
-                        'fallback_mse_mime': mse_mime,
                         'mode': data.get('mode') or self.mode,
                         'avatar_id_requested': str((self.persona_avatar_requested or {}).get('avatar_id') or ''),
                         'avatar_provider_requested': str((self.persona_avatar_requested or {}).get('avatar_provider') or 'default'),
@@ -7301,10 +7286,6 @@ class DigitalHumanSegmentEventStreamer:
                         'stream_url': f'/ws/avatar/{self.session_id}',
                         'stream_mode': 'flashhead_frames',
                         'frame_stream_primary': True,
-                        'mp4_fallback': bool(video_url),
-                        'fallback_video_url': video_url,
-                        'fallback_mse_chunk_url': mse_chunk_url,
-                        'fallback_mse_mime': mse_mime,
                         'mode': data.get('mode') or self.mode,
                         'avatar_id_requested': str((self.persona_avatar_requested or {}).get('avatar_id') or ''),
                         'avatar_provider_requested': str((self.persona_avatar_requested or {}).get('avatar_provider') or 'default'),
@@ -7338,7 +7319,6 @@ class DigitalHumanSegmentEventStreamer:
                         'mode': data.get('mode') or self.mode,
                         'stream_mode': '',
                         'frame_stream_primary': False,
-                        'mp4_fallback': False,
                         'avatar_id_requested': str((self.persona_avatar_requested or {}).get('avatar_id') or ''),
                         'avatar_provider_requested': str((self.persona_avatar_requested or {}).get('avatar_provider') or 'default'),
                         'avatar_id': str((self.persona_avatar or {}).get('avatar_id') or ''),
@@ -7518,7 +7498,6 @@ class DigitalHumanSegmentEventStreamer:
                     'mode': chunk.get('mode') or self.mode,
                     'stream_mode': '',
                     'frame_stream_primary': False,
-                    'mp4_fallback': False,
                     'avatar_id_requested': str((self.persona_avatar_requested or {}).get('avatar_id') or ''),
                     'avatar_provider_requested': str((self.persona_avatar_requested or {}).get('avatar_provider') or 'default'),
                     'avatar_id': str((self.persona_avatar or {}).get('avatar_id') or ''),

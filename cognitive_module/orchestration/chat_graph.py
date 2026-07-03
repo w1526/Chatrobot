@@ -50,6 +50,9 @@ _DYNAMIC_RUNTIME_NAMES = {
     '_generate_digital_human',
     'call_llm_with_retry',
     'iter_llm_stream_token_text',
+    '_post_tts_segment_pcm',
+    '_iter_tts_segment_stream_events',
+    'TTS_REALTIME_STREAM_ENABLED',
     'search_web',
     'tavily_search',
 }
@@ -72,6 +75,23 @@ def _sync_runtime_dynamic() -> None:
     for key in _DYNAMIC_RUNTIME_NAMES:
         if hasattr(_RUNTIME, key):
             globals()[key] = getattr(_RUNTIME, key)
+    _sync_tts_streamer_runtime_globals()
+
+
+def _sync_tts_streamer_runtime_globals() -> None:
+    streamer = globals().get('TTSAudioEventStreamer')
+    init = getattr(streamer, '__init__', None)
+    streamer_globals = getattr(init, '__globals__', None)
+    if not isinstance(streamer_globals, dict):
+        return
+    for key in (
+        '_post_tts_segment_pcm',
+        '_iter_tts_segment_stream_events',
+        'TTS_STREAM_ENABLED',
+        'TTS_REALTIME_STREAM_ENABLED',
+    ):
+        if key in globals():
+            streamer_globals[key] = globals()[key]
 
 
 def _persona_prompt_block(persona: Any) -> str:
@@ -4736,7 +4756,6 @@ class ChatGraph:
             'stream_url': (f'/ws/av/{str(state.get("session_id") or "default")}' if flashhead_av_ws else (f'/ws/avatar/{str(state.get("session_id") or "default")}' if stream_active else '')),
             'av_stream_url': f'/ws/av/{str(state.get("session_id") or "default")}' if flashhead_av_ws else '',
             'stream_mode': stream_mode if (stream_active or flashhead_segment_video) else '',
-            'fallback_stream_mode': 'flashhead_frames' if flashhead_webrtc_any else '',
             'ice_servers': [dict(item) for item in ice_servers if isinstance(item, dict)] if flashhead_webrtc_any else [],
             'suppress_local_tts': bool(flashhead_webrtc_any or flashhead_av_ws),
             'webrtc_primary': bool(flashhead_webrtc_any),
@@ -4751,7 +4770,7 @@ class ChatGraph:
             'message': ('2D 数字人已切换为统一 A/V WebSocket 严格同步模式。' if flashhead_av_ws else ('2D 数字人已切换为 FlashHead WebRTC 帧音频同步流模式。' if flashhead_webrtc_sync else ('2D 数字人已切换为 FlashHead WebRTC 连续音视频流模式。' if flashhead_webrtc else ('2D 数字人已切换为 FlashHead WebSocket 逐帧流模式。' if flashhead_frame_stream else ('2D 数字人已切换为 FlashHead 视频片段队列模式。' if flashhead_segment_video else ('2D 数字人已切换为实时流模式。' if _is_realtime_2d_mode(streamer.mode) else '2D 数字人已切换为音频片段驱动的视频片段队列模式。')))))),
         }
 
-    def _run_full_digital_human_stream(self, state: ChatState, *, fallback_full_video: bool = False) -> Iterator[Dict[str, Any]]:
+    def _run_full_digital_human_stream(self, state: ChatState) -> Iterator[Dict[str, Any]]:
         t_dh = time.perf_counter()
         start_evt = {
             'type': 'digital_human_start',
@@ -4759,9 +4778,6 @@ class ChatGraph:
             'session_id': str(state.get('session_id') or 'default'),
             'turn_id': int(state.get('turn_id') or 0),
         }
-        if fallback_full_video:
-            start_evt['fallback_full_video'] = True
-            start_evt['message'] = '片段模式未成功生成视频，回退到整段 2D 数字人视频生成。'
         yield start_evt
         state['digital_human'] = _generate_digital_human(state)
         state['digital_human_video_url'] = str((state.get('digital_human') or {}).get('video_url') or '')
@@ -4769,8 +4785,6 @@ class ChatGraph:
         payload = dict(state.get('digital_human') or {})
         payload.setdefault('turn_id', int(state.get('turn_id') or 0))
         payload.setdefault('session_id', str(state.get('session_id') or 'default'))
-        if fallback_full_video:
-            payload['fallback_full_video'] = True
         yield {'type': 'digital_human_done', **payload}
 
     def _drain_segment_streamer_after_done(
@@ -4783,8 +4797,6 @@ class ChatGraph:
         streamer.finish()
         for evt in streamer.iter_until_done():
             yield evt
-        if streamer.should_fallback_full_video():
-            yield from self._run_full_digital_human_stream(state, fallback_full_video=True)
 
     def _tts_policy_for_state(self, state: ChatState) -> Dict[str, Any]:
         slots = state.get('slots') or {}
@@ -4806,6 +4818,9 @@ class ChatGraph:
         session_id = str(state.get('session_id') or 'default')
         turn_id = int(state.get('turn_id') or 0)
         stream_id = str(state.get('stream_id') or '')
+        stale_check = None
+        if turn_id > 0 or stream_id:
+            stale_check = lambda sid=session_id, tid=turn_id, stid=stream_id: self.is_turn_current(sid, tid, stid)
         return TTSAudioEventStreamer(
             session_id,
             emotion,
@@ -4814,7 +4829,7 @@ class ChatGraph:
             persona=state.get('persona'),
             turn_id=turn_id,
             stream_id=stream_id,
-            stale_check=lambda sid=session_id, tid=turn_id, stid=stream_id: self.is_turn_current(sid, tid, stid),
+            stale_check=stale_check,
         )
 
     def iter_fixed_reply_events(

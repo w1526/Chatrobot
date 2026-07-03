@@ -647,6 +647,16 @@ h3 {
   padding: 0 12px;
 }
 
+.icon-text-button {
+  cursor: pointer;
+}
+
+.icon-text-button.is-disabled {
+  cursor: not-allowed;
+  opacity: 0.55;
+  pointer-events: none;
+}
+
 .send-button {
   background: #173f35;
   border-color: #173f35;

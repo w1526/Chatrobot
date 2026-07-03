@@ -92,6 +92,7 @@ class AuthStore:
                     user_id TEXT NOT NULL,
                     name TEXT NOT NULL,
                     relation_type TEXT NOT NULL,
+                    gender TEXT NOT NULL DEFAULT '',
                     display_name TEXT NOT NULL,
                     self_call TEXT NOT NULL,
                     user_call TEXT NOT NULL,
@@ -171,6 +172,7 @@ class AuthStore:
         column_names = {str(row["name"]) for row in rows}
         required_columns = {
             "voice_id": "ALTER TABLE personas ADD COLUMN voice_id TEXT NOT NULL DEFAULT ''",
+            "gender": "ALTER TABLE personas ADD COLUMN gender TEXT NOT NULL DEFAULT ''",
             "voice_name": "ALTER TABLE personas ADD COLUMN voice_name TEXT NOT NULL DEFAULT ''",
             "voice_provider": "ALTER TABLE personas ADD COLUMN voice_provider TEXT NOT NULL DEFAULT 'default'",
             "voice_config": "ALTER TABLE personas ADD COLUMN voice_config TEXT NOT NULL DEFAULT '{}'",
@@ -351,6 +353,25 @@ class AuthStore:
             conn.execute(
                 "UPDATE device_bindings SET last_seen_at = ? WHERE device_sn = ?",
                 (now, clean_device_sn),
+            )
+            conn.commit()
+        return self.get_device_binding(clean_device_sn)
+
+    def update_device_role(self, device_sn: str, person_id: str, role_id: str) -> dict[str, Any] | None:
+        clean_device_sn = str(device_sn or "").strip()
+        clean_person_id = str(person_id or "").strip()
+        clean_role_id = str(role_id or "").strip()
+        if not clean_device_sn or not clean_person_id:
+            return None
+        now = utc_now_iso()
+        with self._lock, self._connect() as conn:
+            conn.execute(
+                """
+                UPDATE device_bindings
+                SET role_id = ?, updated_at = ?, last_seen_at = ?
+                WHERE device_sn = ? AND person_id = ? AND status = 'active'
+                """,
+                (clean_role_id, now, now, clean_device_sn, clean_person_id),
             )
             conn.commit()
         return self.get_device_binding(clean_device_sn)
@@ -645,6 +666,7 @@ class AuthStore:
         self_call: str,
         user_call: str,
         prompt_style: str,
+        gender: str = "",
         voice_id: str = "",
         voice_name: str = "",
         voice_provider: str = "default",
@@ -680,17 +702,18 @@ class AuthStore:
             conn.execute(
                 """
                 INSERT INTO personas (
-                    id, user_id, name, relation_type, display_name, self_call, user_call,
+                    id, user_id, name, relation_type, gender, display_name, self_call, user_call,
                     prompt_style, voice_id, voice_name, voice_provider, voice_config,
                     avatar_id, avatar_name, avatar_provider, avatar_config, avatar_preview_url,
                     is_default, is_active, created_at, updated_at
-                ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
+                ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
                 """,
                 (
                     persona_id,
                     owner_id,
                     name,
                     relation_type,
+                    str(gender or "").strip().lower(),
                     display_name,
                     self_call,
                     user_call,
@@ -724,6 +747,7 @@ class AuthStore:
         allowed = {
             "name",
             "relation_type",
+            "gender",
             "display_name",
             "self_call",
             "user_call",

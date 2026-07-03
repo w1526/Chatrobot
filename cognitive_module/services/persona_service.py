@@ -29,6 +29,31 @@ _RELATION_PROMPT_STYLES = {
     "granddaughter": "模拟老人的孙女进行陪伴，语气温暖、亲近但稳重，愿意耐心陪伴，不要声称自己就是现实中的孙女本人。",
 }
 
+_RELATION_GENDERS = {
+    "son": "male",
+    "daughter": "female",
+    "grandson": "male",
+    "granddaughter": "female",
+    "father": "male",
+    "mother": "female",
+    "husband": "male",
+    "wife": "female",
+}
+
+_GENDER_ALIASES = {
+    "男": "male",
+    "男性": "male",
+    "male": "male",
+    "m": "male",
+    "女": "female",
+    "女性": "female",
+    "female": "female",
+    "f": "female",
+    "未知": "",
+    "unknown": "",
+    "": "",
+}
+
 
 def builtin_family_persona(user_id: str = "") -> dict[str, Any]:
     owner_id = str(user_id or "").strip()
@@ -39,6 +64,7 @@ def builtin_family_persona(user_id: str = "") -> dict[str, Any]:
         "user_id": owner_id,
         "name": "默认家属陪伴",
         "relation_type": "family",
+        "gender": "",
         "display_name": "家属陪伴",
         "self_call": "我",
         "user_call": "",
@@ -284,6 +310,16 @@ class PersonaService:
                 raise ValueError("prompt_style_too_long")
             clean[key] = value
 
+        relation_type = str(clean.get("relation_type", current.get("relation_type", "")) or "").strip().lower()
+        raw_gender = data.get("gender", current.get("gender", ""))
+        clean_gender = self._normalize_gender(raw_gender)
+        if not clean_gender:
+            clean_gender = _RELATION_GENDERS.get(relation_type, "")
+        if clean_gender:
+            clean["gender"] = clean_gender
+        elif not partial or "gender" in data:
+            clean["gender"] = ""
+
         if "display_name" in clean and not clean["display_name"]:
             clean["display_name"] = clean.get("name") or str(current.get("name") or "").strip()
 
@@ -448,13 +484,15 @@ class PersonaService:
         voice_provider = str(persona.get("voice_provider") or ("default" if not voice_id else "qwen3_tts"))
         avatar_id = str(persona.get("avatar_id") or "")
         avatar_provider = str(persona.get("avatar_provider") or ("default" if not avatar_id else "flashhead"))
+        relation_type = str(persona.get("relation_type") or "").strip().lower()
         return {
             "id": str(persona.get("id") or ""),
             "role_id": str(persona.get("id") or ""),
             "persona_id": str(persona.get("id") or ""),
             "user_id": str(persona.get("user_id") or ""),
             "name": str(persona.get("name") or ""),
-            "relation_type": str(persona.get("relation_type") or ""),
+            "relation_type": relation_type,
+            "gender": str(persona.get("gender") or _RELATION_GENDERS.get(relation_type, "")),
             "display_name": str(persona.get("display_name") or ""),
             "self_call": str(persona.get("self_call") or "我"),
             "user_call": str(persona.get("user_call") or ""),
@@ -475,6 +513,11 @@ class PersonaService:
             "is_builtin": bool(persona.get("is_builtin", False)),
             "persona_source": str(persona.get("persona_source") or ""),
         }
+
+    @staticmethod
+    def _normalize_gender(value: Any) -> str:
+        raw = str(value or "").strip().lower()
+        return _GENDER_ALIASES.get(raw, raw if raw in {"male", "female"} else "")
 
     @staticmethod
     def _require_user_id(user_id: str) -> str:

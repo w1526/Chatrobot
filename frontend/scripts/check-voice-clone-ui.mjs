@@ -31,5 +31,8 @@ assert.match(hook, /resetVoiceCloneReference/, 'chat hook should expose a voice 
 const page = readFileSync(src('pages', 'ChatPage.tsx'), 'utf8');
 assert.doesNotMatch(page, /VoiceCloneControls/, 'ChatPage should not render legacy session voice clone controls');
 assert.match(page, /克隆家属语音/, 'ChatPage should keep persona voice clone upload available');
+assert.match(page, /id="persona-voice-upload"/, 'persona voice upload input should have a stable id');
+assert.match(page, /htmlFor="persona-voice-upload"/, 'persona voice clone control should use a label tied to the file input');
+assert.doesNotMatch(page, /voiceUploadRef\.current\?\.click\(\)/, 'persona voice clone should not rely on programmatic clicks on a hidden file input');
 
 console.log('voice clone UI checks passed');

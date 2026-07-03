@@ -147,6 +147,19 @@ def test_vad_final_upload_does_not_precreate_assistant_bubble():
     assert "botMessageIdRef.current = appendMessage('assistant'" not in upload_block
 
 
+def test_vad_partial_force_final_stops_current_speech_segment():
+    source = USE_CHAT_ROBOT.read_text(encoding="utf-8")
+
+    upload_start = source.index("const uploadVadChunk = useCallback")
+    upload_end = source.index("const stopSpeechSegment = useCallback", upload_start)
+    upload_block = source[upload_start:upload_end]
+
+    assert "data.force_final" in upload_block
+    assert "target_speaker_timeout" in upload_block
+    assert "recorder.requestData()" in upload_block
+    assert "recorder.stop()" in upload_block
+
+
 def test_frontend_can_create_custom_family_persona():
     api_source = API.read_text(encoding="utf-8")
     hook_source = USE_CHAT_ROBOT.read_text(encoding="utf-8")
@@ -170,3 +183,14 @@ def test_persona_asset_controls_match_direct_clone_flow():
     assert "setPersonaAssetsExpanded(false)" in page_source
     assert "我已确认获得亲属授权" not in page_source
     assert "uploadPersonaAvatarAsset(\n        selectedRoleId,\n        file,\n        true," in hook_source
+
+
+def test_persona_voice_upload_input_stays_mounted_when_assets_panel_collapses():
+    page_source = CHAT_PAGE.read_text(encoding="utf-8")
+
+    voice_input_pos = page_source.index("ref={voiceUploadRef}")
+    assets_panel_conditional_pos = page_source.index(
+        "robot.selectedPersona && !robot.selectedPersona.is_builtin && personaAssetsExpanded ?"
+    )
+
+    assert voice_input_pos < assets_panel_conditional_pos

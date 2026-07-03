@@ -26,7 +26,6 @@ export function ChatPage({ videoRef, canvasRef, currentUser, onLogout }: Props) 
   const [personaCreateOpen, setPersonaCreateOpen] = useState(false);
   const [personaAvatarExpanded, setPersonaAvatarExpanded] = useState(true);
   const [personaAssetsExpanded, setPersonaAssetsExpanded] = useState(true);
-  const voiceUploadRef = useRef<HTMLInputElement | null>(null);
   const avatarUploadRef = useRef<HTMLInputElement | null>(null);
 
   useEffect(() => {
@@ -69,7 +68,10 @@ export function ChatPage({ videoRef, canvasRef, currentUser, onLogout }: Props) 
           <label className="persona-picker" title={robot.selectedPersona?.prompt_style || '当前家属角色'}>
             <span>家属角色</span>
             <select value={robot.selectedRoleId} onChange={(event) => robot.setSelectedRoleId(event.target.value)}>
-              <option value="">{robot.fallbackPersona?.display_name || '家属陪伴（系统默认）'}</option>
+              <option value="">{robot.personasLoaded ? (robot.fallbackPersona?.display_name || '家属陪伴（系统默认）') : '加载家属角色...'}</option>
+              {robot.selectedRoleId && robot.selectedPersona && !robot.personas.some((persona) => persona.id === robot.selectedRoleId) ? (
+                <option value={robot.selectedRoleId}>{robot.selectedPersona.display_name || robot.selectedPersona.name}</option>
+              ) : null}
               {robot.personas.map((persona) => (
                 <option key={persona.id} value={persona.id}>
                   {persona.display_name || persona.name}
@@ -156,6 +158,18 @@ export function ChatPage({ videoRef, canvasRef, currentUser, onLogout }: Props) 
             </div>
             {robot.selectedPersona && !robot.selectedPersona.is_builtin ? (
               <div className="persona-voice-body">
+                <input
+                  id="persona-voice-upload"
+                  type="file"
+                  accept=".wav,.mp3,.m4a,.flac,.webm,.ogg,audio/*"
+                  hidden
+                  disabled={robot.personaVoiceUploadBusy}
+                  onChange={(event) => {
+                    const file = event.target.files?.[0];
+                    if (file) void robot.uploadSelectedPersonaVoiceSample(file);
+                    event.currentTarget.value = '';
+                  }}
+                />
                 <p>
                   当前绑定：
                   {robot.selectedPersona.voice_name || robot.selectedPersona.voice_id
@@ -171,9 +185,13 @@ export function ChatPage({ videoRef, canvasRef, currentUser, onLogout }: Props) 
                   <button type="button" className="send-button" onClick={robot.saveSelectedPersonaVoice} disabled={robot.personaVoiceBusy}>
                     保存音色
                   </button>
-                  <button type="button" className="icon-text-button" onClick={() => voiceUploadRef.current?.click()} disabled={robot.personaVoiceUploadBusy}>
+                  <label
+                    className={`icon-text-button ${robot.personaVoiceUploadBusy ? 'is-disabled' : ''}`}
+                    htmlFor="persona-voice-upload"
+                    aria-disabled={robot.personaVoiceUploadBusy}
+                  >
                     克隆家属语音
-                  </button>
+                  </label>
                   <button type="button" className="icon-text-button" onClick={robot.clearSelectedPersonaVoice} disabled={robot.personaVoiceBusy}>
                     恢复默认
                   </button>
@@ -242,17 +260,6 @@ export function ChatPage({ videoRef, canvasRef, currentUser, onLogout }: Props) 
             {robot.selectedPersona && !robot.selectedPersona.is_builtin && personaAssetsExpanded ? (
               <div className="persona-voice-body">
                 <div className="persona-voice-actions">
-                  <input
-                    ref={voiceUploadRef}
-                    type="file"
-                    accept=".wav,.mp3,.m4a,.flac,audio/*"
-                    hidden
-                    onChange={(event) => {
-                      const file = event.target.files?.[0];
-                      if (file) void robot.uploadSelectedPersonaVoiceSample(file);
-                      event.currentTarget.value = '';
-                    }}
-                  />
                   <input
                     ref={avatarUploadRef}
                     type="file"

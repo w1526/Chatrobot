@@ -100,11 +100,19 @@ class AudioSessionEngine:
     final_tail_silence_ms: int = 240
     silence_fallback_ms: int = 900
     silence_rms_threshold: float = 0.006
+    target_speaker_window_ms: int = 600
+    target_speaker_end_timeout_ms: int = 900
+    target_speaker_trailing_pad_ms: int = 200
     default_snr_db: float = 18.0
     _vad_buffer: bytearray = field(default_factory=bytearray, init=False)
     _pre_speech_buffer: bytearray = field(default_factory=bytearray, init=False)
     _utterance_buffer: bytearray = field(default_factory=bytearray, init=False)
+    _target_speaker_buffer: bytearray = field(default_factory=bytearray, init=False)
     _speech_silence_ms: int = field(default=0, init=False)
+    _target_speaker_absent_ms: int = field(default=0, init=False)
+    _target_speaker_cutoff_ms: int | None = field(default=None, init=False)
+    _target_speaker_seen: bool = field(default=False, init=False)
+    _target_speaker_last_score: float | None = field(default=None, init=False)
     _current_utterance_id: str | None = field(default=None, init=False)
     _in_speech: bool = field(default=False, init=False)
     _wake_detected_keyword: str | None = field(default=None, init=False)
@@ -136,6 +144,7 @@ class AudioSessionEngine:
         self._vad_buffer.clear()
         self._pre_speech_buffer.clear()
         self._utterance_buffer.clear()
+        self._reset_target_speaker_tracking()
         self._speech_silence_ms = 0
         self._current_utterance_id = None
         self._in_speech = False
@@ -189,9 +198,27 @@ class AudioSessionEngine:
         if self._in_speech:
             self._utterance_buffer.extend(chunk)
             await self._publish("speech_chunk", payload={"duration_ms": self.vad_chunk_ms})
+            target_speaker_timed_out = (
+                False
+                if "speech_end" in vad_events
+                else self._update_target_speaker_activity(
+                    chunk,
+                    speaker_gate_enabled=speaker_gate_enabled,
+                )
+            )
+        else:
+            target_speaker_timed_out = False
 
         if "speech_end" in vad_events and self._in_speech:
             await self._publish("speech_end")
+            await self._finish_utterance(
+                now_ms=now_ms,
+                tts_playing=tts_playing,
+                speaker_gate_enabled=speaker_gate_enabled,
+            )
+            self._pre_speech_buffer.clear()
+        elif self._in_speech and target_speaker_timed_out:
+            await self._publish("speech_end", payload=self._target_speaker_timeout_payload())
             await self._finish_utterance(
                 now_ms=now_ms,
                 tts_playing=tts_playing,
@@ -212,6 +239,7 @@ class AudioSessionEngine:
     async def _start_utterance(self, *, now_ms: int, initial_pcm: bytes = b"") -> None:
         self._in_speech = True
         self._utterance_buffer.clear()
+        self._reset_target_speaker_tracking()
         self._speech_silence_ms = 0
         if initial_pcm:
             self._utterance_buffer.extend(initial_pcm)
@@ -227,10 +255,11 @@ class AudioSessionEngine:
         speaker_gate_enabled: bool,
     ) -> None:
         utterance_id = self._current_utterance_id
-        pcm = bytes(self._utterance_buffer)
+        pcm = self._trim_to_target_speaker(bytes(self._utterance_buffer))
         self._in_speech = False
         self._current_utterance_id = None
         self._utterance_buffer.clear()
+        self._reset_target_speaker_tracking()
         self._speech_silence_ms = 0
         if not pcm:
             return
@@ -507,6 +536,67 @@ class AudioSessionEngine:
         else:
             self._speech_silence_ms = 0
         return self._speech_silence_ms >= self.silence_fallback_ms
+
+    def _update_target_speaker_activity(self, chunk: bytes, *, speaker_gate_enabled: bool) -> bool:
+        if not self._target_speaker_tracking_enabled(speaker_gate_enabled=speaker_gate_enabled):
+            return False
+        window_bytes = round(self.sample_rate * self.target_speaker_window_ms / 1000) * 2
+        if window_bytes <= 0:
+            return False
+
+        self._target_speaker_buffer.extend(chunk)
+        overflow = len(self._target_speaker_buffer) - window_bytes
+        if overflow > 0:
+            del self._target_speaker_buffer[:overflow]
+        if len(self._target_speaker_buffer) < window_bytes:
+            return False
+
+        embedding = self.speaker.extract_embedding(bytes(self._target_speaker_buffer))
+        speaker_score = self._speaker_score(embedding)
+        self._target_speaker_last_score = speaker_score
+        if speaker_score is not None and speaker_score >= self.voice_gate.config.speaker_threshold:
+            self._target_speaker_absent_ms = 0
+            self._target_speaker_seen = True
+            self._target_speaker_cutoff_ms = self._current_utterance_duration_ms()
+            return False
+
+        self._target_speaker_absent_ms += self.vad_chunk_ms
+        return self._target_speaker_absent_ms >= self.target_speaker_end_timeout_ms
+
+    def _target_speaker_tracking_enabled(self, *, speaker_gate_enabled: bool) -> bool:
+        return (
+            speaker_gate_enabled
+            and self.target_speaker_end_timeout_ms > 0
+            and self.target_speaker_window_ms > 0
+            and self.voice_gate.state == VoiceSessionState.LISTENING
+            and self.voice_gate.active_speaker is not None
+        )
+
+    def _target_speaker_timeout_payload(self) -> dict[str, Any]:
+        return {
+            "source": "target_speaker_timeout",
+            "target_absent_ms": self._target_speaker_absent_ms,
+            "target_cutoff_ms": self._target_speaker_cutoff_ms,
+            "speaker_score": self._target_speaker_last_score,
+        }
+
+    def _current_utterance_duration_ms(self) -> int:
+        sample_count = len(self._utterance_buffer) // 2
+        return round(sample_count / self.sample_rate * 1000)
+
+    def _trim_to_target_speaker(self, pcm: bytes) -> bytes:
+        if not self._target_speaker_seen or self._target_speaker_cutoff_ms is None:
+            return pcm
+        cutoff_ms = max(0, self._target_speaker_cutoff_ms + self.target_speaker_trailing_pad_ms)
+        cutoff_bytes = round(self.sample_rate * cutoff_ms / 1000) * 2
+        return pcm[: min(len(pcm), cutoff_bytes)]
+
+    def _reset_target_speaker_tracking(self) -> None:
+        self._target_speaker_buffer.clear()
+        self._target_speaker_absent_ms = 0
+        self._target_speaker_cutoff_ms = None
+        self._target_speaker_seen = False
+        self._target_speaker_last_score = None
 
     def _record_diagnostic(
         self,
